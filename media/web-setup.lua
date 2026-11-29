@@ -420,7 +420,7 @@ local function removeRegistration(id,journal)
     if not confirm("Remove registration as "..tostring(role).." from #"..id.."?") then return end
     local config=readFile(role=="state" and "/avionics/config.json" or "/config.json")
     config=config and textutils.unserializeJSON(config)
-    local coreID=type(config)=="table" and (config.coreID or config.core_id)
+    local coreID=type(config)=="table" and (config.app_core_id or config.boot_core_id or config.coreId or config.coreID or config.core_id)
     if type(coreID)=="number" and openModems() then rednet.send(coreID,{v=1,kind="unregister",role=role},PROTOCOL) end
     local paths=role=="state" and {"/startup.lua","/avionics","/amaryllis-install.json"} or
         {"/startup.lua","/installer.lua","/installer","/config.json","/amaryllis-install.json","/avionics"}

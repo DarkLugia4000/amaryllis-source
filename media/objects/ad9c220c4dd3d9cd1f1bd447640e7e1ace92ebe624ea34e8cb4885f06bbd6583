@@ -1,0 +1,24 @@
+{
+  "files": [
+    "/avionics/main.lua",
+    "/avionics/config.json",
+    "/avionics/common/console.lua"
+  ],
+  "packageId": "amaryllis.heading.left",
+  "role": "heading-left",
+  "schemaVersion": 1,
+  "sourceManifest": {
+    "files": [
+      "/avionics/main.lua",
+      "/avionics/config.json",
+      "/avionics/common/console.lua",
+      "/avionics/diagnostics.lua",
+      "/avionics/app_identity.lua"
+    ],
+    "packageId": "amaryllis.heading.left",
+    "role": "heading-left",
+    "schemaVersion": 1,
+    "version": 4
+  },
+  "version": 5
+}
