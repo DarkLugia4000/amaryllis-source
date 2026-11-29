@@ -1505,6 +1505,8 @@ end
 -- SYSTEMS and KILL LIFT clear it; reboots, aborts and lease expiry do not.
 -- It survives reboots so control can resume on its own while airborne.
 local SYSTEMS_INTENT_PATH="/avionics/data/systems-intent.json"
+-- The pilot's DEBUG recording choice; saved on each DEBUG toggle, resumed at core boot.
+Flight.DEBUG_RECORDING_PATH="/avionics/data/debug-recording.json"
 -- Section: Systems control | Startup, measured dynamics and bounded provider demand.
 -- Summary: Load and return the persisted operator intent to keep systems running.
 function Flight:systemsIntent()
@@ -1845,7 +1847,15 @@ function Flight:request(io,action,now)
     if type(action)~="table" or type(action.type)~="string" then return false,"INVALID ACTION" end
     if action.type=="debug_mode" then
         if not io.debugRecorder or io.debugRecorder.workerAvailable==false then return false,"DEBUG RECORDER UNAVAILABLE" end
-        return io.debugRecorder:request(action.enabled)
+        local ok,why=io.debugRecorder:request(action.enabled)
+        -- Save the pilot's choice so a core reboot resumes recording (main.lua reads it
+        -- at boot). The recorder starts off after every reboot; without this, reboots in
+        -- flight - the events most worth recording - were never captured. A failed save
+        -- does not refuse the request; recording still starts or stops this session.
+        if ok and self.storage and type(self.storage.writeJson)=="function" then
+            pcall(self.storage.writeJson,Flight.DEBUG_RECORDING_PATH,{schemaVersion=1,enabled=action.enabled==true})
+        end
+        return ok,why
     end
     if action.type=="ap_disengage" then
         if io.autopilot then io.autopilot:cancel(io,self.controls,"AP DISENGAGED") end
@@ -4053,6 +4063,13 @@ local function acquisitionVerticalDemand(self,io,s,demand)
                 local altitudeError=s.target-v.altitude
                 local integral=(desiredVs-g.kp*altitudeError-g.kd*self.outer.d)/g.ki
                 local limit=finite(g.integral_limit) and math.max(0,g.integral_limit) or 0
+                -- As at the lag limiter above: far from the target the proportional
+                -- term alone exceeds the slew-limited command, so the matching integral
+                -- lies on the side opposite the altitude error and would hold her back
+                -- once the slew catches up (the selected-speed loop stalled 3-5 b/s short
+                -- this way). Keep it from opposing the error.
+                if altitudeError>0 then integral=math.max(0,integral)
+                elseif altitudeError<0 then integral=math.min(0,integral) end
                 self.outer.i=clamp(integral,-limit,limit)
             else self.outer.i=oldOuterI end
             outerLimited=true
@@ -4274,6 +4291,21 @@ local function acquisitionSupportDemand(self,io,s,demand)
                 local allowedEffort=desiredRatio-supportBaseline
                 local limit=finite(gains.integral_limit) and math.max(0,gains.integral_limit) or 0
                 local allowedIntegral=(allowedEffort-gains.kp*speedError-gains.kd*self.inner.d)/gains.ki
+                -- When the band cut the request in the speed error's own direction (she
+                -- needs to climb and was given less support, or to sink and was given
+                -- more), a large proportional term puts allowedIntegral below the learned
+                -- hover integral, and since the band is centred on that integral each such
+                -- sample lowers the band again. The integral then ratchets away from hover
+                -- against the error, as in the stalled selected-speed loop. In that case
+                -- it may rise freely or fall back to the learned hover value (the seeded
+                -- offset, else 0), but not below it, nor further below if already there.
+                -- A cut against the error (braking) keeps the full back-calculation.
+                local floor=finite(self.hoverOffsetSeeded) and self.hoverOffsetSeeded/gains.ki or 0
+                if speedError>0 and desiredRatio<uncappedSupportRequest then
+                    allowedIntegral=math.max(allowedIntegral,math.min(oldInnerI,floor))
+                elseif speedError<0 and desiredRatio>uncappedSupportRequest then
+                    allowedIntegral=math.min(allowedIntegral,math.max(oldInnerI,floor))
+                end
                 self.inner.i=clamp(allowedIntegral,-limit,limit)
                 effort=clamp(gains.kp*speedError+gains.ki*self.inner.i+gains.kd*self.inner.d,
                     -(c.max_feed_fraction or 0.15),c.max_feed_fraction or 0.15)

@@ -43,7 +43,7 @@ function Payload.heading(state)
     if type(state.autopilot)=="table" then
         local ap=state.autopilot
         result.autopilot=pick(ap,{"active","distance","crossTrack","cruiseSpeed","requestedSpeed","requestedHeading","state","displayState","reason",
-            "routeHeading","headingBias","primaryIdle","captureSettledSeconds","captureSettleSeconds"})
+            "routeHeading","primaryIdle"})
         local route=type(ap.route)=="table" and ap.route or {}
         local entry=type(route.entries)=="table" and route.entries[route.index or 1]
         if type(entry)=="table" and type(entry.name)=="string" then

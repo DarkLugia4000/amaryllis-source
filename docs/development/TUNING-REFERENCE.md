@@ -12,9 +12,9 @@ Longitudinal drag time constant: 5.5 s, prior measured estimate with exact fit w
 
 ## AP tracking and acceleration
 
-The [AP tracking model](../architecture/AUTOPILOT-TRACKING.md) documents drift
-arrest, lateral centring, qualified acceleration, recapture and their navigation
-settings. New AP defaults are provisional until checked in a recorded flight.
+The [course guidance controller](../architecture/ROUTE-GUIDANCE.md) documents
+alignment, look-ahead steering, speed scheduling, waypoint turns and final
+approach. New AP defaults are provisional until checked in a recorded flight.
 
 ## Configuration ordering
 

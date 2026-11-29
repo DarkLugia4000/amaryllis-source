@@ -1,13 +1,13 @@
 # Course route guidance
 
-Route guidance model 2 (`navigation.autopilot.guidance_model = 2`, the default)
-steers Amaryllis along each leg by heading and schedules her speed from one
+Course route guidance steers Amaryllis along each leg by heading and schedules her speed from one
 continuous law. It lives in `source/core/avionics/route_guidance.lua`.
 `autopilot.lua` keeps engagement, safety checks, suspension, checkpoints and the
 anchor handover, and hands each validated vessel sample to this module.
 
-Model 1 is the earlier ACQ / CAPTURE / ACCEL / CRUISE / DECEL guidance. Set
-`guidance_model` to 1 in the navigator's NAV AUTOPILOT settings to fly it.
+This is the sole AP controller. Earlier model selections and retired tuning
+fields are removed when configuration is loaded. Existing alignment settling
+time is retained under `align_settle_seconds`.
 
 ## Measured behaviour it is built around
 
@@ -28,7 +28,7 @@ correction and the laterals only trim a steady drift.
 
 | Mode | Reported state | Primaries | What happens |
 | --- | --- | --- | --- |
-| ALIGN | `ALIGN` | idle | Turn toward the look-ahead heading. Settled after `capture_settle_seconds` within `align_tolerance_deg` at under 0.6 deg/s, or 10 s within twice that at under 1 deg/s. The leg line is then redrawn from the current position, so drift during the slow turn is not an offset. |
+| ALIGN | `ALIGN` | idle | Turn toward the look-ahead heading. Settled after `align_settle_seconds` within `align_tolerance_deg` at under 0.6 deg/s, or 10 s within twice that at under 1 deg/s. The leg line is then redrawn from the current position, so drift during the slow turn is not an offset. |
 | TRACK | `ACCEL`, `CRUISE` or `DECEL` | selected speed | Steer along the leg; the speed request rises, holds or falls. |
 | FINAL (recorded `ap_guidance_mode`) | `DECEL` | selected speed | Gliding in to the destination or a pivot waypoint below `final_hold_speed`: heading holds the leg direction and the lateral drives close the offset. |
 | Anchor hand-over | `ARRIVAL`, then reported `ARRIVED` | anchor | The anchor brakes and translates to the destination; reported arrival requires the destination anchor to settle. |
@@ -204,7 +204,7 @@ navigation section, and a ship's saved values are kept through updates.
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |
-| `guidance_model` | 2 | 1 legacy, 2 course guidance |
+| `align_settle_seconds` | 3 | Fresh heading settling interval before acceleration |
 | `lookahead_seconds` | 10 | Look-ahead distance in seconds of travel |
 | `lookahead_min_blocks` | 40 | Shortest look-ahead |
 | `lookahead_max_blocks` | 250 | Longest look-ahead |
@@ -227,12 +227,16 @@ navigation section, and a ship's saved values are kept through updates.
 | `final_lateral_seconds` | 20 | Final approach closes the offset at offset / this, b/s |
 | `final_lateral_speed` | 0.5 | Largest final-approach sideways speed request, b/s |
 
-`speed_ramp`, `arrival_radius` and `capture_settle_seconds` keep their meaning.
+`speed_ramp` limits cruise acceleration and `arrival_radius` sets the anchor handoff distance.
 
 ## Recording
 
-Recorder build `v157-glide-approach` (schema 10) appends:
-`ap_guidance_model`, `ap_guidance_mode`, `ap_lookahead_blocks`,
+Schema 11 removes the retired heading-bias, capture-settling and model-selection
+columns (`ap_heading_bias`, `ap_capture_settled_s`, `ap_guidance_model`). Read
+columns by their metadata names when comparing recordings across schemas.
+
+Recorder build `v160-course-guidance` (schema 11) includes:
+`ap_guidance_mode`, `ap_lookahead_blocks`,
 `ap_heading_error_filtered`, `ap_speed_limit`, `ap_speed_limit_source`,
 `ap_tracking_quality`, `ap_turn_angle_deg`, `ap_turn_speed`,
 `ap_turn_lead_blocks`, `ap_turn_pivot`, `ap_approach_limit`,

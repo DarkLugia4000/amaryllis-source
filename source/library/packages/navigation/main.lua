@@ -336,15 +336,13 @@ local function dispatch(action)
         if ok then settings=candidate;page=settings.display_page
         elseif action.type=="page" then page=action.page end
         if renderer then
-            renderer.settingsNotice=ok and "DISPLAY PREFERENCE SAVED" or ("NOT SAVED: "..tostring(reason))
-            renderer.settingsNoticeUntil=ok and (os.clock()+30) or nil
+            renderer.settingsNotice=not ok and ("NOT SAVED: "..tostring(reason)) or nil
         end
         if not ok then print("Bridge preferences: "..tostring(reason)) end
     else
         local ok,reason=requests:enqueue(action,receiver,os.clock(),requestEpoch())
         if renderer then
             renderer.settingsNotice=not ok and reason or nil
-            renderer.settingsNoticeUntil=nil
         end
         requests:step(receiver,os.clock(),requestEpoch(),rednet.send)
     end

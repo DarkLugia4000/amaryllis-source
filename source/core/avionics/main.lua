@@ -850,7 +850,7 @@ local function coreLog(text,source)
 end
 -- The propulsion worker is the only caller of autopilot and anchor updates.
 -- An uncaught error used to end its tab silently, freezing the autopilot at
--- ACQ with no target. Errors are now caught, logged, published and retried
+-- ALIGN with no target. Errors are now caught, logged, published and retried
 -- with backoff; propulsion is commanded to stop while the step is failing.
 -- sleep() waits only for its own timer event; if that event is ever dropped
 -- the caller never wakes. This wait also ends on any later event past the
@@ -1062,6 +1062,13 @@ if shell and type(shell.openTab)=="function" and multishell then
     debugRecorder.workerAvailable=ok and type(tab)=="number"
     if debugRecorder.workerAvailable then
         if multishell.setTitle then pcall(multishell.setTitle,tab,"debug recorder") end
+        -- Resume recording if the pilot left DEBUG on before this boot. Each boot is a
+        -- new run file; a missing or unreadable choice leaves the recorder off.
+        local readOk,saved=pcall(Storage.readJson,Flight.DEBUG_RECORDING_PATH)
+        if readOk and type(saved)=="table" and saved.schemaVersion==1 and saved.enabled==true then
+            local resumed,why=debugRecorder:request(true)
+            coreLog(resumed and "Debug recording resumed after boot" or ("Debug recording not resumed: "..tostring(why)),"core.debug")
+        end
     else debugRecorder.state="ERROR";debugRecorder.reason="DEBUG WORKER UNAVAILABLE" end
     runtime()
 else

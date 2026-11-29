@@ -1,6 +1,8 @@
 -- Section: Pixel drawing | Bounded 16-colour navigator framebuffer operations.
 local P={width=342,height=216}
 P.colors={white=0,cyan=9,yellow=4,purple=10,green=5,red=14,gray=7,black=15}
+-- Navigator branding uses the owner's purple and three shaded blue ribbon faces.
+P.palette={[10]=0x622A87,[12]=0x19366D,[1]=0x538BDB,[3]=0x99B2F2,[11]=0x3366CC}
 P.font={
     A="01110/10001/10001/11111/10001/10001/10001",
     B="11110/10001/10001/11110/10001/10001/11110",
@@ -54,6 +56,9 @@ P.font['_']='00000/00000/00000/00000/00000/00000/11111'
 P.font['|']='00100/00100/00100/00100/00100/00100/00100'
 P.font[';']='00000/00110/00110/00000/00110/00100/01000'
 P.font['%']='11001/11010/00100/01000/10110/00110/00000'
+P.font['&']='01100/10010/10100/01000/10101/10010/01101'
+P.font['<']='00001/00010/00100/01000/00100/00010/00001'
+P.font['>']='10000/01000/00100/00010/00100/01000/10000'
 for key,rows in pairs(P.font) do P.font[key]=rows:gsub('/','') end
 -- Summary: Allocate a black logical frame with a fresh list of touch regions.
 -- Each byte is a mode-one palette index. Coordinates are zero-based pixels.
@@ -160,13 +165,38 @@ function P:flower(x,y)
  self:rect(x+22,y+22,4,4,0)
  self:rect(x+23,y+23,2,2,4)
 end
+-- Summary: Paint mirrored, shaded cyclone ribbons around the single-line builder name.
+-- Uses fixed branding geometry; curved inner ends taper to points on both sides of the title.
+function P:builderMark(offsetY)
+ offsetY=offsetY or 0
+ self:center(0,46+offsetY,342,'WHIRLPOOL AERONAUTICAL WORKS','white')
+ for y=-24,24 do
+  for x=-43,0 do
+   local u=x/1.8
+   local radius=math.sqrt(u*u+y*y)
+   if radius>=10 and radius<=24 and not (radius>20 and x>-12) then
+    local angle=math.atan2(y,u)+1.9*(radius/24)^.85
+    local band=math.sin(6*angle)
+    local taper=1-1.8*math.min(1,math.abs(x)/16)^.8
+    local cut=math.max(-1.25+2.2*(radius/24)^2,taper)
+    if band>=cut then
+     local face=math.cos(6*angle)
+     local color=face<-.4 and 12 or face<.25 and 11 or 1
+     if face>.78 then color=3 end
+     local bow=math.floor(12*math.sqrt(math.max(0,1-(y/24)^2))+.5)
+     self:pixel(94+x-bow,50+y+offsetY,color)
+     self:pixel(247-x+bow,50+y+offsetY,color)
+    end
+   end
+  end
+ end
+end
 -- Summary: Paint chevron phase outlines and fill the current autopilot phase.
 -- Reads the current phase, paints four chevrons and highlights its matching index.
 -- Four route phases: ALIGN, ACCEL/CRUISE, DECEL/FINAL, ARRIVAL. The third reads FINAL
--- during course guidance's final approach. The legacy model's ACQ and CAPTURE
--- (navigation.autopilot.guidance_model 1) show as ALIGN.
+-- during course guidance's final approach.
 function P:phases(state,final)
- local selected=({ALIGN=1,ACQ=1,CAPTURE=1,ACCEL=2,CRUISE=2,DECEL=3,ARRIVED=4,ARRIVAL=4})[state]
+ local selected=({ALIGN=1,ACCEL=2,CRUISE=2,DECEL=3,ARRIVED=4,ARRIVAL=4})[state]
  local third=final==true and state=='DECEL' and 'FINAL' or 'DECEL'
  for i,label in ipairs({'ALIGN',state=='ACCEL' and 'ACCEL' or 'CRUISE',third,'ARRIVAL'}) do
   local x=4+(i-1)*84;local active=i==selected
@@ -198,6 +228,9 @@ function P:flush(renderer)
   m.setGraphicsMode(1)
   if m.setFrozen then m.setFrozen(false) end
   if m.setPaletteColor then m.setPaletteColor(32768,0,0,0) end
+  if m.setPaletteColor then
+   for index,rgb in pairs(P.palette) do m.setPaletteColor(2^index,rgb) end
+  end
   m.drawPixels(0,0,32768,w,h)
  end
  for y,row in ipairs(rows) do

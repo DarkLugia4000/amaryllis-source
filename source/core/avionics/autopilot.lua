@@ -256,7 +256,7 @@ function AP:engage(io,controls,now,usePlaylist)
     self.route={entries=entries,index=1,kind=usePlaylist and "waypoints" or "single"}
     self.remoteOwner=nil
     self.cruiseSpeed=destination.cruiseSpeed;self.uuid=io.vessel.uuid
-    self.start={x=io.vessel.position.x,z=io.vessel.position.z};self.active=true;self.state="ACQ"
+    self.start={x=io.vessel.position.x,z=io.vessel.position.z};self.active=true;self.state="ALIGN"
     self.engagedAt=now;self.updatedAt=nil
     -- Impacts measured before engagement do not stop this route.
     self.impactSeqAtEngage=AP.impactSeq(io)
@@ -267,10 +267,7 @@ function AP:engage(io,controls,now,usePlaylist)
     end
     self.reason=nil;self.since=nil;self.recoveryAttempts=0;self.nextRecoveryAttemptAt=nil
     self.routeHeading=self.headingTarget
-    self.headingBias=0
-    self.acqSince=now
-    self.acqDetail=nil
-    self:resetGuidance("ACQ")
+    self:resetGuidance("ALIGN")
     local ceiling=Controls.altitudeCeiling(self.config.altitude_control)
     controls.targets.altitude=finite(ceiling) and math.min(destination.altitude,ceiling) or destination.altitude
     io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
@@ -290,8 +287,6 @@ function AP:cancel(io,controls,reason,brake)
     local active=self.active;self.active=false;self.state="OFF";self.since=nil;self.reason=reason
     self.course=nil
     self.primaryIdle=false
-    self.captureSettledSeconds=0
-    self:resetDriftTrend()
     if controls and brake~=false then
         -- Keep the pilot's selections; only live authority is handed back.
         -- Levers act at their current position from the next sample.
@@ -330,37 +325,25 @@ end
 function AP:suspend(now,reason)
     self.since=self.since or now;self.lastAt=nil;self.crossDemand=0;self.reason=reason
     self.primaryIdle=false
-    self:resetDriftTrend()
     self.recoveryAttempts=(self.recoveryAttempts or 0)+1
     self.nextRecoveryAttemptAt=now+2
     self.state="RETRYING ("..self.recoveryAttempts..")"
     log(self,self.state..": "..reason)
     return nil,reason
 end
--- Section: Acquisition and capture | Fresh-sample settling with primary engines idle.
--- Summary: Clear drift qualification while retaining the route's learned heading bias.
-function AP:resetDriftTrend()
-    self.driftFiltered=0
-    self.driftSign=nil
-    self.driftSince=nil
-end
--- Summary: Restart heading acquisition and route capture from fresh observations.
+-- Section: Course startup | Idle propulsion until course guidance establishes alignment.
+-- Summary: Reset transient propulsion demands and begin a fresh course alignment.
+-- Retains the route and destination; clears course state, speed ramp timing and alignment diagnostics.
 function AP:resetGuidance(state)
-    self.state=state or "ACQ"
+    self.state=state or "ALIGN"
     self.primaryIdle=true
     self.speedTarget=0
     self.crossDemand=0
     self.sideways=0
     self.lastAt=nil
-    self.guidanceAt=nil
-    self.turnSampleAt=nil
-    self.turnHeading=nil
-    self.yawRate=nil
-    self.turnSettledAt=nil
-    self.turnLooseAt=nil
-    self.captureSince=nil
-    self.captureSettledSeconds=0
-    self:resetDriftTrend()
+    self.course=nil
+    self.acqSince=nil
+    self.acqDetail=nil
 end
 -- Summary: Copy pilot selections into the current route's transient propulsion demands.
 function AP:guidanceControls(controls)
@@ -381,49 +364,9 @@ function AP:guidanceControls(controls)
     proxy.routeLateralAuthority=true
     proxy.routeSpeedAuthority=true
     proxy.apPrimaryIdle=self.primaryIdle==true
-    proxy.apAcquisition=self.state=="ACQ" or self.state=="ALIGN"
-    proxy.headingLead=self.course~=nil
+    proxy.apAcquisition=self.state=="ALIGN"
+    proxy.headingLead=true
     return proxy
-end
--- Summary: Slew route-normal correction and project it onto the vessel's lateral axis.
-function AP:updateRouteLateral(v,nx,nz,tuning,dt)
-    local wantedSpeed=clamp(-self.crossTrack*tuning.cross_gain,
-        -tuning.maximum_cross_speed,tuning.maximum_cross_speed)
-    local wanted=clamp(tuning.velocity_gain*(wantedSpeed-self.crossSpeed),-1,1)
-    local previous=self.crossDemand or 0
-    self.crossDemand=clamp(wanted,previous-tuning.output_slew*dt,previous+tuning.output_slew*dt)
-    local forward=v.forwardDirection
-    local length=math.sqrt(forward.x^2+forward.z^2)
-    self.sideways=self.crossDemand*(nx*(-forward.z)+nz*forward.x)/length
-end
--- Section: Cruise compensation | Bounded heading adaptation from sustained lateral demand.
--- The filter time constant is four seconds; its demand deadband is 0.02.
--- Summary: Learn a rate-limited heading bias from a consistent fresh-sample cruise correction.
-function AP:updateHeadingBias(v,headingError,yawRate,tuning,dt,newSample)
-    if not newSample then return end
-    if dt<=0 or self.state~="CRUISE" or v.forwardSpeed<tuning.drift_minimum_speed or
-        math.abs(headingError)>3 or not finite(yawRate) or yawRate>.5 or math.abs(self.crossTrack)>4 then
-        self:resetDriftTrend()
-        return
-    end
-    local alpha=1-math.exp(-dt/4)
-    self.driftFiltered=(self.driftFiltered or 0)+alpha*(self.crossDemand-(self.driftFiltered or 0))
-    local signal=self.driftFiltered
-    if math.abs(signal)<=.02 then
-        self.driftSign=nil
-        self.driftSince=nil
-        return
-    end
-    local direction=signal>0 and 1 or -1
-    if direction~=self.driftSign then
-        self.driftSign=direction
-        self.driftSince=v.at
-        return
-    end
-    local qualifiedAt=self.driftSince+tuning.drift_observation_seconds
-    local learningSeconds=math.max(0,v.at-math.max(v.at-dt,qualifiedAt))
-    self.headingBias=clamp((self.headingBias or 0)+direction*tuning.drift_heading_rate*learningSeconds,
-        -tuning.drift_heading_limit,tuning.drift_heading_limit)
 end
 -- Summary: Advance route heading, speed and arrival guidance from fresh vessel observations.
 function AP:update(io,now,controls)
@@ -467,166 +410,13 @@ function AP:update(io,now,controls)
         end
     end
     local tuning=NavigationSettings.values(self.config,"autopilot")
-    -- Course guidance (model 2) replaces everything below this point.
-    if tuning.guidance_model==2 then return RouteGuidance.update(self,io,now,controls,v,tuning,AP) end
-    self.course=nil
-    if self.since or self.state=="RECOVERING" then
-        log(self,"TELEMETRY RECOVERED; REACQUIRING RETAINED ROUTE")
-        self:resetGuidance("ACQ")
-        self.acqSince=now
-        io.thrust:resetSpeedLoop()
-    end
-    self.since=nil;self.reason=nil;self.recoveryAttempts=0
-    local entry=self.route.entries[self.route.index]
-    if finite(entry.altitude) then
-        controls.targets.altitude=math.min(entry.altitude,Controls.altitudeCeiling(self.config.altitude_control) or entry.altitude)
-    end
-    local dx,dz=entry.x-v.position.x,entry.z-v.position.z
-    self.distance=math.sqrt(dx*dx+dz*dz)
-    local tx,tz=entry.x-self.start.x,entry.z-self.start.z
-    local length=math.sqrt(tx*tx+tz*tz)
-    if length>.01 then tx=tx/length;tz=tz/length else tx=1;tz=0 end
-    local along=dx*tx+dz*tz
-    local closing=v.linearVelocity.x*tx+v.linearVelocity.z*tz
-    local nx,nz=-tz,tx
-    self.crossTrack=(v.position.x-self.start.x)*nx+(v.position.z-self.start.z)*nz
-    self.crossSpeed=v.linearVelocity.x*nx+v.linearVelocity.z*nz
-    self.routeHeading=bearing(tx,tz)
-    self.headingBias=clamp(self.headingBias or 0,-tuning.drift_heading_limit,tuning.drift_heading_limit)
-    self.headingTarget=(self.routeHeading+self.headingBias)%360
-    local headingError=(self.headingTarget-v.heading+180)%360-180
-    local previousAt=self.guidanceAt
-    local newSample=previousAt==nil or v.at>previousAt
-    local gap=previousAt~=nil and (v.at<previousAt or v.at-previousAt>3)
-    local dt=newSample and previousAt and not gap and v.at-previousAt or 0
-    if gap then
-        self.turnSettledAt=nil;self.turnLooseAt=nil;self.captureSince=nil
-        self.captureSettledSeconds=0
-        self:resetDriftTrend()
-    end
-    if newSample or gap then self.guidanceAt=v.at end
-
-    local headingAt=((((v.sources or {}).fields or {}).heading or {}).at) or v.at
-    local newHeading=self.turnSampleAt==nil or headingAt>self.turnSampleAt
-    if newHeading then
-        local elapsed=self.turnSampleAt and headingAt-self.turnSampleAt
-        self.yawRate=elapsed and elapsed>0 and elapsed<=3 and
-            math.abs((v.heading-self.turnHeading+180)%360-180)/elapsed or nil
-        self.turnSampleAt=headingAt
-        self.turnHeading=v.heading
-    end
-    local yawRate=self.yawRate
-
-    -- Arrival is a handover: the autopilot disengages and the digital anchor,
-    -- engaged at the destination, takes over braking and positioning.
-    if self.distance<=tuning.arrival_radius+math.max(0,closing)*2 or along<=0 then
-        local nextEntry=self.route.entries[self.route.index+1]
-        if nextEntry then
-            self.route.index=self.route.index+1
-            self.cruiseSpeed=nextEntry.cruiseSpeed
-            self.start={x=v.position.x,z=v.position.z}
-            local ceiling=Controls.altitudeCeiling(self.config.altitude_control)
-            controls.targets.altitude=math.min(nextEntry.altitude,ceiling or nextEntry.altitude)
-            self.headingBias=0;self.distance=nil;self.headingTarget=nil
-            self:resetGuidance("ACQ");self.acqSince=now
-            io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
-            -- Re-evaluate the next leg on the following fresh guidance tick.
-            self.headingTarget=bearing(nextEntry.x-v.position.x,nextEntry.z-v.position.z)
-            self.speedTarget=0;self.primaryIdle=true
-            return self:guidanceControls(controls)
-        end
-        io.positionAnchor=io.positionAnchor or Anchor.new(self.config)
-        if not io.positionAnchor.active then
-            local ok,issue=io.positionAnchor:engage(io,now,entry)
-            if not ok then return self:suspend(now,issue) end
-        end
-        self.active=false;self.state="ARRIVED";self.reason=nil
-        self.primaryIdle=false
-        self.captureSettledSeconds=0
-        self:resetDriftTrend()
-        log(self,"ARRIVED: "..entry.name.."; ANCHOR ENGAGED AT DESTINATION")
-        self:handHeadingToPilot(io,controls)
-        return controls
-    end
-
-    if self.state~="ACQ" and math.abs(headingError)>10 then
-        self:resetGuidance("ACQ")
-        self.acqSince=now
-        io.thrust:resetSpeedLoop()
-        return self:guidanceControls(controls)
-    end
-    if self.state=="ACQ" then
-        self.primaryIdle=true
-        self.speedTarget=0;self.crossDemand=0;self.sideways=0
-        if newSample and newHeading then
-            if finite(yawRate) and math.abs(headingError)<=3 and yawRate<=.5 then
-                self.turnSettledAt=self.turnSettledAt or headingAt
-            else self.turnSettledAt=nil end
-            if finite(yawRate) and math.abs(headingError)<=6 and yawRate<=1 then
-                self.turnLooseAt=self.turnLooseAt or headingAt
-            else self.turnLooseAt=nil end
-            local settled=(self.turnSettledAt and headingAt-self.turnSettledAt>=3) or
-                (self.turnLooseAt and headingAt-self.turnLooseAt>=10)
-            if settled then
-                self.state="CAPTURE"
-                self.captureSince=nil
-                self.acqSince=nil;self.acqDetail=nil
-            end
-        end
-        if self.state=="ACQ" then
-            self.acqDetail=string.format("ACQUIRING HEADING: %.1f DEG OFF, YAW %s DEG/S",
-                headingError,finite(yawRate) and string.format("%.2f",yawRate) or "--")
-            return self:guidanceControls(controls)
-        end
-    end
-
-    self:updateRouteLateral(v,nx,nz,tuning,dt)
-    if self.state=="CAPTURE" then
-        self.primaryIdle=true
-        self.speedTarget=0
-        if newSample then
-            local settled=math.abs(self.crossTrack)<=tuning.capture_position_tolerance and
-                math.abs(self.crossSpeed)<=tuning.capture_speed_tolerance and
-                math.abs(headingError)<=6 and finite(yawRate) and yawRate<=1
-            if settled then
-                self.captureSince=self.captureSince or v.at
-                self.captureSettledSeconds=v.at-self.captureSince
-            else
-                self.captureSince=nil
-                self.captureSettledSeconds=0
-            end
-            if self.captureSettledSeconds>=tuning.capture_settle_seconds then
-                self.state="ACCEL"
-                self.lastAt=v.at
-                io.thrust:resetSpeedLoop()
-            end
-        end
-        -- The first positive ramp step follows the next distinct vessel sample.
-        return self:guidanceControls(controls)
-    end
-
-    local approach=math.sqrt(.16*math.max(0,along-math.max(0,closing)*6))
-    local desired=math.min(self.cruiseSpeed,approach)
-    local rampDt=newSample and self.lastAt and not gap and clamp(v.at-self.lastAt,0,3) or 0
-    self.speedTarget=math.min(desired,(self.speedTarget or 0)+tuning.speed_ramp*rampDt)
-    self.primaryIdle=self.primaryIdle==true and self.speedTarget==0
-    if approach<self.cruiseSpeed then self.state="DECEL"
-    elseif self.speedTarget<self.cruiseSpeed-.01 then self.state="ACCEL"
-    -- ACCEL is the initial run-up to cruise speed. Once CRUISE is reached it holds until DECEL;
-    -- the speed loop corrects later speed changes, and heading-bias learning (CRUISE only) continues.
-    elseif self.state=="CRUISE" then self.state="CRUISE"
-    elseif v.forwardSpeed<self.cruiseSpeed-.1 then self.state="ACCEL"
-    else self.state="CRUISE" end
-    self:updateHeadingBias(v,headingError,yawRate,tuning,dt,newSample)
-    self.headingTarget=(self.routeHeading+self.headingBias)%360
-    if newSample then self.lastAt=v.at end
-    return self:guidanceControls(controls)
+    return RouteGuidance.update(self,io,now,controls,v,tuning,AP)
 end
 function AP:checkpoint()
     -- Remote CMD has no persistent route checkpoint.
     if not self.active or self.remoteOwner then return nil end
     return {route=copy(self.route),cruiseSpeed=self.cruiseSpeed,uuid=self.uuid,start=copy(self.start),
-        headingTarget=self.headingTarget,headingBias=self.headingBias,remoteOwner=self.remoteOwner}
+        headingTarget=self.headingTarget,remoteOwner=self.remoteOwner}
 end
 -- Summary: Validate and restore the retained route into its recovery phase.
 function AP:restore(state)
@@ -644,11 +434,7 @@ function AP:restore(state)
     if kind=="waypoints" then
         if not self:validPlaylist(state.route.entries) then return false end
     end
-    local tuning=NavigationSettings.values(self.config,"autopilot")
-    local bias=state.headingBias==nil and 0 or state.headingBias
-    if not finite(bias) or math.abs(bias)>tuning.drift_heading_limit then return false end
     self.route=copy(state.route);self.cruiseSpeed=state.cruiseSpeed;self.uuid=state.uuid;self.start=copy(state.start)
-    self.headingBias=bias
     self.headingTarget=state.headingTarget
     self.remoteOwner=type(state.remoteOwner)=="string" and #state.remoteOwner<=80 and state.remoteOwner or nil
     self.active=true
@@ -681,11 +467,11 @@ function AP:snapshot(io,controls,now)
     local reason=self.reason
     if self.active and finite(now) then
         -- Route guidance runs in the propulsion worker. If it has not run
-        -- recently, say so instead of showing a silent, blank ACQ.
+        -- recently, say so instead of showing a silent, blank ALIGN.
         local last=self.updatedAt or self.engagedAt
         if finite(last) and now-last>3 then
             reason="AUTOPILOT NOT UPDATING: "..tostring(io.propulsionWorkerError or "PROPULSION WORKER STALLED")
-        elseif not reason and (self.state=="ACQ" or self.state=="ALIGN") and finite(self.acqSince) and now-self.acqSince>20 then
+        elseif not reason and (self.state=="ALIGN") and finite(self.acqSince) and now-self.acqSince>20 then
             local heading=io.thrust and io.thrust.headingControl
             if heading and heading.available~=true and heading.reason then
                 reason="HEADING CONTROL: "..tostring(heading.reason)
@@ -705,9 +491,7 @@ function AP:snapshot(io,controls,now)
         engageReason=why,destination=draft,playlist=copy(self.playlist),route=copy(self.route),distance=self.distance,
         cruiseSpeed=self.cruiseSpeed,requestedSpeed=self.speedTarget,requestedHeading=self.headingTarget,
         crossTrack=self.crossTrack,crossSpeed=self.crossSpeed,sidewaysDemand=self.sideways,
-        routeHeading=self.routeHeading,headingBias=self.headingBias or 0,primaryIdle=self.primaryIdle==true,
-        captureSettledSeconds=self.captureSettledSeconds or 0,
-        captureSettleSeconds=NavigationSettings.values(self.config,"autopilot").capture_settle_seconds,
+        routeHeading=self.routeHeading,primaryIdle=self.primaryIdle==true,
         guidance=RouteGuidance.snapshot(self),approachSpeedLimit=self.approachLimit,stoppingDistance=self.stoppingDistance,
         library=self.library:snapshot(now)}
 end

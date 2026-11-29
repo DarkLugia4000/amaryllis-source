@@ -609,7 +609,7 @@ assert(label:match("^ANCHORED ") and tone==color("yellow"),label)
 label,tone=bottom('BRAKING',{active=true,state='CRUISE',cruiseSpeed=3,distance=40,crossTrack=0})
 assert(label:match("^ANCHORED ") and tone==color("yellow"),"supersedes REQ and DIST: "..label)
 label=bottom('OFF');assert(label:match("^REQ 3.0 b/s"),label)
-label=bottom('OFF',{active=true,state='ACQ',cruiseSpeed=25,requestedSpeed=0})
+label=bottom('OFF',{active=true,state='ALIGN',cruiseSpeed=25,requestedSpeed=0})
 assert(label:match("^REQ 0.0 b/s"),label)
 label=bottom('OFF',{active=true,state='ACCEL',cruiseSpeed=25,requestedSpeed=4.5})
 assert(label:match("^REQ 4.5 b/s"),label)
@@ -975,6 +975,42 @@ assert(not hasText('ENGAGE AP') and not hasText('MAIN'))
 s.autopilot.route.index=2;assert(ui:draw(s));assert(hasText('TWO') and not hasText('NEXT '))
 """)
 
+    def test_disassembled_brand_and_navigation_lock(self):
+        self.runtime().execute("""
+local ui,s,m=navFixture(342,216,'NAV')
+s.assembly={state='DISASSEMBLED',assembled=false}
+local palette={}
+m.setPaletteColor=function(index,value) palette[index]=value end
+assert(ui:draw(s))
+assert(ui.page=='FLIGHT' and hasText('WHIRLPOOL AERONAUTICAL WORKS'))
+assert(hasText('VESSEL DISASSEMBLED') and not hasText('ENGAGE AP'))
+assert(palette[1024]==0x622A87,'owner accent is applied to the monitor')
+assert(ui:touch(120,207,s)==nil,'Navigation footer is disabled')
+assert(ui:activate({localAction='page',page='NAV'},s)==nil)
+local page=ui:touch(210,207,s)
+assert(page and page.page=='SHIP','Ship remains accessible')
+""")
+
+    def test_disassembled_ship_shows_saved_gas_and_probe_only(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SHIP')
+s.assembly={state='DISASSEMBLED',retainedGasM3={FL=43210,FR=0}}
+s.nodes={FL={online=true,providers={steam={targetValid=true,targetAmount=44000}}}}
+ui.shipView='TRIM';assert(ui:draw(s))
+assert(ui.shipView=='LIFT' and hasText('LIFT CHAMBERS'))
+assert(hasText('GAS 43210') and hasText('GAS 0') and hasText('TGT 44000'))
+assert(hasText('PROBE') and hasText('SAVED GAS M3'))
+assert(not hasText('ONLINE') and not hasText('OFFLINE') and not hasText('MAIN ENGINES'))
+for _,region in ipairs(ui.regions) do
+ assert(not (region.action.localAction=='ship' and region.action.view~='LIFT'))
+end
+ui:activate({localAction='ship',view='PROP'},s);assert(ui.shipView=='LIFT')
+s.displayStale=true;assert(ui:draw(s))
+assert(not hasText('GAS 43210') and not hasText('TGT 44000'))
+s.displayStale=false;s.assembly={state='ASSEMBLED',assembled=true}
+ui.shipView='PROP';assert(ui:draw(s));assert(hasText('MAIN ENGINES'))
+""")
+
     def test_stale_actions_and_resize_are_rejected(self):
         self.runtime().execute("""
 local ui,s,m=navFixture(342,216,'NAV');assert(ui:draw(s))
@@ -1036,13 +1072,14 @@ TEXTS={};assert(ui:draw(s));assert(not plus())
     def test_unavailable_engage_buttons_show_their_reason_after_a_touch(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'NAV')
+local function count(value) local n=0;for _,t in ipairs(TEXTS) do if t==value then n=n+1 end end;return n end
 -- Empty route: touching START ROUTE sends nothing and shows the reason for 3 s.
 ui.navSection='ADVANCED';ui.navMode='route';s.autopilot.playlist={}
-assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('ROUTE HAS NO WAYPOINTS'))
+assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('NO WAYPOINTS'))
 assert(ui:touch(100,184,s)==nil,'an unavailable button sends nothing')
-assert(ui:draw(s));assert(hasText('ROUTE HAS NO WAYPOINTS') and not hasText('START ROUTE'))
-NOW=NOW+2.9;assert(ui:draw(s));assert(hasText('ROUTE HAS NO WAYPOINTS'),'still shown before 3 s')
-NOW=NOW+0.2;assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('ROUTE HAS NO WAYPOINTS'),'label returns after 3 s')
+assert(ui:draw(s));assert(hasText('NO WAYPOINTS') and not hasText('START ROUTE'))
+NOW=NOW+2.9;assert(ui:draw(s));assert(hasText('NO WAYPOINTS'),'still shown before 3 s')
+NOW=NOW+0.2;assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('NO WAYPOINTS'),'label returns after 3 s')
 -- A core lock is named in preference to the page's own reason.
 s.emergencyLift={latched=true};s.autopilot.playlist={{name='ONE',x=1,z=2,altitude=210,cruiseSpeed=3},{name='TWO',x=3,z=4,altitude=210,cruiseSpeed=3}}
 assert(ui:draw(s));assert(not hasText('KILL LIFT ARMED'))
@@ -1052,17 +1089,46 @@ s.emergencyLift=nil;assert(ui:draw(s));assert(hasText('START ROUTE') and ui.unav
 local a=ui:touch(100,184,s);assert(a and a.type=='ap_route_engage')
 -- An open MOVE preview: START ROUTE names it.
 ui.selectedWaypoint=1;assert(ui:draw(s));assert(ui:touch(300,168,s)==nil and ui.moving)
-assert(ui:draw(s));ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('CONFIRM OR CANCEL THE MOVE'))
+assert(ui:draw(s));ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('FINISH MOVE'))
 ui.moving=nil
 -- GO TO with no saved destinations, then with stale core status.
 ui.navMode='single';s.autopilot.library.entries={}
 assert(ui:draw(s));assert(hasText('GO TO'))
-assert(ui:touch(100,184,s)==nil);assert(ui:draw(s));assert(hasText('NO SAVED DESTINATIONS') and not hasText('GO TO'))
+assert(ui:touch(100,184,s)==nil);assert(ui:draw(s));assert(hasText('NO DESTINATIONS') and not hasText('GO TO'))
 s.autopilot.library.entries={{name='ONE',x=1,z=2}};s.displayStale=true;NOW=NOW+5
 assert(ui:draw(s));assert(hasText('GO TO'))
-ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('WAITING FOR FRESH CORE STATUS'))
+assert(count('CORE STALE')==1,'the header already reads CORE STALE')
+ui:touch(100,184,s);assert(ui:draw(s));assert(count('CORE STALE')==2 and not hasText('GO TO'))
 -- Leaving the page clears the reason.
 s.displayStale=false;ui:touch(10,205,s);assert(ui.unavailableNotice==nil)
+""")
+
+    def test_engage_buttons_name_the_anchor_and_core_engage_refusals(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+local function shows(touchY,text)
+ assert(ui:draw(s));assert(ui:touch(100,touchY,s)==nil,'refused button sends nothing')
+ assert(ui:draw(s));local ok=hasText(text);ui.unavailableNotice=nil;return ok
+end
+-- The anchor holding position blocks all three engage buttons.
+s.anchorControl={active=true}
+ui.navSection='MAIN';assert(shows(182,'RELEASE ANCHOR'),'ENGAGE AP')
+ui.navSection='ADVANCED';ui.navMode='route';assert(shows(184,'RELEASE ANCHOR'),'START ROUTE')
+ui.navMode='single';assert(shows(184,'RELEASE ANCHOR'),'GO TO')
+s.anchorControl={active=false}
+-- The core's engage refusal, shortened.
+s.autopilot.available=false;s.autopilot.engageReason='ENABLE PROPULSION FIRST'
+ui.navSection='MAIN';assert(shows(182,'ENABLE PROPULSION'))
+assert(not hasText('ENABLE PROPULSION FIRST'),'shown in its short form')
+s.autopilot.engageReason='ESTABLISH ALTITUDE HOLD / FINISH SYSTEMS OPERATION'
+assert(shows(182,'SYSTEMS NOT READY'))
+s.autopilot.engageReason='thrust-ls: STATUS STALE'
+assert(shows(182,'PROPULSION NOT READY'))
+-- The draft-only refusal applies to ENGAGE AP, not to a route or a saved destination.
+s.autopilot.engageReason='SET DESTINATION X/Z, CRUISE SPEED AND ALTITUDE'
+assert(shows(182,'SET DESTINATION'))
+ui.navSection='ADVANCED';ui.navMode='route';assert(ui:draw(s))
+local a=ui:touch(100,184,s);assert(a and a.type=='ap_route_engage','START ROUTE stays available')
 """)
 
     def test_saved_destination_list_shows_arrows_only_when_longer_than_three(self):
@@ -1166,6 +1232,54 @@ ui.settingsView='TARGET';assert(ui:draw(s));assert(hasText('GENERAL LIMITS'))
 ui.settingsView='PID';assert(ui:draw(s));assert(hasText('TRIM PID'))
 ui.settingsView='NAV';assert(ui:draw(s));assert(hasText('ANCHOR SETTINGS') and hasText('AUTOPILOT SETTINGS'))
 assert(not hasText('DIGITAL ANCHOR'),'the anchor control lives on the navigation page')
+""")
+
+    def test_settings_arrows_clamp_pages_and_credits_return(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS');s.coreVersion='1234ABCD'
+assert(ui:draw(s));assert(not hasText('CREDITS'))
+for _,region in ipairs(ui.regions) do
+ assert(not (region.action.localAction=='settings' and region.action.view=='SYSTEMS'))
+end
+local headings=0;for _,text in ipairs(TEXTS) do if text=='SETTINGS' then headings=headings+1 end end
+assert(headings==2,'only the global header and footer name Settings')
+assert(ui:touch(15,160,s)==nil,'first page disables previous')
+ui:touch(320,160,s);assert(ui.settingsOffset==8)
+assert(ui:draw(s));assert(hasText('CREDITS'))
+assert(ui:touch(320,160,s)==nil,'last page disables next')
+ui:touch(80,38,s);assert(ui.settingsView=='CREDITS')
+assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v1234ABCD'))
+assert(hasText('PRINCIPAL DESIGN & CONSTRUCTION'))
+assert(hasText('FLIGHT TESTING AND TUNING'))
+assert(hasText('Crashed endearingly, many, many times.'))
+local names=0;for _,text in ipairs(TEXTS) do if text=='DarkLugia4000' then names=names+1 end end
+assert(names==3)
+s.coreVersion=nil;assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v--'))
+ui:touch(30,30,s);assert(ui.settingsView=='GENERAL')
+assert(ui:draw(s));assert(ui.settingsOffset==0)
+ui.systemsMenu=true;assert(ui:draw(s));assert(hasText('START SYSTEMS') or hasText('STOP SYSTEMS'))
+""")
+
+    def test_core_build_identity_comes_from_installed_bundle(self):
+        text = (project.ROOT / 'source/core/avionics/io.lua').read_text(encoding='utf-8')
+        function = re.search(r'function IO.readCoreVersion\(.*?\nend\n', text, re.S).group(0)
+        lua, _ = support.native_runtime()
+        lua.execute('IO={}\n' + function + """
+local raw='-- Amaryllis runtime bundle v1\\n-- index:INDEX_A\\nlocal sources={}'
+local closes=0
+local fs={open=function(path,mode)
+ assert(path=='/avionics/main.lua' and mode=='r')
+ return {read=function(limit)assert(limit==66000);return raw end,close=function()closes=closes+1 end}
+end}
+local json={unserializeJSON=function()return {schemaVersion=1,role='core',files={{}}}end}
+local first=IO.readCoreVersion(fs,json);assert(first and #first==8 and closes==1)
+assert(IO.readCoreVersion(fs,json)==first)
+raw=raw:gsub('INDEX_A','INDEX_B');assert(IO.readCoreVersion(fs,json)~=first)
+raw='local unpacked=true';assert(IO.readCoreVersion(fs,json)==nil)
+raw='-- Amaryllis runtime bundle v1\\n-- index:BROKEN\\n'
+json.unserializeJSON=function()error('bad json')end
+assert(IO.readCoreVersion(fs,json)==nil)
+assert(IO.readCoreVersion(nil,json)==nil)
 """)
 
     def test_navigation_anchor_tab_engages_and_releases_the_anchor(self):

@@ -1,7 +1,7 @@
 """Flight control, autopilot, propulsion and recovery."""
 
 # ======================================================================
-# From test_autopilot: Current-source AP capture, drift learning, propulsion and bundled display checks.
+# From test_autopilot: Current-source course guidance, safety, propulsion and bundled display checks.
 # ======================================================================
 import json
 import unittest
@@ -10,7 +10,7 @@ import project
 from tests.test_builder import LuaRuntime, table, python_value, native_runtime, preload_endpoint_modules
 
 ROOT = project.ROOT
-REPORT = ROOT / "output/tests/ap-route-capture"
+REPORT = ROOT / "output/tests/ap-course-guidance"
 
 AP_HARNESS = r"""
 NOW=10
@@ -43,7 +43,7 @@ function sample(io,at,x,z,heading,vx,vz)
 end
 function fixture(heading,vx)
     local config=clone(CONFIG);config.thrust.enabled=true
-    assert(require('avionics.navigation_settings').ensure(config));config.navigation.autopilot.guidance_model=1  -- legacy route guidance
+    assert(require('avionics.navigation_settings').ensure(config))
     local thrust=Thrust.new(config)
     thrust.controllerReady=function() return true end
     thrust.activationReady=function() return true end
@@ -71,7 +71,7 @@ function step(ap,io,c,at,x,z,heading,vx,vz)
 end
 function cruising(ap,io,heading)
     ap.state='CRUISE';ap.primaryIdle=false;ap.speedTarget=3
-    ap.guidanceAt=10;ap.lastAt=10;ap.turnSampleAt=10;ap.turnHeading=heading or 90;ap.yawRate=0
+    ap.lastAt=10;ap.course={engagedAt=ap.engagedAt,mode='TRACK',sampleAt=10,headingAt=10,heading=heading or 90,trim=0}
 end
 """
 
@@ -96,14 +96,6 @@ step(ap,io,c,11,3,0,90,3,0);assert(ap.active,'earlier impact ignored')
 io.motionWarnings.lastImpactEvent={seq=4,kind='POSSIBLE IMPACT',axis='ROTATION'}
 sample(io,12,6,0,90,3,0);assert(ap:update(io,12,c)==nil)
 assert(not ap.active and ap.reason:find('ROTATION'),'a new impact stops it')
-""",
-'accel_is_only_the_initial_run_up_to_cruise': r"""
-local ap,io,c=fixture();cruising(ap,io)
-ap.state='ACCEL'
-step(ap,io,c,11,3,0,90,2.5,0);assert(ap.state=='ACCEL','below cruise during the run-up is ACCEL')
-step(ap,io,c,12,6,0,90,2.95,0);assert(ap.state=='CRUISE',ap.state)
-step(ap,io,c,13,9,0,90,2.85,0);assert(ap.state=='CRUISE','a dip after reaching cruise stays CRUISE')
-step(ap,io,c,14,12,0,90,1.5,0);assert(ap.state=='CRUISE','a large drop after reaching cruise stays CRUISE')
 """,
 'anchor_coast_hysteresis_and_return': r"""
 for _,axis in ipairs({'forward','side'}) do
@@ -140,69 +132,11 @@ for _,axis in ipairs({'forward','side'}) do
   end
 end
 """,
-'acquisition_capture_and_acceleration': r"""
-for _,vx in ipairs({4,-4}) do
-    local ap,io,c=fixture(0,vx)
-    local proxy=step(ap,io,c,10,0,0,0,vx)
-    assert(ap.state=='ACQ' and proxy.apPrimaryIdle and proxy.sideways==0)
-    for at=11,15 do proxy=step(ap,io,c,at,0,0,90,vx) end
-    assert(ap.state=='CAPTURE' and proxy.apPrimaryIdle)
-    for at=16,18 do proxy=step(ap,io,c,at,0,0,90,vx) end
-    assert(ap.state=='ACCEL' and proxy.apPrimaryIdle and ap.speedTarget==0)
-    proxy=step(ap,io,c,19,0,0,90,vx)
-    assert(not proxy.apPrimaryIdle and math.abs(proxy.targets.speed-.5)<1e-9)
-    assert(c.targets.heading==72 and c.targets.speed==4 and c.targets.altitude==180)
-end
-""",
-'capture_corrects_both_sides_and_rejects_crossing': r"""
-for _,side in ipairs({-1,1}) do
-    local ap,io,c=fixture();ap.state='CAPTURE';ap.guidanceAt=10
-    ap.turnSampleAt=10;ap.turnHeading=90;ap.yawRate=0
-    local proxy=step(ap,io,c,11,0,side*3,90,4,0)
-    assert(proxy.apPrimaryIdle and proxy.sideways*side<0)
-    proxy=step(ap,io,c,12,0,0,90,4,side*.5)
-    assert(ap.state=='CAPTURE' and ap.captureSettledSeconds==0)
-    proxy=step(ap,io,c,13,0,side*.5,90,4,side*.1)
-    assert(ap.state=='CAPTURE')
-    step(ap,io,c,14,0,side*2.6,90,4,0)
-    assert(ap.captureSettledSeconds==0)
-end
-""",
-'fresh_settling_and_gaps': r"""
-local ap,io,c=fixture()
-ap:update(io,10,c)
-for at=11,15 do NOW=at;ap:update(io,at,c) end
-assert(ap.state=='ACQ','duplicate heading samples cannot complete acquisition')
-for at=11,15 do step(ap,io,c,at,0,0,90,4,0) end
-assert(ap.state=='CAPTURE')
-step(ap,io,c,16,0,0,90,4,0)
-assert(ap.captureSettledSeconds==2)
-for at=16.1,17,.1 do NOW=at;ap:update(io,at,c) end
-assert(ap.state=='CAPTURE','duplicate position samples cannot complete capture')
-step(ap,io,c,22,0,0,90,4,0)
-assert(ap.state=='CAPTURE' and ap.captureSettledSeconds==0)
-for at=23,26 do step(ap,io,c,at,0,0,90,4,0) end
-assert(ap.state=='ACCEL')
-""",
-'loose_heading_and_capture_wait': r"""
-local ap,io,c=fixture(95,4)
-for at=10,22 do step(ap,io,c,at,0,3,95,4,0) end
-assert(ap.state=='CAPTURE','loose heading settling must allow route capture')
-for at=23,300 do step(ap,io,c,at,0,3,95,4,0) end
-assert(ap.active and ap.state=='CAPTURE' and ap.primaryIdle,'capture has no elapsed-time abort')
-""",
-'major_heading_error_reacquires': r"""
-local ap,io,c=fixture();cruising(ap,io)
-ap.headingBias=.7
-local proxy=step(ap,io,c,11,0,0,60,3,0)
-assert(ap.state=='ACQ' and proxy.apPrimaryIdle and ap.headingBias==.7)
-assert(ap.captureSettledSeconds==0)
-""",
 'arrival_hands_over_to_anchor_at_once': r"""
 for _,x in ipairs({9995,10001}) do
     local ap,io,c=fixture(0)
     step(ap,io,c,11,x,0,0,0,0)
-    assert(not ap.active and ap.state=='ARRIVED','arrival disengages the autopilot in the same update')
+    assert(not ap.active and ap.state=='ARRIVAL','arrival disengages the autopilot in the same update')
     assert(io.positionAnchor.active and io.positionAnchor.state=='BRAKING' and io.positionAnchor.point.x==10000)
     ap:cancel(io,c,'DISENGAGED')
     assert(io.positionAnchor.active,'the anchor belongs to the pilot after the handover')
@@ -214,7 +148,7 @@ for _,mode in ipairs({'SEL','MANUAL'}) do
     c.modes=c.modes or {};c.targets=c.targets or {}
     c.modes.heading=mode;c.targets.heading=200
     step(ap,io,c,11,9995,0,0,0,0)
-    assert(ap.state=='ARRIVED')
+    assert(ap.state=='ARRIVAL')
     if mode=='SEL' then
         assert(c.targets.heading==ap.headingTarget and c.targets.heading~=200,'SEL heading must become the cruise heading')
         assert(c.headingTargetUuid==ap.uuid)
@@ -249,57 +183,13 @@ sample(io,11,0,0,90,0,0)
 assert(ap:engage(io,c,11))
 assert(ap.route.entries[1].name=='10000, 0','the route carries the coordinate name')
 """,
-'drift_sign_qualification_rate_and_cap': r"""
-for _,side in ipairs({-1,1}) do
-    local ap,io,c=fixture();cruising(ap,io)
-    local previous=0
-    for at=11,80 do
-        step(ap,io,c,at,(at-10)*3,side,ap.headingTarget,3,0)
-        if at<=19 then assert(ap.headingBias==0,'bias must wait for eight seconds of qualified trend') end
-        assert(math.abs(ap.headingBias-previous)<=.1000001)
-        assert(math.abs(ap.headingBias)<=2)
-        previous=ap.headingBias
-    end
-    assert(math.abs(ap.headingBias+side*2)<1e-9,'compensating heading must face into drift')
-    local held=ap.headingBias
-    for at=81,120 do step(ap,io,c,at,(at-10)*3,0,ap.headingTarget,3,0) end
-    assert(ap.headingBias==held,'quiet lateral demand retains the learned bias')
-end
-""",
-'drift_disturbance_duplicate_and_gap': r"""
+'short_recovery_resumes_retained_course': r"""
 local ap,io,c=fixture();cruising(ap,io)
-for at=11,15 do step(ap,io,c,at,(at-10)*3,1,90,3,0) end
-assert(ap.headingBias==0)
-for at=15.1,20,.1 do NOW=at;ap:update(io,at,c) end
-assert(ap.headingBias==0)
-step(ap,io,c,25,45,1,90,3,0)
-assert(ap.headingBias==0 and ap.driftSince==nil)
-for at=26,32 do step(ap,io,c,at,(at-10)*3,1,90,3,0) end
-assert(ap.headingBias==0)
-""",
-'drift_freezes_during_other_stages_and_reverses_slowly': r"""
-local ap,io,c=fixture();local tuning=require('avionics.navigation_settings').values(io.config,'autopilot')
-ap.headingBias=.5;ap.crossDemand=.1
-for _,state in ipairs({'ACQ','CAPTURE','ACCEL','DECEL','RECOVERING'}) do
-    ap.state=state;ap.driftSince=0;ap.driftSign=1;ap.driftFiltered=.1
-    ap:updateHeadingBias(io.vessel,0,0,tuning,1,true)
-    assert(ap.headingBias==.5 and ap.driftSince==nil)
-end
-ap.state='CRUISE';io.vessel.forwardSpeed=3
-ap.crossDemand=-.1;ap.driftFiltered=0;ap.driftSince=nil
-for at=11,19 do io.vessel.at=at;ap:updateHeadingBias(io.vessel,0,0,tuning,1,true) end
-assert(ap.headingBias==.5)
-io.vessel.at=20;ap:updateHeadingBias(io.vessel,0,0,tuning,1,true)
-assert(ap.headingBias<.5)
-""",
-'recovery_reacquires_and_keeps_bias': r"""
-local ap,io,c=fixture();cruising(ap,io);ap.headingBias=1
 io.identityReady=false
 assert(ap:update(io,10,c)==nil and ap.state=='RETRYING (1)')
 io.identityReady=true
 local proxy=step(ap,io,c,11,3,0,91,3,0)
-assert(ap.state=='ACQ' and proxy.apPrimaryIdle and ap.headingBias==1)
-assert(ap.driftSince==nil)
+assert(ap.state=='CRUISE' and not proxy.apPrimaryIdle and ap.course.mode=='TRACK')
 """,
 'mode_selections_survive_input_faults_shortcut_and_rebinding': r"""
 local ap,io,c=fixture()
@@ -338,15 +228,13 @@ for _,heading in ipairs({'MANUAL','SEL'}) do
 end
 """,
 'checkpoint_compatibility_and_cancel': r"""
-local ap,io,c=fixture();ap.headingBias=-1.2
+local ap,io,c=fixture()
 local checkpoint=ap:checkpoint()
-assert(checkpoint.headingBias==-1.2)
+assert(checkpoint.route.entries[1].x==10000)
 local restored=AP.new(io.config);assert(restored:restore(checkpoint))
-assert(restored.headingBias==-1.2 and restored.state=='RECOVERING' and restored.primaryIdle)
-checkpoint.headingBias=nil;assert(AP.new(io.config):restore(checkpoint))
-checkpoint.headingBias=3;assert(not AP.new(io.config):restore(checkpoint))
-checkpoint.headingBias=0/0;assert(not AP.new(io.config):restore(checkpoint))
-checkpoint.headingBias=false;assert(not AP.new(io.config):restore(checkpoint))
+assert(restored.state=='RECOVERING' and restored.primaryIdle and restored.course==nil)
+checkpoint.headingTarget=0/0;assert(not AP.new(io.config):restore(checkpoint))
+checkpoint.headingTarget=90;assert(AP.new(io.config):restore(checkpoint))
 ap.remoteOwner='remote';assert(ap:checkpoint()==nil)
 ap:cancel(io,c,'PILOT DISENGAGED')
 assert(not ap.active and not ap.primaryIdle and ap.route==nil)
@@ -489,7 +377,7 @@ assert(thrust:update(io,11,c));assert(CAPTURED.targets.speed==3)
 sample(io,19,27,0,90,3,0);io.vessel.positionUnavailable=true
 assert(thrust:update(io,19,c));assert(CAPTURED.targets.speed==0)
 local proxy=step(ap,io,c,20,30,0,90,3,0)
-assert(proxy.apPrimaryIdle and ap.state=='ACQ')
+assert(proxy.apPrimaryIdle and ap.state=='ALIGN')
 """,
 'remote_route_uses_same_acquisition_without_saving_draft': r"""
 local ap,io,c=fixture();ap:cancel(io,c,'setup',false)
@@ -517,28 +405,6 @@ for _,case in ipairs({{'CRUISE',nil,'CRUISE'},{'DECEL',nil,'DECEL'},{'DECEL',tru
     local status=ops:status('pair');local snap=ap:snapshot(io,c,10)
     assert(status.state==case[1] and status.displayState==case[3],tostring(status.displayState))
     assert(snap.state==case[1] and snap.displayState==case[3] and ap:displayState(io)==case[3])
-end
-""",
-'kinematic_drift_model_reduces_lateral_demand': r"""
-for _,sign in ipairs({-1,1}) do
-    local function simulate(limit)
-        local ap,io,c=fixture();cruising(ap,io)
-        io.config.navigation.autopilot.drift_heading_limit=limit
-        local z,heading,total,count=0,90,0,0
-        for tick=1,300 do
-            local at=10+tick
-            heading=heading+((ap.headingTarget-heading+180)%360-180)*.5
-            local vz=sign*.1+3*math.sin(math.rad(heading-90))+(ap.crossDemand or 0)
-            z=z+vz
-            step(ap,io,c,at,tick*3,z,heading,3,vz)
-            if tick>240 then total=total+math.abs(ap.crossDemand);count=count+1 end
-        end
-        return total/count,ap.headingBias
-    end
-    local uncompensated=simulate(0)
-    local compensated,bias=simulate(2)
-    assert(compensated<uncompensated*.6,'heading compensation must reduce steady lateral demand in the model')
-    assert(bias*sign<0 and math.abs(bias)<=2)
 end
 """,
 }
@@ -569,10 +435,12 @@ class AutopilotTests(unittest.TestCase):
 local settings=require('avionics.navigation_settings');local c=clone(CONFIG)
 assert(c.navigation==nil,'config.json ships no navigation section; the code defaults are the shipped values')
 -- A ship's saved navigation values are kept; missing ones get the defaults.
-c.navigation={autopilot={capture_position_tolerance=.8}}
-assert(settings.ensure(c) and c.navigation.autopilot.capture_position_tolerance==.8)
-assert(c.navigation.autopilot.cross_gain==.5 and c.navigation.anchor.position_gain==.15)
-c.navigation.autopilot.drift_heading_rate=1;assert(not settings.ensure(c))
+c.navigation={autopilot={lookahead_seconds=12,capture_settle_seconds=5,guidance_model=1,drift_heading_rate=1}}
+assert(settings.ensure(c) and c.navigation.autopilot.lookahead_seconds==12)
+assert(c.navigation.autopilot.align_settle_seconds==5 and c.navigation.autopilot.capture_settle_seconds==nil)
+assert(c.navigation.autopilot.guidance_model==nil and c.navigation.autopilot.drift_heading_rate==nil)
+assert(c.navigation.anchor.position_gain==.15)
+c.navigation.autopilot.align_settle_seconds=0;assert(not settings.ensure(c))
 """)
 
     def test_waypoint_playlist_starts_first_and_copies_active_route(self):
@@ -590,11 +458,11 @@ local ap,io,c=fixture(90,0)
 ap.active=false;ap.playlist={{name='ONE',x=20,z=0,cruiseSpeed=3,altitude=170},{name='TWO',x=100,z=0,cruiseSpeed=5,altitude=180}}
 assert(ap:engage(io,c,10,true))
 sample(io,11,20,0,90,0,0);ap:update(io,11,c)
-assert(ap.active and ap.route.index==2 and ap.state=='ACQ')
+assert(ap.active and ap.route.index==2 and ap.state=='ALIGN')
 assert(not io.positionAnchor or not io.positionAnchor.active)
 assert(ap.cruiseSpeed==5 and c.targets.altitude==180)
 sample(io,12,100,0,90,0,0);ap:update(io,12,c)
-assert(not ap.active and ap.state=='ARRIVED' and io.positionAnchor.active)
+assert(not ap.active and ap.state=='ARRIVAL' and io.positionAnchor.active)
 """)
 
     def test_waypoint_reorder_validation_and_persistence_failure(self):
@@ -739,7 +607,7 @@ for _,h in ipairs({'MANUAL','SEL'}) do
   f.controls.modes.heading=h;f.controls.modes.throttle=t
   f.systemsRun={phase='READY',target=160};f.systemsSnapshot={phase='READY',active=true}
   local ap=f:ensureAutopilot(io)
-  ap.active=true;ap.state='ACQ';ap.primaryIdle=true;ap.speedTarget=0;ap.headingTarget=90
+  ap.active=true;ap.state='ALIGN';ap.primaryIdle=true;ap.speedTarget=0;ap.headingTarget=90
   local function snapshot()
    local s={targets={},nodes={},updatedAt=10};f:decorate(s,io,10)
    assert(s.modes.heading==h and s.modes.throttle==t)
@@ -1030,26 +898,26 @@ assert(math.abs(lateral.remaining-.5)<1e-9,'the next press is measured from wher
 local ap,io,c=fixture();local Debug=require('avionics.debug_recorder')
 local recorder=Debug.new({clock=function() return 123 end});recorder.enabled=true;recorder.sequence=0
 local function guidance(row)
- return (row:gsub(string.rep(',[^,\\n]*',17+10+3)..'\\n$', '\\n'))
+ return (row:gsub(string.rep(',[^,\\n]*',16+10+3)..'\\n$', '\\n'))
 end
-local function legacy(row)
- return row:gsub(string.rep(',[^,\\n]*',47+17+10+3)..'\\n$', '\\n')
+local function baseRow(row)
+ return row:gsub(string.rep(',[^,\\n]*',47+16+10+3)..'\\n$', '\\n')
 end
-ap.routeHeading=90;ap.headingBias=.4;ap.crossDemand=.125;ap.primaryIdle=true;ap.captureSettledSeconds=1.5
+ap.routeHeading=90;ap.crossDemand=.125;ap.primaryIdle=true
 recorder:capture({},io,10,{})
 assert(#recorder.queue==1)
-assert(legacy(recorder.queue[1]):match(',90,0%.4,0%.125,1,1%.5'..string.rep(',',50)..'\\n$'))
+assert(baseRow(recorder.queue[1]):match(',90,0%.125,1'..string.rep(',',50)..'\\n$'))
 local snapshot={modes={throttle='MANUAL'},effectiveModes={throttle='MANUAL'},
  inputs={valid=true,raw={prop_forward=0,prop_reverse=0}},cockpitControl={propulsionRequestPercent=0},
  thrust={request={manualDriveOutput={left=.2,right=.2}},manualAcceleration={
   targetAcceleration=0,measuredAcceleration=-.25,holdingSpeed=5,state='HOLDING',turnYawRate=.125}}}
 recorder:capture(snapshot,io,10.5,{})
-assert(legacy(recorder.queue[2]):match(',MANUAL,MANUAL,0,0,0,0,%-0%.25,5,HOLDING,,,0%.125'..string.rep(',',38)..'\\n$'))
+assert(baseRow(recorder.queue[2]):match(',MANUAL,MANUAL,0,0,0,0,%-0%.25,5,HOLDING,,,0%.125'..string.rep(',',38)..'\\n$'))
 snapshot.inputs.valid=false
 snapshot.effectiveModes.throttle='SEL'
 snapshot.thrust.request={throttleReason='PRIMARY ENGINES IDLE'}
 recorder:capture(snapshot,io,11,{})
-assert(legacy(recorder.queue[3]):match(',MANUAL,SEL,,,0'..string.rep(',',6)..'PRIMARY ENGINES IDLE'..string.rep(',',39)..'\\n$'))
+assert(baseRow(recorder.queue[3]):match(',MANUAL,SEL,,,0'..string.rep(',',6)..'PRIMARY ENGINES IDLE'..string.rep(',',39)..'\\n$'))
 snapshot.inputs={valid=true,raw={left_lift=0,right_lift=15}}
 snapshot.modes.lateral='SEL'
 snapshot.lateralControl={state='MOVING',offset=2,remaining=-.25,sidewaysSpeed=.125,referenceHeading=57}
@@ -1057,7 +925,7 @@ snapshot.thrust.request={sideDemand=-.5,yawFeedbackDemand=.06,strafeYawFeedForwa
 local flight={controls={lateral={positionTrace={rawX=10,rawZ=20,x=11,z=19,
  sampleAt=11,projectedAt=11.5,velocityAt=10.9,evaluatedAt=11.5,credited=-.25,travelled=2.25,turning=false}}}}
 recorder:capture(snapshot,io,11.5,flight)
-assert(legacy(recorder.queue[4]):match(',SEL,MOVING,2,%-0%.25,0%.125,57,%-0%.5,0,15,0%.06,0%.02,,,,,,,,,,,,,,,,,10,20,11,19,11,11%.5,10%.9,11%.5,%-0%.25,2%.25,0\\n$'))
+assert(baseRow(recorder.queue[4]):match(',SEL,MOVING,2,%-0%.25,0%.125,57,%-0%.5,0,15,0%.06,0%.02,,,,,,,,,,,,,,,,,10,20,11,19,11,11%.5,10%.9,11%.5,%-0%.25,2%.25,0\\n$'))
 io.thrust.speedControl={brakeReleaseLossBps=4,coastThresholdBps=5,zeroCoast=true}
 io.thrust.primaryRundown={epoch=10000,magnitude=.3,rate=.08,direction=-1}
 io.thrust.controllers={['thrust-ls']={boot='boot-left',status={primaryRundownVersion=2,
@@ -1121,6 +989,32 @@ assert(low==0 and high==0,"drag is already closing the neutral overspeed")
 low,high=Thrust.manualDriveBounds(loop,0,2,0,zero,21)
 assert(low==0 and high==1,"underspeed can restore forward drive")
 """)
+
+    def test_debug_choice_is_saved_for_the_next_boot(self):
+        # The recorder starts off after every core reboot; the pilot's DEBUG choice is
+        # saved so main.lua resumes recording at boot.
+        self.runtime().execute(r"""
+local Flight=require('avionics.flight')
+local io={config=clone(CONFIG)}
+local flight=Flight.new(io.config)
+local writes={}
+flight.storage={writeJson=function(path,value) writes[#writes+1]={path=path,value=value};return true end}
+local requested
+io.debugRecorder={request=function(_,enabled) requested=enabled;return true,'OK' end}
+assert(flight:request(io,{type='debug_mode',enabled=true},10))
+assert(requested==true and writes[1].path==Flight.DEBUG_RECORDING_PATH and writes[1].value.enabled==true)
+assert(flight:request(io,{type='debug_mode',enabled=false},11))
+assert(writes[2].value.enabled==false)
+io.debugRecorder={request=function() return false,'ALREADY ACTIVE' end}
+assert(not flight:request(io,{type='debug_mode',enabled=true},12))
+assert(#writes==2,'a refused request is not saved')
+flight.storage={writeJson=function() error('disk gone') end}
+io.debugRecorder={request=function() return true,'OK' end}
+assert(flight:request(io,{type='debug_mode',enabled=true},13),'a failed save does not refuse the request')
+""")
+        text = (project.ROOT / "source/core/avionics/main.lua").read_text(encoding="utf-8")
+        self.assertIn("pcall(Storage.readJson,Flight.DEBUG_RECORDING_PATH)", text)
+        self.assertIn("saved.enabled==true", text)
 
     def test_selected_speed_ceiling_saves_and_clamps_pilot_target(self):
         self.runtime().execute(r"""
@@ -1288,6 +1182,76 @@ end
             if selected==0:self.assertLess(abs(p.speed),2)
         out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
         (out/'longitudinal.json').write_text(json.dumps(reports,indent=2)+'\n')
+
+    def test_reversing_turn_does_not_wind_the_yaw_trim_against_the_turn(self):
+        # Yawing left at 3 deg/s when a right turn is commanded, the rate error exceeds
+        # 10 deg/s and the proportional term alone saturates the yaw output. The trim
+        # that puts the output on the edge is then negative: the old back-calculation
+        # pinned it at -20 against the turn. It must not oppose the rate error.
+        from tools.flight_model import PlanarPlant
+        persistence.PersistenceTests.setUpClass()
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+        lua.execute(AP_HARNESS)
+        lua.execute(r"""
+A,IO,C,T=fixture();IO.autopilot=nil;C.modes.heading='SEL';C.targets.heading=180
+function headingStep(at,heading)
+ sample(IO,at,0,0,heading,0,0)
+ local demand=T:headingDriveDemand(IO,at,C)
+ return demand,(T.headingLoop or {}).integral or 0
+end
+""")
+        plant=PlanarPlant(heading=90);plant.yaw_rate=-3
+        trims=[]
+        for tick in range(40):
+            demand,trim=lua.globals().headingStep(10+tick*.5,plant.heading)
+            plant.step(demand,0,0,.5);trims.append(trim)
+        self.assertGreaterEqual(min(trims),-0.5)
+        self.assertGreater(trims[-1],0,'the trim builds in the turn direction once she is turning')
+
+    def test_sudden_sink_does_not_ratchet_the_hover_integral_against_the_climb(self):
+        # Near the target the hold band is only about +/-0.0076 support wide (5 b/s over
+        # 60 s, gravity 11). A sink faster than about 0.63 b/s makes the proportional term
+        # exceed it, and the back-calculation lowered the inner integral on every clamped
+        # sample; the band is centred on that integral, so it ratcheted to -80 while she
+        # needed to climb, sank 33 blocks from a 2.5 b/s disturbance and took 116 s back.
+        persistence.PersistenceTests.setUpClass()
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+        lua.execute("Flight=require('avionics.flight')")
+        lua.execute(r"""
+F=Flight.new(CONFIG)
+RUN={phase='READY',target=250,responseLagSeconds=1.75,lastAckWaitSeconds=.7,dynamics={sampleSeconds=.5,verticalAcceleration=0}}
+IO={nodes={},nodeFresh=function() return true end,vessel={environment={gravity={y=-11}}}}
+local gas,strength=next(F.config.verified_gas_lift_strengths)
+F.hoverOffsetSeeded=.006;F.inner.i=.006/F.inner.g.ki
+function controller(y,vs,acc,raw,applied,p,mass,at)
+ RUN.dynamics.verticalAcceleration=acc
+ IO.vessel.altitude=y;IO.vessel.verticalSpeed=vs;IO.vessel.mass=mass
+ IO.vessel.environment.airPressure=p
+ for _,q in ipairs({'FL','FR','BL','BR'}) do
+  IO.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=raw/(4*strength)}},
+   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
+    gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
+ end
+ local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
+ assert(ratio,why);return ratio,F.inner.i
+end
+""")
+        plant=Plant(altitude=250,gas_lag=2.0,gas_delay=.7)
+        applied=plant.raw_lift;previous=plant.vertical_speed;acceleration=0.0;seen=[];lowest=250;integrals=[]
+        for tick in range(600):
+            if tick==100:plant.vertical_speed-=2.5
+            seen.append((plant.altitude,plant.vertical_speed))
+            altitude,speed=seen[max(0,len(seen)-2)]
+            acceleration+=.2*((speed-previous)/.5-acceleration);previous=speed
+            ratio,integral=lua.globals().controller(altitude,speed,acceleration,plant.raw_lift,applied,plant.air_pressure(),plant.mass,tick*.5)
+            applied=min(plant.maximum_raw_lift,ratio*plant.mass/max(plant.air_pressure(),1e-9))
+            plant.step(applied,0,.5)
+            if tick>=100:lowest=min(lowest,plant.altitude);integrals.append(integral)
+        self.assertGreater(lowest,240,'sank %.1f blocks'%(250-lowest))
+        self.assertGreaterEqual(min(integrals),-0.5)
+        self.assertLess(abs(plant.altitude-250),.5)
 
     def test_large_speed_changes_reach_the_target_without_opposing_trim(self):
         # Recording 0-1795915737620 (2026-11-29): after a step to 19.47 b/s the saturated

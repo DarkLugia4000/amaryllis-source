@@ -5,6 +5,46 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Removed the legacy autopilot controller and its model selector, route-capture
+  loop, heading-bias learner, unused tuning fields and telemetry. Course guidance
+  is the sole controller. Existing alignment dwell tuning migrates to
+  align_settle_seconds. Debug recordings use v160-course-guidance / schema 11;
+  removed columns are documented in the course-guidance reference.
+
+- pid.lua documented to AGENTS.md: purpose, inputs, state changes, result,
+  units, bounds and failure behaviour for each function; the derivative,
+  filter and integral-hold explanations moved to the lines they describe; the
+  stale header claim that a saturated output never integrates corrected (an
+  error opposing the stored integral still integrates); the undefined "R/F
+  changes TGT" and the duplicated section line removed. Single-line bundles
+  expanded into named steps. Behaviour unchanged: 20,000 random steps match the
+  previous code bit for bit, and the control golden traces are identical.
+
+- Navigator engage buttons: ENGAGE AP now also shows why it is unavailable when
+  touched, and all three (ENGAGE AP, START ROUTE, GO TO) name the anchor
+  (RELEASE ANCHOR) and the core's engage refusal in short form (ENABLE
+  PROPULSION, SYSTEMS NOT READY, PROPULSION NOT READY, NO POSITION and so on).
+  START ROUTE and GO TO previously stayed available and core refused them
+  silently. The existing reasons are shorter: CORE STALE, FLEET NOT READY, NO
+  WAYPOINTS, FINISH MOVE, NO DESTINATIONS.
+
+- Anti-windup guards: three more back-calculations no longer drive an
+  integral to the sign opposite its error, as the selected-speed trim did.
+  Altitude hold's vertical-speed integral, when the hold band cuts the request
+  in the error's direction, may fall back to the learned hover value but not
+  below it; previously each clamped sample lowered it and the band (centred on
+  it) with it. Simulated, a 2.5 b/s sink while holding drove it to -80 and she
+  sank 33 blocks and took 116 s to recover; now 6 blocks and 42 s (4 b/s sink:
+  31 -> 10 blocks). This ratchet matches the negative integral in the
+  2026-11-29 oscillating holds and is the leading candidate for them; not yet
+  confirmed in flight. The heading rate trim no longer pins against a turn that
+  reverses her yaw (was -20). The altitude outer loop's slew-limit
+  back-calculation gets the sign guard its neighbours already have (no
+  simulated case changed). Tests for the first two fail on the previous code.
+- Debug recording resumes after a core reboot: the DEBUG on/off choice is saved
+  in vessel-state.json (section debugRecording) and core restarts recording at
+  boot, starting a new run file. Previously every reboot left the recorder off.
+
 - Course guidance fly-through turns: the turn starts 5 s of travel (at the
   turn speed) before its arc, since her heading answers about 8 s late; the
   turn glide no longer commands below the turn speed once she is at it; and

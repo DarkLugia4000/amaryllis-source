@@ -2,10 +2,14 @@
 -- Shared defaults and bounds for the navigation UI, persistence and controllers.
 -- These defaults are the only shipped values: config.json carries no navigation
 -- section, and N.ensure fills every missing value from here. A ship's saved
--- config keeps its own values through updates.
+-- config keeps supported tuning values through updates; retired AP fields are removed.
 local N={fields={}}
+local autopilotKeys={}
 local function field(group,key,label,default,min,max,step)
     N.fields[#N.fields+1]={group=group,key=key,label=label,default=default,min=min,max=max,step=step}
+    if group=='autopilot' then
+        autopilotKeys[key]=true
+    end
 end
 field("anchor","position_gain","Position correction gain",.15,.01,2,.05)
 field("anchor","maximum_speed","Maximum return speed b/s",.5,.1,8,.1)
@@ -16,22 +20,11 @@ field("anchor","speed_tolerance","Settled speed b/s",.2,.01,.5,.01)
 field("anchor","brake_stop_bps","Brake release speed b/s",2,0,8,.1)
 field("anchor","brake_rearm_bps","Brake re-arm speed b/s",3,0,10,.1)
 field("anchor","settle_seconds","Settling seconds",2,1,30,1)
-field("autopilot","cross_gain","Route correction gain",.5,.01,1,.05)
-field("autopilot","maximum_cross_speed","Maximum sideways speed b/s",1.5,.1,5,.1)
-field("autopilot","velocity_gain","Sideways velocity gain",.8,.01,2,.05)
-field("autopilot","output_slew","Lateral slew / second",.5,.01,1,.05)
 field("autopilot","speed_ramp","Cruise acceleration b/s^2",.5,.01,2,.1)
 field("autopilot","arrival_radius","Anchor handoff distance blocks",12,2,40,1)
-field("autopilot","capture_position_tolerance","Capture deviation blocks",2.5,.1,5,.1)
-field("autopilot","capture_speed_tolerance","Capture sideways speed b/s",.4,.02,.5,.02)
-field("autopilot","capture_settle_seconds","Capture settling seconds",3,1,15,1)
-field("autopilot","drift_heading_rate","Heading bias rate deg/s",.1,.01,.25,.01)
-field("autopilot","drift_heading_limit","Heading bias limit degrees",2,0,5,.1)
-field("autopilot","drift_observation_seconds","Drift qualification seconds",8,2,30,1)
-field("autopilot","drift_minimum_speed","Drift learning minimum b/s",1,.1,5,.1)
--- Course guidance (guidance_model 2, route_guidance.lua). Turn and timing values
+field("autopilot","align_settle_seconds","Alignment settling seconds",3,1,15,1)
+-- Course guidance (route_guidance.lua). Turn and timing values
 -- follow recorded Amaryllis behaviour: about 1 deg/s at full yaw demand.
-field("autopilot","guidance_model","Route guidance (1 legacy, 2 course)",2,1,2,1)
 field("autopilot","lookahead_seconds","Look-ahead seconds of travel",10,4,30,.5)
 field("autopilot","lookahead_min_blocks","Minimum look-ahead blocks",40,10,200,5)
 field("autopilot","lookahead_max_blocks","Maximum look-ahead blocks",250,50,1000,10)
@@ -60,6 +53,19 @@ field("autopilot","final_lateral_speed","Final lateral max b/s",.5,.1,1.4,.05)
 function N.ensure(config)
     if config.navigation==nil then config.navigation={} end
     if type(config.navigation)~="table" then return false,"navigation must be an object" end
+    local ap=config.navigation.autopilot
+    if type(ap)=="table" then
+        -- Preserve the course controller's alignment dwell from existing installations.
+        if ap.align_settle_seconds==nil then
+            ap.align_settle_seconds=ap.capture_settle_seconds
+        end
+        ap.capture_settle_seconds=nil
+        -- Retain only the current controller's registered settings, including
+        -- when old installation files contain earlier experimental fields.
+        for key in pairs(ap) do
+            if not autopilotKeys[key] then ap[key]=nil end
+        end
+    end
     for _,f in ipairs(N.fields) do
         local root=config.navigation
         if root[f.group]==nil then root[f.group]={} end
@@ -71,8 +77,7 @@ function N.ensure(config)
             return false,"navigation."..f.group.."."..f.key.." is out of range"
         end
     end
-    local ap=config.navigation.autopilot
-    if ap.guidance_model%1~=0 then return false,"navigation.autopilot.guidance_model must be 1 or 2" end
+    ap=config.navigation.autopilot
     if ap.lookahead_max_blocks<ap.lookahead_min_blocks then return false,"navigation.autopilot.lookahead_max_blocks is below the minimum" end
     if ap.quality_heading_limit_deg<=ap.quality_heading_deg then return false,"navigation.autopilot.quality_heading_limit_deg must exceed quality_heading_deg" end
     if ap.quality_offset_limit_blocks<=ap.quality_offset_blocks then return false,"navigation.autopilot.quality_offset_limit_blocks must exceed quality_offset_blocks" end

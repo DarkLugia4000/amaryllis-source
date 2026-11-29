@@ -71,13 +71,16 @@ CANCEL. The new order is a local preview until CONFIRM sends it to core as one
 move; EDIT, REMOVE, START ROUTE and + are unavailable meanwhile. Leaving the
 page or view, or a route that changes underneath, ends the preview.
 
-Touching START ROUTE or GO TO while it is unavailable sends nothing; for 3 s
-(`UI.UNAVAILABLE_NOTICE_SECONDS`) the button shows the reason in yellow in
-place of its label. Core locks are named first, in the status-line wording
-(WAITING FOR FRESH CORE STATUS, the fleet's reason or FLEET NOT READY, KILL LIFT
-ARMED, which blocks START ROUTE only), then the page's own reason: ROUTE HAS NO
-WAYPOINTS, CONFIRM OR CANCEL THE MOVE, or NO SAVED DESTINATIONS. The reason
-clears early once the button becomes available, and on leaving the page.
+Touching ENGAGE AP, START ROUTE or GO TO while it is unavailable sends nothing;
+for 3 s (`UI.UNAVAILABLE_NOTICE_SECONDS`) the button shows a short reason in
+yellow in place of its label. The first that applies is named: a core lock (CORE
+STALE, FLEET NOT READY, KILL LIFT ARMED, which blocks ENGAGE AP and START ROUTE);
+the page's own reason (NO WAYPOINTS, FINISH MOVE, NO DESTINATIONS); RELEASE
+ANCHOR while the anchor holds position; then the core's engage refusal in short
+form (for example ENABLE PROPULSION, SYSTEMS NOT READY, PROPULSION NOT READY,
+NO POSITION; SET DESTINATION applies to ENGAGE AP only). An unrecognised refusal
+is shown as sent, cut to the button. The reason clears early once the button
+becomes available, and on leaving the page.
 
 Waypoints added with + or from saved destinations are linked to their saved
 destination by name (`linked` in the playlist). Editing a linked waypoint
@@ -133,6 +136,20 @@ leave an explicitly text-configured display hidden. Termination restores text
 mode and paints the existing stale-data frame.
 
 ## Validation and remaining work
+
+Settings uses bounded previous/next page arrows with disabled endpoint controls.
+Credits is on General Settings page two; Systems controls are in the header
+dropdown. Credits shows the owner's design, core systems and flight-testing
+attribution. Its version line uses core's installed bundle index fingerprint,
+published as `coreVersion`; an unavailable build identity shows `v--`.
+
+While disassembled, Navigator's Flight page shows the Whirlpool Aeronautical
+Works cyclone wreath and Amaryllis flower using the selected `#622A87` purple
+accent. Navigation is disabled. Ship exposes only LIFT with the existing
+bow-left chamber diagram: PROBE replaces connection state, GAS shows retained
+provider ceilings in m3, and TGT shows fresh provider targets or the retained
+ceiling when unavailable. These are saved amounts, not measured balloon
+inventory or live lift. A stale core snapshot hides the numeric readings.
 
 Host regression checks exercise pixel bounds and palette bytes, full initial
 painting, frame caching, resizing, stale-data redraws, graphics-write failure,

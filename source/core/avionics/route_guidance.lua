@@ -1,6 +1,6 @@
 local Mathx = require("avionics.mathx")
 -- Section: Course guidance | Look-ahead steering, scheduled speed and waypoint turns.
--- Route guidance model 2 (navigation.autopilot.guidance_model). The autopilot
+-- Course route guidance. The autopilot
 -- module keeps engagement, safety checks, suspension and checkpoints; this module
 -- turns each fresh vessel sample into a heading and speed request.
 --
@@ -10,7 +10,7 @@ local Mathx = require("avionics.mathx")
 --          speed request is the lowest of cruise, the braking forecast, the next
 --          waypoint's turn speed and a tracking-quality limit. Reported state is
 --          ACCEL, CRUISE or DECEL from that request.
---   Final waypoint: hand over to the digital anchor, as the legacy model does.
+--   Final waypoint: hand over to the digital anchor, for final positioning.
 --
 -- Amaryllis turns at about 1 deg/s at full yaw demand (recorded fit: 2 s delay,
 -- 6 s time constant, 1.05 deg/s per unit demand). Lateral drives respond after
@@ -207,7 +207,7 @@ end
 
 -- Summary: Fresh per-route state for the course model.
 local function fresh(ap,now)
-    local s={engagedAt=ap.engagedAt,model=2}
+    local s={engagedAt=ap.engagedAt}
     ap.course=s;R.startAlign(ap,s,now)
     return s
 end
@@ -218,7 +218,7 @@ end
 function R.update(ap,io,now,controls,v,tuning,AP)
     local s=ap.course
     local recovering=ap.since~=nil or ap.state=="RECOVERING"
-    if not s or s.engagedAt~=ap.engagedAt or ap.state=="ACQ" then
+    if not s or s.engagedAt~=ap.engagedAt then
         s=fresh(ap,now)
     elseif recovering then
         -- A short suspension keeps tracking; the speed request restarts from measured speed.
@@ -349,7 +349,7 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         local arcHeading,theta=R.arcPursuit(AP.bearing,s.arc,ahead,lookahead,tuning)
         if theta<s.arc.angle then heading=arcHeading else s.arc=nil end
     end
-    ap.routeHeading=legBearing;ap.headingTarget=heading;ap.headingBias=0
+    ap.routeHeading=legBearing;ap.headingTarget=heading
     ap.crossTrack=g.cross;ap.crossSpeed=vx*g.nx+vz*g.nz
     -- Lateral trim: a slow integral against steady sideways drift. Recorded flights
     -- show none, so it normally stays near zero; heading carries position correction.
@@ -403,7 +403,7 @@ function R.update(ap,io,now,controls,v,tuning,AP)
                 s.alignLooseSince=s.alignLooseSince or headingAt
             else s.alignLooseSince=nil end
         end
-        local settled=(s.alignSince and headingAt-s.alignSince>=tuning.capture_settle_seconds) or
+        local settled=(s.alignSince and headingAt-s.alignSince>=tuning.align_settle_seconds) or
             (s.alignLooseSince and headingAt-s.alignLooseSince>=10)
         if not settled then
             ap.acqDetail=string.format("ALIGNING: %.1f DEG OFF, YAW %s DEG/S",headingError,
@@ -480,7 +480,7 @@ function R.snapshot(ap)
     local s=ap.course
     if not s then return nil end
     local plan=s.turnPlan
-    return {model=2,mode=s.final and "FINAL" or s.mode,lookahead=s.lookahead,speedLimit=s.speedLimit,speedLimitSource=s.speedLimitSource,
+    return {mode=s.final and "FINAL" or s.mode,lookahead=s.lookahead,speedLimit=s.speedLimit,speedLimitSource=s.speedLimitSource,
         quality=s.quality,headingErrorFiltered=s.headingErrorFiltered,velocityX=s.vx,velocityZ=s.vz,
         turnAngle=plan and plan.angle or nil,turnSpeed=plan and plan.speed or nil,turnPivot=plan and plan.pivot or nil,
         turnLead=s.turnLead,lateralTrim=s.trim}

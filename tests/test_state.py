@@ -82,6 +82,17 @@ disk={getMountPath=function() return MOUNT end,getID=function() return 9 end}
 """
 
 CASES = {
+ 'debug_recording_choice_is_a_vessel_state_section': r"""
+reset()
+local s=Modules.Storage
+local debug='/avionics/data/debug-recording.json'
+assert(s.writeJson(debug,{schemaVersion=1,enabled=true}))
+assert(s.readJson(debug).enabled==true)
+assert(textutils.unserializeJSON(FILES[STATE]).sections.debugRecording.enabled==true)
+assert(not FILES[debug],'kept in vessel-state.json, not a file of its own')
+assert(s.writeJson(debug,{schemaVersion=1,enabled=false}))
+assert(s.readJson(debug).enabled==false)
+""",
  'combined_sections_survive_migration_and_alternating_saves': r"""
 reset()
 local s=Modules.Storage
@@ -1087,17 +1098,25 @@ VIEWS={GENERAL=true};QUEUE={'GENERAL'}
 local cursor=1
 while cursor<=#QUEUE do
  local view=QUEUE[cursor];cursor=cursor+1
- u.settingsView=view;assert(u:draw(s))
- for _,r in ipairs(u.regions) do
-  if r.action.localAction=='settings' and not VIEWS[r.action.view] then
-   VIEWS[r.action.view]=true;QUEUE[#QUEUE+1]=r.action.view
+ u.settingsView=view;u.settingsOffset=0
+ while true do
+  assert(u:draw(s))
+  local nextPage
+  for _,r in ipairs(u.regions) do
+   if r.action.localAction=='settings' and not VIEWS[r.action.view] then
+    VIEWS[r.action.view]=true;QUEUE[#QUEUE+1]=r.action.view
+   elseif r.enabled and r.action.localAction=='settings_page' and r.action.delta==1 then
+    nextPage=r.action
+   end
   end
+  if not nextPage then break end
+  u:activate(nextPage,s)
  end
 end
 function goBack(view)
  u.settingsView=view;assert(u:draw(s))
  for _,r in ipairs(u.regions) do
-  if r.x==5 and r.y==175 and r.action.localAction=='settings' then
+  if r.x==5 and r.y==24 and r.action.localAction=='settings' then
    u:activate(r.action,s);return u.settingsView
   end
  end

@@ -1,8 +1,8 @@
 -- Section: Navigator graphics | Cached telemetry, pixel pages and operator actions.
 -- The navigator owns presentation and requests. Core retains actuator authority.
 local P=require('avionics.pixels')
--- UNAVAILABLE_NOTICE_SECONDS: how long an unavailable START ROUTE or GO TO button shows,
--- in place of its label, the reason it cannot be used after the pilot touches it.
+-- UNAVAILABLE_NOTICE_SECONDS: how long an unavailable ENGAGE AP, START ROUTE or GO TO
+-- button shows, in place of its label, the reason it cannot be used after a touch.
 local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3}
 UI.PAGES={'FLIGHT','NAV','SHIP','SETTINGS'}
 local quads={'FL','FR','BL','BR'}
@@ -55,10 +55,11 @@ end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
 -- Stop, cancellation and the emergency kill remain available during fleet faults.
 -- Returns true, or false and (for the stale-core, disassembly, fleet and kill-lift locks)
--- the reason in the same words as the status message line, so an unavailable engage
--- button can name it (UI:engageButton). Callers that test only the first value are unaffected.
+-- a short reason an unavailable engage button shows in place of its label
+-- (UI:engageButton); the status message line keeps its longer wording (issue()).
+-- Callers that test only the first value are unaffected.
 local function allowed(s,a)
-    if not live(s) then return false,'WAITING FOR FRESH CORE STATUS' end
+    if not live(s) then return false,'CORE STALE' end
     local stop={emergency_kill_lift=true,disarm_lift_kill=true,systems_stop=true,systems_stop_confirm=true,
         systems_stop_cancel=true,ap_disengage=true,anchor_cancel=true,tuning_stop=true,tuning_cancel=true,
         maintenance_cancel=true,propulsion_disable=true}
@@ -72,9 +73,9 @@ local function allowed(s,a)
         if (s.trimControl or {}).manualTrimAvailable~=true then return false end
     end
     if a.type=='cockpit_mode' and ((s.cockpitControl or {}).available~=true or (s.autopilot or {}).active or (s.anchorControl or {}).active) then return false end
-    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false,'VESSEL DISASSEMBLED' end
+    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false,'DISASSEMBLED' end
     local fleet=s.fleetBoot or s.fleetStartup or {}
-    if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false,fleet.reason or 'FLEET NOT READY' end
+    if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false,'FLEET NOT READY' end
     if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true})[a.type] then return false,'KILL LIFT ARMED' end
     return true
 end
@@ -112,7 +113,8 @@ function UI:header(f,s)
     local statusWidth=329-(titleX+titleWidth+6)
     local ap=s.autopilot or {};local system=s.systemsStartup or {};local status,tone
     if not live(s) then status='CORE STALE';tone='yellow'
-    elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ACQ');tone='purple'
+    elseif disassembled(s) then status='DISASSEMBLED';tone='purple'
+    elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ALIGN');tone='purple'
     elseif (s.emergencyLift or {}).latched then status='KILL ARMED';tone='red'
     elseif system.active and system.phase=='READY' then status='SYSTEMS ONLINE';tone='green'
     elseif system.active then status='SYS '..tostring(system.displayPhase or system.phase or 'STARTING');tone='yellow'
@@ -122,11 +124,15 @@ function UI:header(f,s)
     f.regions[#f.regions+1]={x=197,y=0,w=145,h=19,action=localAction('systems'),enabled=true}
 end
 -- Summary: Paint persistent main navigation and retain clickable page regions.
-function UI:footer(f)
-    f:line(3,195,338,195)
+-- Reads page, assembly and Credits state to paint enabled tabs and the applicable divider.
+function UI:footer(f,s)
+    -- Credits leaves the closing quote clear of the navigation divider.
+    if self.page~='SETTINGS' or self.settingsView~='CREDITS' then
+        f:line(3,195,338,195)
+    end
     for i,page in ipairs(UI.PAGES) do
         f:button(3+(i-1)*85,200,81,15,page=='NAV' and 'NAVIGATION' or page,
-            localAction('page',{page=page}),true,self.page==page)
+            localAction('page',{page=page}),not (page=='NAV' and disassembled(s)),self.page==page)
     end
 end
 -- Summary: Place current errors or the empty-state status on the shared bottom line.
@@ -164,6 +170,17 @@ local function chamber(s,id)
         lift=current and balloon.liftValid==true and balloon.lift or nil,
         thrustState=chamberControl(status,node,'thrustControlState',current),
         liftState=chamberControl(status,node,'liftControlState',current)}
+end
+-- Summary: Read retained chamber ceilings during disassembly without claiming live lift.
+-- Core supplies saved gas totals; fresh provider readbacks supply the target. Missing values stay unavailable.
+local function savedChamber(s,id)
+    local c=chamber(s,id)
+    local assembly=s.assembly or s.assemblyStatus or {}
+    local saved=(assembly.retainedGasM3 or {})[id]
+    c.gasAmount=live(s) and finite(saved) and saved>=0 and saved or nil
+    c.target=c.target or c.gasAmount
+    c.lift=nil
+    return c
 end
 -- Summary: Read a fresh signed main-shaft RPM from a validated endpoint sample.
 -- Reads endpoint freshness and per-field validity before returning the signed speedRaw observation.
@@ -282,8 +299,12 @@ end
 -- Summary: Paint Ship subtabs and the detailed lift, propulsion or trim view.
 -- Reads the selected Ship subtab and paints its detailed telemetry, trim actions and status line.
 function UI:ship(f,s,now)
+    local probing=disassembled(s)
+    if probing then self.shipView='LIFT' end
     for i,name in ipairs({'LIFT','PROP','TRIM'}) do
-        f:button(61+(i-1)*76,24,68,15,name,localAction('ship',{view=name}),true,self.shipView==name)
+        if not probing or name=='LIFT' then
+            f:button(probing and 137 or 61+(i-1)*76,24,68,15,name,localAction('ship',{view=name}),true,self.shipView==name)
+        end
     end
     f:line(3,44,338,44)
     if self.shipView=='LIFT' then
@@ -293,11 +314,11 @@ function UI:ship(f,s,now)
             local top=i==1 and 65 or 121;local y=top+10
             f:text(14,top,i==1 and 'PORT' or 'STARBOARD','cyan');f:oval(5,y,331,41,true)
             for j,id in ipairs(ids) do
-                local x=j==1 and 37 or 187;local c=chamber(s,id)
-                f:text(x+30,y+7,id,'cyan');f:text(x+54,y+7,c.online and 'ONLINE' or 'OFFLINE',c.online and 'green' or 'red',1,65)
+                local x=j==1 and 37 or 187;local c=probing and savedChamber(s,id) or chamber(s,id)
+                f:text(x+30,y+7,id,'cyan');f:text(x+54,y+7,probing and 'PROBE' or c.online and 'ONLINE' or 'OFFLINE',probing and 'purple' or c.online and 'green' or 'red',1,65)
                 f:text(x-5,y+16,'GAS '..number(c.gasAmount,0),'white',1,59)
                 f:text(x+55,y+16,'TGT '..number(c.target,0),'yellow',1,76)
-                f:text(x+30,y+27,'LIFT '..number(c.lift,0),'white',1,95)
+                f:text(x+30,y+27,probing and 'SAVED GAS M3' or 'LIFT '..number(c.lift,0),probing and 'gray' or 'white',1,95)
             end
         end
     elseif self.shipView=='TRIM' then
@@ -371,7 +392,6 @@ function UI:autopilot(f,s)
         -- Wrap controller detail into the free destination-side panel, leaving the next-waypoint row clear.
         local remaining=tostring(ap.reason):gsub('_',' ')
         local title,heading,yaw=remaining:match('^(ALIGNING): (.-), YAW (.+)$')
-        if not title then heading,yaw=remaining:match('^ACQUIRING HEADING: (.-), YAW (.+)$');title=heading and 'ACQUIRING HEADING' end
         local acquisition=heading and {title,heading,'YAW '..yaw}
         for row=1,3 do
             local line=acquisition and acquisition[row] or remaining
@@ -418,19 +438,63 @@ function UI:anchorView(f,s)
     self:button(f,5,137,330,24,anchor.active and 'RELEASE ANCHOR' or 'ENGAGE ANCHOR',
         {type=anchor.active and 'anchor_cancel' or 'anchor_engage'},s,anchor.active or anchor.available)
 end
--- Summary: Draw the full-width START ROUTE or GO TO button, naming why it is unavailable when touched.
+-- Button-sized forms of the core's autopilot engage refusals (AP:ready, Flight:decorate,
+-- Anchor:telemetry, Thrust:activationReady), matched in order on a plain substring.
+-- An unmatched reason is shown as sent, cut to the button's 54 characters.
+local SHORT_ENGAGE_REASONS={
+    {'RELEASE ANCHOR','RELEASE ANCHOR'},
+    {'SET DESTINATION','SET DESTINATION'},
+    {'ENABLE PROPULSION','ENABLE PROPULSION'},
+    {'ESTABLISH ALTITUDE HOLD','SYSTEMS NOT READY'},
+    {'SPEED AND HEADING CONTROL','ENABLE SPD/HDG CONTROL'},
+    {'HEADING / SIGNED SPEED','NO HEADING/SPEED'},
+    {'TELEMETRY STALE','TELEMETRY STALE'},
+    {'MEASUREMENT STALE','POSITION STALE'},
+    {'POSITION','NO POSITION'},
+    {'VELOCITY','NO VELOCITY'},
+    {'ORIENTATION','NO ORIENTATION'},
+    {'BOW NEAR VERTICAL','NO ORIENTATION'},
+    {'IDENTITY','SHIP ID UNVERIFIED'},
+    {'COCKPIT','COCKPIT UNAVAILABLE'},
+    {'thrust-','PROPULSION NOT READY'},
+    {'primary-','PROPULSION NOT READY'},
+    {'PROPULSION','PROPULSION NOT READY'},
+}
+-- Summary: Shorten a core engage refusal to a button-sized label.
+local function shortReason(text)
+    if type(text)~='string' or text=='' then return 'UNAVAILABLE' end
+    for _,rule in ipairs(SHORT_ENGAGE_REASONS) do
+        if text:find(rule[1],1,true) then return rule[2] end
+    end
+    return text:sub(1,54)
+end
+-- Summary: Draw a full-width engage button (ENGAGE AP, START ROUTE, GO TO), naming why it is unavailable when touched.
 -- Arguments: frame, top y, label, the engage action, snapshot, whether the page has
 -- something to engage (ready) and the reason when it has not (blocked: no waypoints, no
--- saved destinations, a MOVE preview open). Core locks come from allowed() and take
--- precedence over the page reason, since clearing the page reason would not help while
--- they hold. An unavailable button keeps a hit region carrying its reason; UI:touch
--- records a touch on it, and for UNAVAILABLE_NOTICE_SECONDS afterwards the button shows
--- the reason in yellow in place of its label. The notice clears early once the button
--- becomes available, and on leaving the page.
+-- saved destinations, a MOVE preview open). Reasons, first that applies:
+--   core locks from allowed() (CORE STALE, FLEET NOT READY, KILL LIFT ARMED), since
+--   nothing on the page helps while they hold;
+--   the page reason;
+--   the anchor holding position (RELEASE ANCHOR): core refuses every engage then;
+--   the core's own engage refusal (autopilot.engageReason, shortened). It is judged
+--   on the single-destination draft, so its draft-only reason (SET DESTINATION) does
+--   not apply to START ROUTE or GO TO.
+-- An unavailable button keeps a hit region carrying its reason; UI:touch records a touch
+-- on it, and for UNAVAILABLE_NOTICE_SECONDS afterwards the button shows the reason in
+-- yellow in place of its label. The notice clears early once the button becomes
+-- available, and on leaving the page.
 function UI:engageButton(f,y,label,action,s,ready,blocked)
     local permitted,locked=allowed(s,action)
-    local enabled=ready and permitted and true or false
-    local reason=(not permitted and locked) or (not ready and blocked) or 'UNAVAILABLE'
+    local ap=s.autopilot or {}
+    local apReason
+    if (s.anchorControl or {}).active then apReason='RELEASE ANCHOR'
+    elseif ap.available==false then
+        local why=ap.engageReason
+        local draftOnly=type(why)=='string' and action.type~='ap_engage' and why:find('SET DESTINATION',1,true)
+        if not draftOnly then apReason=shortReason(why) end
+    end
+    local enabled=ready and permitted and apReason==nil and true or false
+    local reason=(not permitted and locked) or (not ready and blocked) or apReason or 'UNAVAILABLE'
     local notice=self.unavailableNotice
     local showing=notice and notice.label==label and not enabled and os.clock()-notice.at<UI.UNAVAILABLE_NOTICE_SECONDS
     if notice and notice.label==label and not showing then self.unavailableNotice=nil end
@@ -456,7 +520,7 @@ function UI:navigation(f,s)
         end
         self:button(f,5,155,166,15,'USE CURRENT POSITION',{type='ap_current'},s)
         f:button(179,155,156,15,'SAVED DESTINATIONS',localAction('nav_section',{view='ADVANCED'}),true)
-        self:button(f,5,177,330,15,'ENGAGE AP',{type='ap_engage'},s,ap.available)
+        self:engageButton(f,177,'ENGAGE AP',{type='ap_engage'},s,true)
         return
     end
     local route=self.navMode=='route';local picking=self.addFromSaved==true
@@ -545,18 +609,18 @@ function UI:navigation(f,s)
         f:button(150,162,52,15,'EDIT',nil,false)
         f:button(209,162,66,15,'REMOVE',nil,false)
         f:button(282,162,53,15,'CANCEL',localAction('move_end'),true)
-        self:engageButton(f,179,'START ROUTE',localAction('unavailable'),s,false,'CONFIRM OR CANCEL THE MOVE')
+        self:engageButton(f,179,'START ROUTE',localAction('unavailable'),s,false,'FINISH MOVE')
     elseif route then
         f:button(5,162,138,15,'ADD FROM SAVED',localAction('pick'),true)
         f:button(150,162,52,15,'EDIT',localAction('edit_selected',{route=true}),entry~=nil)
         self:button(f,209,162,66,15,'REMOVE',{type='ap_route_remove',index=selected},s,entry~=nil)
         f:button(282,162,53,15,'MOVE',localAction('move_start'),entry~=nil and #entries>1)
-        self:engageButton(f,179,'START ROUTE',{type='ap_route_engage'},s,#entries>0,'ROUTE HAS NO WAYPOINTS')
+        self:engageButton(f,179,'START ROUTE',{type='ap_route_engage'},s,#entries>0,'NO WAYPOINTS')
     else
         self:button(f,5,162,104,15,'ADD',{type='destination_save'},s,(ap.library or {}).writable and draft.x~=nil and draft.z~=nil)
         f:button(116,162,104,15,'EDIT',localAction('edit_selected'),entry~=nil)
         self:button(f,227,162,108,15,'REMOVE',{type='destination_delete',index=selected},s,entry~=nil and (ap.library or {}).writable)
-        self:engageButton(f,179,'GO TO',{type='ap_saved_engage',index=selected},s,entry~=nil,'NO SAVED DESTINATIONS')
+        self:engageButton(f,179,'GO TO',{type='ap_saved_engage',index=selected},s,entry~=nil,'NO DESTINATIONS')
     end
 end
 
@@ -564,7 +628,7 @@ end
 local settingsGroups={
     GENERAL={{'COCKPIT INPUTS','TARGET'},{'PID / LIMITS','PID'},{'NAV / ANCHOR','NAV'},
         {'DISPLAY','DISPLAY'},{'PROPULSION','PROPULSION'},{'LIFT MAINTENANCE','MAINTENANCE'},
-        {'CURRENT ISSUES','ISSUES'},{'DEBUG','DEBUG'},{'SYSTEMS','SYSTEMS'}},
+        {'CURRENT ISSUES','ISSUES'},{'DEBUG','DEBUG'},{'CREDITS','CREDITS'}},
     TARGET={{'SEL HEADING','SEL HEADING'},{'SEL THROTTLE','SEL THROTTLE'},
         {'ALTITUDE SELECTOR','INPUT ALTITUDE'},{'STRAFE SETTINGS','STRAFE SETTINGS'},{'GENERAL LIMITS','GENERAL LIMITS'}},
     PID={{'ALTITUDE PID / LIMITS','ALT PID'},{'VERTICAL SPEED PID','VS PID'},
@@ -573,41 +637,72 @@ local settingsGroups={
     ['PROP PID']={{'SPEED PID','PROP SPEED PID'},{'ACCELERATION PID','PROP ACCEL PID'},{'HEADING PID','PROP YAW PID'}},
 }
 local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENERAL',PROPULSION='GENERAL',MAINTENANCE='GENERAL',
-    ISSUES='GENERAL',DEBUG='GENERAL',SYSTEMS='GENERAL',['PROP PID']='PROPULSION',['PROP LIMITS']='PROPULSION',
+    ISSUES='GENERAL',DEBUG='GENERAL',CREDITS='GENERAL',['PROP PID']='PROPULSION',['PROP LIMITS']='PROPULSION',
     ['GENERAL LIMITS']='TARGET',['TRIM PID']='PID',['SEL HEADING']='TARGET',['SEL THROTTLE']='TARGET',['INPUT ALTITUDE']='TARGET',['STRAFE SETTINGS']='TARGET',
     ['ALT PID']='PID',['VS PID']='PID',LIMITS='PID',STARTUP='PID',TUNING='PID',['NAV ANCHOR']='NAV',['NAV AUTOPILOT']='NAV',
     ['PROP SPEED PID']='PROP PID',['PROP ACCEL PID']='PROP PID',['PROP YAW PID']='PROP PID'}
--- Summary: Paint existing settings as grouped buttons or paged bounded values.
--- Reads the settings group and core fields, paints bounded controls and records their action regions.
+-- Summary: Paint the approved builder plate and owner credits with core's reported build identity.
+-- Reads coreVersion from the snapshot; unavailable identity stays as dashes. Produces local Back navigation.
+function UI:credits(f,s)
+    f:button(5,24,58,15,'< BACK',localAction('settings',{view='GENERAL'}),true)
+    f:builderMark(7)
+    f:center(0,82,342,'A.E.V. AMARYLLIS','purple',2)
+    f:center(0,107,342,'PRINCIPAL DESIGN & CONSTRUCTION','purple')
+    f:center(0,118,342,'DarkLugia4000','white')
+    local version=type(s.coreVersion)=='string' and s.coreVersion or '--'
+    f:center(0,135,342,'AMARYLLIS CORE SYS v'..version,'purple')
+    f:center(0,146,342,'DarkLugia4000','white')
+    f:center(0,163,342,'FLIGHT TESTING AND TUNING','purple')
+    f:center(0,174,342,'DarkLugia4000','white')
+    f:center(0,188,342,'Crashed endearingly, many, many times.','gray')
+end
+-- Summary: Clamp a Settings list to valid pages and paint previous/next controls.
+-- Reads item count and page size; updates local offset and disables arrows at the endpoints.
+function UI:settingsPager(f,count,size,y)
+    y=y or 175
+    self.settingsPageSize=size
+    local last=math.max(0,math.ceil(count/size)-1)*size
+    self.settingsOffset=math.max(0,math.min(last,self.settingsOffset or 0))
+    local offset=self.settingsOffset
+    f:button(5,y,24,15,'<',localAction('settings_page',{count=count,delta=-1}),offset>0)
+    f:button(312,y,24,15,'>',localAction('settings_page',{count=count,delta=1}),offset<last)
+    f:center(35,y+4,270,tostring(math.floor(offset/size)+1)..' / '..tostring(math.max(1,math.ceil(count/size))),'gray')
+    return offset
+end
+-- Summary: Render grouped Settings, paged values or owner credits with local navigation.
+-- Reads the selected section and core entries, paints its bounded controls and records local page actions.
 function UI:settings(f,s)
     local sub=self.settingsView or 'GENERAL';local title=sub=='GENERAL' and 'SETTINGS' or sub
-    f:center(0,29,342,title,'cyan');f:line(3,42,338,42)
+    if sub=='SYSTEMS' then sub='GENERAL';self.settingsView=sub;title='SETTINGS' end
+    if sub~='GENERAL' then f:center(0,29,342,title,'cyan') end
+    if sub=='CREDITS' then self:credits(f,s);return end
+    if sub~='GENERAL' then f:line(3,42,338,42) end
+    if sub~='GENERAL' then
+        f:button(5,24,58,15,'< BACK',localAction('settings',{view=settingParents[sub] or 'GENERAL'}),true)
+    end
     local groups=settingsGroups[sub]
     if groups then
-        for i,entry in ipairs(groups) do
-            local full=sub=='GENERAL' and i==9
-            local x=full and 5 or i%2==1 and 5 or 178
-            local y=sub=='GENERAL' and (50+math.floor((i-1)/2)*29) or (52+math.floor((i-1)/2)*31)
-            f:button(x,y,full and 330 or 157,full and 17 or 23,entry[1],localAction('settings',{view=entry[2]}),true)
+        local offset=self:settingsPager(f,#groups,8,sub=='GENERAL' and 153 or 175)
+        for i=1,8 do
+            local entry=groups[offset+i]
+            if entry then
+                local x=i%2==1 and 5 or 178
+                local y=(sub=='GENERAL' and 28 or 50)+math.floor((i-1)/2)*29
+                f:button(x,y,157,23,entry[1],localAction('settings',{view=entry[2]}),true)
+            end
         end
     elseif sub=='ISSUES' then
         local faults=copy(s.faults or {})
         local current=issue(self,s)
         if current~='STATUS CLEAR' then table.insert(faults,1,current) end
-        for i=1,8 do f:text(5,51+(i-1)*15,faults[(self.settingsOffset or 0)+i] or (i==1 and 'STATUS CLEAR' or ''),#faults>0 and 'yellow' or 'green',1,330) end
-        self.settingsPageSize=8
-        if #faults>8 then f:button(178,175,157,15,'NEXT',localAction('settings_page',{count=#faults}),true) end
+        local offset=self:settingsPager(f,#faults,8)
+        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and 'STATUS CLEAR' or ''),#faults>0 and 'yellow' or 'green',1,330) end
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)
         f:text(5,92,'RUN '..tostring(d.runID or '--'),'white',1,330)
         f:text(5,108,'BYTES '..number(d.bytes,0)..' DROPPED '..number(d.dropped,0),'white',1,330)
         if d.reason then f:text(5,128,d.reason,'yellow',1,330) end
-    elseif sub=='SYSTEMS' then
-        for i,a in ipairs(self:systemItems(s)) do
-            self:button(f,5,48+(i-1)*24,330,20,a.label,a.action,s,a.enabled,false,a.danger)
-        end
-        f:button(5,147,330,20,'RESET LEVELING',localAction('level_review'),true)
     elseif sub=='MAINTENANCE' then
         local m=s.maintenance or {}
         f:text(5,50,'COM Y '..number(m.altitude,1)..' '..(m.locked and 'LOCKED' or ''),'yellow')
@@ -647,8 +742,7 @@ function UI:settings(f,s)
             f:button(178,69,157,17,'LIMITS',localAction('settings',{view='PROP LIMITS'}),true)
         end
         local top=sub=='PROPULSION' and 93 or 51
-        local offset=self.settingsOffset or 0
-        self.settingsPageSize=math.min(6,math.floor((168-top)/19))
+        local offset=self:settingsPager(f,#entries,math.min(6,math.floor((168-top)/19)))
         for i=1,self.settingsPageSize do
             local e=entries[offset+i]
             if e then
@@ -658,10 +752,10 @@ function UI:settings(f,s)
                 self:button(f,312,y,24,15,'+',{type=e.localSetting and 'display_setting' or 'setting_update',key=e.key,value=valid and math.min(e.max,e.value+e.step)},s,valid)
             end
         end
-        if #entries>self.settingsPageSize then f:button(178,175,157,15,'NEXT',localAction('settings_page',{count=#entries}),true) end
     end
-    if sub~='GENERAL' then f:button(5,175,159,15,'BACK',localAction('settings',{view=settingParents[sub] or 'GENERAL'}),true) end
-    if sub=='GENERAL' then local message,tone=issue(self,s);f:text(5,187,message,tone,1,330) end
+    -- Keep eleven blank pixels between the paging controls and the status text,
+    -- plus a clear gap above the persistent main navigation divider.
+    if sub=='GENERAL' then local message,tone=issue(self,s);f:text(5,179,message,tone,1,330) end
 end
 -- Summary: Paint a single editor with a numeric or QWERTY key layout.
 -- Reads editor type and buffer, paints numeric or letter keys and binds local Save and Cancel actions.
@@ -751,22 +845,24 @@ end
 function UI:draw(snapshot)
     local s=type(snapshot)=='table' and snapshot or {};self.page=s.page or self.page
     if not ({FLIGHT=true,NAV=true,SHIP=true,SETTINGS=true})[self.page] then self.page='FLIGHT' end
-    local now=os.clock()
-    -- Successful local saves are transient; errors keep their existing visibility.
-    if self.settingsNotice=="DISPLAY PREFERENCE SAVED" and self.settingsNoticeUntil and now>=self.settingsNoticeUntil then
-        self.settingsNotice=nil
-        self.settingsNoticeUntil=nil
+    if disassembled(s) then
+        if self.page=='NAV' then self.page='FLIGHT' end
+        self.editor=nil
     end
+    local now=os.clock()
     local f=P.new();self:header(f,s)
     if self.page=='NAV' and (s.autopilot or {}).active then self.editor=nil end
     if self.editor then self:keyboard(f,s)
-    elseif disassembled(s) and self.page~='SETTINGS' then
-        f:flower(147,55);f:center(5,116,332,'VESSEL DISASSEMBLED','white');f:center(5,137,332,'A.E.V. AMARYLLIS','purple',2)
+    elseif disassembled(s) and self.page=='FLIGHT' then
+        f:builderMark()
+        f:flower(147,76)
+        f:center(5,143,332,'VESSEL DISASSEMBLED','white')
+        f:center(5,164,332,'A.E.V. AMARYLLIS','purple',2)
     elseif self.page=='FLIGHT' then self:flight(f,s,now)
     elseif self.page=='NAV' then self:navigation(f,s)
     elseif self.page=='SHIP' then self:ship(f,s,now)
     else self:settings(f,s) end
-    self:footer(f)
+    self:footer(f,s)
     if self.systemsMenu then self:menu(f,s) end
     self:review(f,s,now)
     self.propellerAt=now
@@ -798,12 +894,14 @@ end
 function UI:activate(a,s)
     local kind=a.localAction
     if kind=='page' then
+        if a.page=='NAV' and disassembled(s) then return nil end
         -- Leaving a page drops its open edit and any waypoint MOVE preview.
         self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil;self.moving=nil
         self.unavailableNotice=nil
         return {type='page',page=a.page}
     elseif kind=='systems' then self.systemsMenu=not self.systemsMenu
-    elseif kind=='ship' then self.shipView=a.view
+    elseif kind=='ship' then
+        if not disassembled(s) or a.view=='LIFT' then self.shipView=a.view end
     elseif kind=='nav_section' then self.navSection=a.view;self.listOffset=0;self.moving=nil
     elseif kind=='nav_mode' then self.navMode=a.mode;self.listOffset=0;self.addFromSaved=nil;self.moving=nil
     elseif kind=='move_start' then
@@ -814,7 +912,10 @@ function UI:activate(a,s)
         if m then m.to=math.max(1,math.min(m.count,m.to+a.delta)) end
     elseif kind=='move_end' then self.moving=nil
     elseif kind=='settings' then self.settingsView=a.view;self.settingsOffset=0
-    elseif kind=='settings_page' then local offset=(self.settingsOffset or 0)+(self.settingsPageSize or 6);self.settingsOffset=offset>=a.count and 0 or offset
+    elseif kind=='settings_page' then
+        local size=self.settingsPageSize or 6
+        local last=math.max(0,math.ceil(a.count/size)-1)*size
+        self.settingsOffset=math.max(0,math.min(last,(self.settingsOffset or 0)+(a.delta or 1)*size))
     elseif kind=='highlight' then if a.route then self.selectedWaypoint=a.index else self.selectedDestination=a.index end
     elseif kind=='list_page' then self.listOffset=math.max(0,math.min(math.max(0,(a.count or 64)-3),(self.listOffset or 0)+a.delta))
     elseif kind=='pick' then self.addFromSaved=true;self.listOffset=0
@@ -855,7 +956,7 @@ function UI:touch(x,y,s)
         if px>=r.x and px<r.x+r.w and py>=r.y and py<r.y+r.h then
             if not r.enabled then
                 self.actionNotice='ACTION UNAVAILABLE'
-                -- START ROUTE / GO TO show their reason on the button (UI:engageButton).
+                -- ENGAGE AP / START ROUTE / GO TO show their reason on the button (UI:engageButton).
                 if r.unavailable then self.unavailableNotice={label=r.unavailable.label,text=r.unavailable.text,at=os.clock()} end
                 return nil
             end

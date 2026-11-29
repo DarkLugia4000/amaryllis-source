@@ -1465,8 +1465,19 @@ function Thrust:headingDriveDemand(io,now,controls)
     if drivesSaturation then
         if gains.ki>0 then
             local edge=raw>=1 and 1 or -1
-            candidate=clamp((edge-rateKp*rateError-gains.kd*derivative)/gains.ki,
+            local backCalculated=clamp((edge-rateKp*rateError-gains.kd*derivative)/gains.ki,
                 -gains.integral_limit,gains.integral_limit)
+            -- As in the selected-speed loop: when the proportional term alone exceeds
+            -- full yaw, the trim that puts the output on the edge lies on the side
+            -- opposite the rate error, and it would then hold yaw back as she nears the
+            -- target rate. Saturated in the error's direction, the trim may bleed windup
+            -- toward that value but never crosses zero to the opposing sign, and never
+            -- moves further into it.
+            if rateError>0 then
+                candidate=math.max(math.min(oldIntegral,backCalculated),math.min(oldIntegral,0))
+            else
+                candidate=math.min(math.max(oldIntegral,backCalculated),math.max(oldIntegral,0))
+            end
         else candidate=oldIntegral end
         raw=rateKp*rateError+gains.ki*candidate+gains.kd*derivative
         bounded=clamp(raw,-1,1)

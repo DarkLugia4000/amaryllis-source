@@ -3,7 +3,7 @@ local Media = require("avionics.media")
 -- Section: Debug recording | Removable-media capture and paced buffered writes.
 -- Optional removable-media diagnostics. Only the worker performs disk I/O.
 local Debug={};Debug.__index=Debug
-local BUILD="amaryllis-debug-disk-v159-thrust-brake"
+local BUILD="amaryllis-debug-disk-v160-course-guidance"
 local columns={"epoch_ms","sample","sample_dt","ap_phase","ap_active","distance","cross_track","cross_speed",
  "selected_speed","cruise_speed","planned_speed","forward_speed","acceleration","sensor_age","sensor_at","speed_error","speed_integral",
  "speed_output","request_left","request_right","applied_left","applied_right","left_direction","right_direction",
@@ -40,7 +40,7 @@ local chamberColumns={"lift","filled_volume","capacity","altitude","gas_output",
  "core_first_ack_receiver_epoch_ms","core_first_ack_queue_wait_s","core_ack_reports_coalesced"}
 for _,key in ipairs(liftColumns) do columns[#columns+1]=key end
 for _,q in ipairs(quadrants) do for _,key in ipairs(chamberColumns) do columns[#columns+1]=q[2].."_"..key end end
-local autopilotColumns={"ap_route_heading","ap_heading_bias","ap_lateral_demand","ap_primary_idle","ap_capture_settled_s"}
+local autopilotColumns={"ap_route_heading","ap_lateral_demand","ap_primary_idle"}
 for _,key in ipairs(autopilotColumns) do columns[#columns+1]=key end
 local throttleColumns={"throttle_mode","effective_throttle_mode","prop_forward_signal","prop_reverse_signal",
  "pilot_drive_request_pct","manual_target_acceleration","manual_measured_acceleration",
@@ -77,8 +77,8 @@ local rundownWriteFields={"attempts","completed","failed","result","attempt_epoc
 for _,side in ipairs({"left","right"}) do
  for _,key in ipairs(rundownWriteFields) do columns[#columns+1]="rundown_"..side.."_write_"..key end
 end
--- Course route guidance (model 2) and vessel-frame motion recorded in every mode.
-local guidanceColumns={"ap_guidance_model","ap_guidance_mode","ap_lookahead_blocks","ap_heading_error_filtered",
+-- Course route guidance and vessel-frame motion recorded in every mode.
+local guidanceColumns={"ap_guidance_mode","ap_lookahead_blocks","ap_heading_error_filtered",
  "ap_speed_limit","ap_speed_limit_source","ap_tracking_quality","ap_turn_angle_deg","ap_turn_speed","ap_turn_lead_blocks",
  "ap_turn_pivot","ap_approach_limit","ap_stopping_distance","vessel_course_deg","vessel_sideways_speed",
  "ap_velocity_x_filtered","ap_velocity_z_filtered"}
@@ -167,7 +167,7 @@ function Debug:start(io)
  end
  self.path=self.fs.combine(folder,run..".csv");self.runID=run
  self.eventPath=self.fs.combine(folder,run..".events.csv")
- local metadata={schemaVersion=10,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
+ local metadata={schemaVersion=11,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
   motionWarningThresholds=io.motionWarnings and io.motionWarnings:settings() or nil,
   coreSession=io.session,config=io.config,columns=columns,sampleIntervalSeconds=.5,
   eventColumns=eventColumns,eventFile=run..".events.csv",
@@ -338,9 +338,8 @@ function Debug:capture(snapshot,io,now,flight)
    core_ack_epoch_ms=command.ackEpochMs,core_ack_core_s=command.ackAt}
   for _,key in ipairs(chamberColumns) do nextColumn=nextColumn+1;row[nextColumn]=data[key] end
  end
- local apData={ap_route_heading=ap.routeHeading,ap_heading_bias=ap.headingBias,
-  ap_lateral_demand=ap.crossDemand,ap_primary_idle=ap.primaryIdle==true,
-  ap_capture_settled_s=ap.captureSettledSeconds}
+ local apData={ap_route_heading=ap.routeHeading,
+  ap_lateral_demand=ap.crossDemand,ap_primary_idle=ap.primaryIdle==true}
  do
   -- Course over ground and sideways speed come from the vessel's own velocity in every mode.
   local course=ap.course or {};local plan=course.turnPlan or {}
@@ -353,7 +352,6 @@ function Debug:capture(snapshot,io,now,flight)
    local length=math.sqrt(fd.x*fd.x+fd.z*fd.z)
    if length>1e-6 then sideways=(lv.x*(-fd.z)+lv.z*fd.x)/length end
   end
-  apData.ap_guidance_model=ap.active and (ap.course and 2 or 1) or nil
   apData.ap_guidance_mode=course.mode;apData.ap_lookahead_blocks=course.lookahead
   apData.ap_heading_error_filtered=course.headingErrorFiltered;apData.ap_speed_limit=course.speedLimit
   apData.ap_speed_limit_source=course.speedLimitSource;apData.ap_tracking_quality=course.quality

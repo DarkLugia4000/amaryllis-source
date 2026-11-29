@@ -483,6 +483,9 @@ local STATE_SECTIONS = {
     ["/avionics/data/speed-feedforward-v2.json"] = "speedFeedforward",
     ["/avionics/data/systems-intent.json"] = "systemsIntent",
     ["/avionics/data/remotes.json"] = "remotes",
+    -- The pilot's DEBUG on/off choice, so recording resumes after a core reboot
+    -- (Flight:request saves it; main.lua resumes it once the debug worker runs).
+    ["/avionics/data/debug-recording.json"] = "debugRecording",
 }
 
 local function validState(value)

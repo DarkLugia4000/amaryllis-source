@@ -4,9 +4,31 @@ local Mathx = require("avionics.mathx")
 -- Identity conflict advisory v1
 local IdentityWatch=require("avionics.identity_watch")
 local function steamCount(node) return node and node.steamCount or 8 end
--- Hardware and network boundary for core 35.
+-- Hardware and network boundary for the running core.
 -- Startup reads sensors and status only. Bench lift writes require several explicit gates.
 local IO = { PROTOCOL = "amaryllis.v1" }
+-- Summary: Read a compact installed-core build identity from the bundle's source index.
+-- Reads the bounded index once at startup, hashes its source fingerprints for display,
+-- and returns nil when unpacked or unavailable. This identifier is presentation metadata.
+function IO.readCoreVersion(fsApi,jsonApi)
+    if not fsApi or not jsonApi then return nil end
+    local opened,handle=pcall(fsApi.open,'/avionics/main.lua','r')
+    if not opened or not handle then return nil end
+    local read,raw=pcall(function() return handle.read(66000) end)
+    pcall(handle.close)
+    if not read or type(raw)~='string' then return nil end
+    local index=raw:match('^%-%- Amaryllis runtime bundle v1\n%-%- index:([^\n]+)\n')
+    if not index or #index>65536 then return nil end
+    local decoded,metadata=pcall(jsonApi.unserializeJSON,index)
+    if not decoded or type(metadata)~='table' or metadata.role~='core' or
+        metadata.schemaVersion~=1 or type(metadata.files)~='table' or #metadata.files==0 then return nil end
+    local a,b=1,0
+    for i=1,#index do
+        a=(a+index:byte(i))%65521
+        b=(b+a)%65521
+    end
+    return string.format('%08X',b*65536+a)
+end
 local Thrust = require("avionics.thrust")
 local Fleet = require("avionics.fleet")
 local VesselSources = require("avionics.vessel_sources")
@@ -194,6 +216,14 @@ function IO.new(config, dependencies)
     self.fleet = dependencies.fleet or Fleet.new()
     self.fs=dependencies.fs or fs
     self.json=dependencies.json or textutils
+    -- Bundled fs.open serves embedded source, so read the physical bundle index
+    -- through its parent environment. An injected filesystem keeps test ownership.
+    local versionFs=self.fs
+    local parent=getmetatable(_G)
+    if not dependencies.fs and parent and type(parent.__index)=='table' and parent.__index.fs then
+        versionFs=parent.__index.fs
+    end
+    self.coreVersion=IO.readCoreVersion(versionFs,self.json)
     self.vectorApi = dependencies.vector or rawget(_G,"vector")
     self.parallel = dependencies.parallel or parallel
     self.now = dependencies.now or function() return nowSeconds(self.os) end
@@ -2334,6 +2364,7 @@ function IO:buildSnapshot(now, page)
         end
     end
     local state = {
+        coreVersion=self.coreVersion,
         seq = self.statusSeq, updatedAt = now, page = page or "FLIGHT", nodes = nodes,
         readers=readers,
         fleetRegistry={schemaVersion=1,computers=Fleet.clone(self.computers or {}),

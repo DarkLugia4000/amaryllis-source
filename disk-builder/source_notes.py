@@ -226,12 +226,11 @@ def summary_for(path, frame, text):
 
 
 SUMMARIES.update({
- 'AP:resetDriftTrend': "Clear drift qualification while retaining the route's learned heading bias.",
- 'AP:resetGuidance': 'Restart heading acquisition and route capture from fresh observations.',
+ 'AP:resetGuidance': 'Reset transient propulsion demands and begin a fresh course alignment.',
  'AP:reportedState': 'Report anchor-owned final approach separately from settled arrival at the destination.',
  'AP:displayState': 'State shown on every AP status display: FINAL in place of DECEL on final approach.',
  'UI:anchorView': "Paint the digital anchor's position hold with its engage and release control.",
- 'UI:engageButton': "Draw START ROUTE or GO TO, showing why it is unavailable for a few seconds after a touch.",
+ 'UI:engageButton': "Draw a full-width engage button (ENGAGE AP, START ROUTE, GO TO), naming why it is unavailable when touched.",
  '/disk/installer.lua#migrateReceipt': "Rename an earlier receipt's coreID / computerID to the installer_ names; nil on a conflict.",
  '/disk/auxiliary-startup.lua#bootCoreID': "Read the boot config's core ID under its current or earlier names; nil if they disagree.",
  'bootCoreID': "Read the boot config's core ID as boot_core_id, or the earlier core_id; nil if both disagree.",
@@ -240,19 +239,17 @@ SUMMARIES.update({
  'AP:savePlaylist': 'Write a playlist to navigation storage and publish it.',
  'AP:syncLinked': 'Apply a saved-destination change to the waypoints linked to it.',
  'AP:guidanceControls': "Copy pilot selections into the current route's transient propulsion demands.",
- "AP:updateRouteLateral": "Slew route-normal correction and project it onto the vessel's lateral axis.",
  'refreshLiveUpdateStatus': 'Refresh the stored release version and checksum from the committed receipt after a live update replaced the program.',
  'rebootForStatusMismatch': 'Reboot a peripheral computer that stays stuck on a receipt or status mismatch, at most twice per hour.',
  'ventBalloonIssue': 'Word a balloon attachment fault from the trim probe reading and send vent faults to the boiler check.',
  'autoEnablePropulsion': 'Enable a disabled propulsion once per start sequence after the READY altitude hold has stayed settled for 10 s.',
  'IO:staleStatusText': 'Word the fault for a silent chamber with its silent time, once that time passes the 10 s notice threshold.',
  'disablePropulsionForStop': 'Save propulsion as disabled when STOP SYSTEMS is confirmed, cancelling AP and the anchor.',
- 'AP:updateHeadingBias': 'Learn a rate-limited heading bias from a consistent fresh-sample cruise correction.',
 })
 SUMMARIES['speedOutputSlew']='Limit thrust release during selected-speed overspeed correction in either travel direction.'
 SUMMARIES.update({'AP.new': 'Construct route guidance with its saved draft and destination-library access.',
  'AP:cancel': "End route guidance and hand live demands back to the pilot's levers at their current position.",
- 'AP:engage': 'Capture route-start observations and initialize heading/speed acquisition.',
+ 'AP:engage': 'Capture route-start observations and initialize course alignment with idle primaries.',
  'AP:ready': 'Check destination, vessel and propulsion readiness for route engagement.',
  'AP:restore': 'Validate and restore the retained route into its recovery phase.',
  'AP:snapshot': 'Build current route progress, destination and engagement availability.',
@@ -289,6 +286,7 @@ SUMMARIES.update({'AP.new': 'Construct route guidance with its saved draft and d
  'Lateral:telemetry': 'Validate the vessel observations used for sideways position guidance.',
  'Metrics:measure': 'Record elapsed work time and return the measured operation result.',
  'N.ensure': 'Validate and populate supported navigation configuration defaults.',
+ 'PID.new': 'Create a controller with the given gains and zeroed integral and derivative.',
  'PID:step': 'Advance the PID terms using elapsed time, measured derivative and bounded integration.',
  'Presets.new': 'Construct the persisted mode/target store and load its saved record.',
  'Presets:update': 'Restore or persist pilot selections once the core identity matches and vessel data is fresh, rereading SEL targets for a new vessel ID.',
@@ -1517,7 +1515,7 @@ SUMMARIES.update({
     '/avionics/media.lua#Media.purpose': 'Classify mounted media from reserved labels and recognized destination, debug and installer content.',
     '/avionics/media.lua#Media.select': 'Select a unique purpose disk or verify the drive, mount and disk ID pinned to an active recording.',
 })
-# Course route guidance (navigation.autopilot.guidance_model 2).
+# Course route guidance.
 PURPOSES.update({"/avionics/route_guidance.lua": "Course guidance | Look-ahead steering, scheduled speed and waypoint turns."})
 SUMMARIES.update({
     "/avionics/route_guidance.lua#R.filterVelocity": "Filter horizontal velocity: median of recent distinct samples, then exponential smoothing.",

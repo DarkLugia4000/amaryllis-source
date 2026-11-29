@@ -290,8 +290,9 @@ waypoint adds one at the vessel's current position and saves it as a saved
 destination. **MOVE** reorders the selected waypoint with the arrows beside the
 list, then **CONFIRM**. **START ROUTE** engages AP along the route. Gentle turns
 are flown through on an arc; turns above 90 degrees stop and turn in place. If
-**START ROUTE** or **GO TO** is unavailable, touching it shows the reason on the
-button for 3 seconds.
+**ENGAGE AP**, **START ROUTE** or **GO TO** is unavailable, touching it shows a
+short reason on the button for 3 seconds, for example **RELEASE ANCHOR** while
+the anchor holds position.
 
 Use **CANCEL AP** on the navigation screen, or the configured AP-disconnect
 input, to cancel AP. The digital anchor uses active propulsion for horizontal positioning;
@@ -408,7 +409,8 @@ redirect it. Active AP uses its copied route even if the waypoint disk is remove
 
 For a debug recording, insert a separate writable data disk in a drive accessible
 to core. Open **SETTINGS → DEBUG → START DEBUG RECORDING**, reproduce the
-behavior, then stop recording. Preserve the CSV, event CSV and run metadata under
+behavior, then stop recording. Recording stays on through a core reboot (an
+update or restart) until you stop it; each boot starts a new run file. Preserve the CSV, event CSV and run metadata under
 `/amaryllis-logs/` on that disk. Leave sufficient free space for the run.
 
 When reporting a fault, include the software release, schematic revision,

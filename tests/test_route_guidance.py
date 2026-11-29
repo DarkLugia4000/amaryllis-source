@@ -1,4 +1,4 @@
-"""Course route guidance (navigation.autopilot.guidance_model 2) in closed loop.
+"""Course route guidance in closed loop.
 
 The real autopilot and route_guidance Lua modules fly tools.flight_model.PlanarPlant,
 steered through a copy of core's heading cascade (HeadingLoop). The plant uses
@@ -17,7 +17,7 @@ from tools.flight_model import HeadingLoop, PlanarPlant
 SIM_HARNESS = r"""
 function course_fixture(heading,x,z,entries)
     local config=clone(CONFIG);config.thrust.enabled=true
-    assert(require('avionics.navigation_settings').ensure(config));config.navigation.autopilot.guidance_model=2
+    assert(require('avionics.navigation_settings').ensure(config))
     local thrust=Thrust.new(config)
     thrust.controllerReady=function() return true end
     thrust.activationReady=function() return true end
@@ -126,11 +126,47 @@ class RouteGuidanceTests(unittest.TestCase):
     def test_settings_reject_inconsistent_values(self):
         self.lua().execute("""
 local N=require('avionics.navigation_settings')
-local c=clone(CONFIG);assert(N.ensure(c));assert(c.navigation.autopilot.guidance_model==2,'course guidance is the default')
-c.navigation.autopilot.guidance_model=1.5;assert(not N.ensure(c))
+local c=clone(CONFIG);assert(N.ensure(c));assert(c.navigation.autopilot.guidance_model==nil,'one controller needs no model selector')
+c.navigation.autopilot.align_settle_seconds=0;assert(not N.ensure(c))
 c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.lookahead_min_blocks=100;c.navigation.autopilot.lookahead_max_blocks=60;assert(not N.ensure(c))
 c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.quality_heading_limit_deg=3;assert(not N.ensure(c))
 c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.quality_offset_limit_blocks=2;assert(not N.ensure(c))
+""")
+
+    def test_retired_selection_cannot_change_course_controller(self):
+        self.lua().execute("""
+local ap=course_fixture(90,0,0,{{2000,0,10}})
+local settings=ap.config.navigation.autopilot
+settings.guidance_model=1
+settings.cross_gain=.9
+settings.tracking_position_tolerance=.1
+settings.drift_heading_rate=0/0
+assert(sim_step(.5,0,0,90,0,0))
+assert(ap.state=='ALIGN' and ap.course.mode=='ALIGN')
+assert(settings.guidance_model==nil and settings.cross_gain==nil)
+assert(settings.tracking_position_tolerance==nil and settings.drift_heading_rate==nil)
+for at=1,6,.5 do assert(sim_step(at,0,0,90,0,0)) end
+assert(ap.course.mode=='TRACK' and ap.state=='ACCEL')
+local saved=ap:checkpoint()
+assert(saved.headingBias==nil)
+local snap=ap:snapshot(SIM.io,SIM.controls,6)
+assert(snap.headingBias==nil and snap.captureSettledSeconds==nil)
+assert(snap.guidance.model==nil and snap.guidance.mode=='TRACK')
+""")
+
+    def test_alignment_dwell_migration_preserves_current_tuning(self):
+        self.lua().execute("""
+local N=require('avionics.navigation_settings')
+local c=clone(CONFIG)
+c.navigation={autopilot={capture_settle_seconds=7,lookahead_seconds=12,speed_ramp=.7,
+ guidance_model=1,velocity_ki=.1,tracking_growth_seconds=2}}
+assert(N.ensure(c))
+local ap=c.navigation.autopilot
+assert(ap.align_settle_seconds==7 and ap.lookahead_seconds==12 and ap.speed_ramp==.7)
+assert(ap.capture_settle_seconds==nil and ap.velocity_ki==nil and ap.tracking_growth_seconds==nil)
+ap.capture_settle_seconds=9;ap.align_settle_seconds=4
+assert(N.ensure(c) and ap.align_settle_seconds==4 and ap.capture_settle_seconds==nil)
+assert(N.ensure(c) and ap.align_settle_seconds==4,'migration is idempotent')
 """)
 
     def test_glide_profile_reaches_final_approach_speed_at_the_gate(self):
@@ -489,7 +525,7 @@ local tail=row:match((',([^,\\n]*)'):rep(30)..'\\n$')
 assert(tail,'guidance columns present')
 local cells={};for cell in (row:gsub('\\n$','')..','):gmatch('([^,]*),') do cells[#cells+1]=cell end
 local n=#cells-13  -- the prop reading and brake columns follow the guidance columns
-assert(cells[n-16]=='2' and cells[n-15]=='ALIGN','model and mode')
+assert(cells[n-15]=='ALIGN','course mode')
 assert(math.abs(tonumber(cells[n-2])-0.5)<1e-9,'sideways speed from vessel velocity: right of a ship heading east is south (+z)')
 assert(math.abs(tonumber(cells[n-3])-(math.deg(math.atan2(3,-.5))%360))<1e-6,'course over ground')
 """)
@@ -519,7 +555,7 @@ assert(right[1]=='' and right[2]=='' and right[3]=='' and tonumber(right[4]) and
 """)
 
 class NavigatorPhaseTests(unittest.TestCase):
-    def test_four_chevrons_map_new_and_legacy_states(self):
+    def test_four_chevrons_map_course_states(self):
         from tests.test_builder import LuaRuntime
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
@@ -533,7 +569,7 @@ class NavigatorPhaseTests(unittest.TestCase):
             def filled(i):
                 return sum(f.rows[34][x] == purple for x in range(5 + i * 84 + 12, 5 + i * 84 + 72)) > 20
             return [i for i in range(4) if filled(i)]
-        expected = {'ALIGN': [0], 'ACQ': [0], 'CAPTURE': [0], 'ACCEL': [1], 'CRUISE': [1],
+        expected = {'ALIGN': [0], 'ACCEL': [1], 'CRUISE': [1],
                     'DECEL': [2], 'ARRIVAL': [3], 'ARRIVED': [3], 'RETRYING (2)': []}
         for state, chevrons in expected.items():
             with self.subTest(state=state):
