@@ -114,9 +114,9 @@ end
 -- Summary: Resolve the role's installed trusted core ID.
 local function installedCoreId(config)
     local install = type(config) == "table" and config.install
-    local coreId = type(install) == "table" and install.coreID
+    local coreId = type(install) == "table" and install.installer_core_id
     if type(install) ~= "table" or install.protocol ~= "amaryllis.install.v1" or
-        not Hardware.isInteger(coreId) or coreId < 0 or coreId > 65535 or config.coreId ~= coreId or
+        not Hardware.isInteger(coreId) or coreId < 0 or coreId > 65535 or config.app_core_id ~= coreId or
         type(install.coreSession) ~= "string" or install.coreSession == "" then
         return nil
     end
@@ -1346,7 +1346,7 @@ local function sendStatus(state, rednetApi, peripheralApi, now)
         return false, "rednet send is unavailable"
     end
     packet.statusSentEpochMs=diagnosticEpoch()
-    local ok, result = pcall(rednetApi.send, state.config.coreId, packet, PROTOCOL)
+    local ok, result = pcall(rednetApi.send, state.config.app_core_id, packet, PROTOCOL)
     if not ok or result == false then return false, tostring(result) end
     return true
 end
@@ -2053,7 +2053,7 @@ end
 local function onNetworkMessage(state, sender, message, peripheralApi, rednetApi)
     local ok, reason, shouldReply = Main.receiveMessage(state, sender, message, os.clock())
     if not ok and type(message)=="table" and message.kind=="lift_systems" and
-        sender==state.config.coreId and message.session==state.session and
+        sender==state.config.app_core_id and message.session==state.session and
         message.seq==state.lastReceivedSeq then
         state.lastCommandFault="SYSTEMS_COMMAND_REJECTED:"..tostring(reason)
         print("START SYSTEMS command "..tostring(message.seq).." rejected: "..tostring(reason))
@@ -2132,7 +2132,7 @@ local function sendSystemRestartAck(state, reply, rednetApi)
         accepted = reply.accepted == true, detail = reply.detail,
     }
     if reply.zeroVerified ~= nil then packet.zeroVerified = reply.zeroVerified end
-    local ok, sent = pcall(rednetApi.send, state.config.coreId, packet, PROTOCOL)
+    local ok, sent = pcall(rednetApi.send, state.config.app_core_id, packet, PROTOCOL)
     return ok and sent == true
 end
 
@@ -2232,7 +2232,7 @@ local function processPendingMaintenance(state,peripheralApi,rednetApi,reboot)
         end
     end
     if command.session~=state.session or command.sessionGeneration~=state.sessionGeneration or command.nodeBoot~=state.boot then return false end
-    local sent,result=pcall(rednetApi.send,state.config.coreId,{v=1,kind="lift_maintenance_ack",
+    local sent,result=pcall(rednetApi.send,state.config.app_core_id,{v=1,kind="lift_maintenance_ack",
         session=command.session,seq=command.seq,quadrant=state.config.quadrant,nodeBoot=state.boot,
         operation=command.operation,ok=ok,detail=tostring(detail):sub(1,160)},state.config.protocol)
     if command.operation=="restart" and ok then

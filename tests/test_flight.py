@@ -7,7 +7,7 @@ import json
 import unittest
 
 import project
-from tests.test_builder import LuaRuntime, table, python_value, native_runtime
+from tests.test_builder import LuaRuntime, table, python_value, native_runtime, preload_endpoint_modules
 
 ROOT = project.ROOT
 REPORT = ROOT / "output/tests/ap-route-capture"
@@ -25,6 +25,7 @@ local loaded={}
 function require(name)
     if name=='hardware' then return {thrust={}} end
     if loaded[name] then return loaded[name] end
+    if package.preload[name] then loaded[name]=package.preload[name]();return loaded[name] end
     local source=assert(SOURCES['/'..name:gsub('%.','/')..'.lua'],name)
     loaded[name]=assert(load(source,'@'..name))()
     return loaded[name]
@@ -42,6 +43,7 @@ function sample(io,at,x,z,heading,vx,vz)
 end
 function fixture(heading,vx)
     local config=clone(CONFIG);config.thrust.enabled=true
+    assert(require('avionics.navigation_settings').ensure(config));config.navigation.autopilot.guidance_model=1  -- legacy route guidance
     local thrust=Thrust.new(config)
     thrust.controllerReady=function() return true end
     thrust.activationReady=function() return true end
@@ -356,7 +358,7 @@ thrust.headingDriveDemand=function() return .5 end
 local targets=assert(thrust:makeTargets(io,10,ap:guidanceControls(c)))
 __THRUST_TEST=true
 local endpoint=assert(load(SOURCES['/endpoint-thrust.lua']))()
-local state=endpoint.newState({coreId=0,enabled=true,bindingsVerified=true,maxCommandTtlSeconds=1},'thrust-ls','boot')
+local state=endpoint.newState({app_core_id=0,enabled=true,bindingsVerified=true,maxCommandTtlSeconds=1},'thrust-ls','boot')
 assert(endpoint.processPacket(state,0,{v=1,kind='thrust_session',role='thrust-ls',nodeBoot='boot',session='s'},CONFIG.protocol,10))
 local requested={}
 for _,drive in ipairs(state.drives) do requested[drive]=targets[drive] end
@@ -505,6 +507,18 @@ assert(ap.active and ap.remoteOwner=='pair' and ap.route.entries[1].name=='Remot
 assert(ap.draft.name==original.name and ap.draft.x==original.x and ap:checkpoint()==nil)
 assert(step(ap,io,c,11,0,0,90,3,0).apPrimaryIdle)
 """,
+'remote_status_shows_the_same_display_state': r"""
+local ap,io,c=fixture()
+local Ops=require('avionics.remote_ap')
+local ops=Ops.new(io,{enabled=true,controls=c},{epoch=function() return 1000 end,permission=function() return true end})
+io.autopilot=ap;ap.active=true
+for _,case in ipairs({{'CRUISE',nil,'CRUISE'},{'DECEL',nil,'DECEL'},{'DECEL',true,'FINAL'},{'CRUISE',true,'CRUISE'}}) do
+    ap.state=case[1];ap.course=case[2] and {final=true} or nil
+    local status=ops:status('pair');local snap=ap:snapshot(io,c,10)
+    assert(status.state==case[1] and status.displayState==case[3],tostring(status.displayState))
+    assert(snap.state==case[1] and snap.displayState==case[3] and ap:displayState(io)==case[3])
+end
+""",
 'kinematic_drift_model_reduces_lateral_demand': r"""
 for _,sign in ipairs({-1,1}) do
     local function simulate(limit)
@@ -545,6 +559,7 @@ class AutopilotTests(unittest.TestCase):
         lua = LuaRuntime(unpack_returned_tuples=True)
         lua.globals().SOURCES = table(lua, {p: d.decode() for p, d in self.sources.items() if p.endswith('.lua')})
         lua.globals().CONFIG = table(lua, self.config)
+        preload_endpoint_modules(lua)
         lua.execute(AP_HARNESS)
         return lua
 
@@ -552,8 +567,11 @@ class AutopilotTests(unittest.TestCase):
         lua = self.runtime()
         lua.execute("""
 local settings=require('avionics.navigation_settings');local c=clone(CONFIG)
-c.navigation.autopilot.capture_position_tolerance=.8
+assert(c.navigation==nil,'config.json ships no navigation section; the code defaults are the shipped values')
+-- A ship's saved navigation values are kept; missing ones get the defaults.
+c.navigation={autopilot={capture_position_tolerance=.8}}
 assert(settings.ensure(c) and c.navigation.autopilot.capture_position_tolerance==.8)
+assert(c.navigation.autopilot.cross_gain==.5 and c.navigation.anchor.position_gain==.15)
 c.navigation.autopilot.drift_heading_rate=1;assert(not settings.ensure(c))
 """)
 
@@ -585,11 +603,114 @@ local ap,io,c=fixture(90,0)
 ap.active=false;ap.playlist={{name='ONE',x=20,z=0,cruiseSpeed=3,altitude=170},{name='TWO',x=100,z=0,cruiseSpeed=5,altitude=180}}
 assert(ap:editPlaylist(io,c,{type='ap_route_move',index=2,direction=-1}))
 assert(ap.playlist[1].name=='TWO')
+ap.playlist[3]={name='THREE',x=200,z=0,cruiseSpeed=3,altitude=170,linked=true}
+assert(ap:editPlaylist(io,c,{type='ap_route_move',index=3,to=1}))
+assert(ap.playlist[1].name=='THREE' and ap.playlist[1].linked and ap.playlist[2].name=='TWO' and ap.playlist[3].name=='ONE')
+assert(ap:editPlaylist(io,c,{type='ap_route_move',index=1,to=3}))
+assert(ap.playlist[1].name=='TWO' and ap.playlist[2].name=='ONE' and ap.playlist[3].name=='THREE')
+assert(not ap:editPlaylist(io,c,{type='ap_route_move',index=1,to=4}) and not ap:editPlaylist(io,c,{type='ap_route_move',index=1,to=1.5}))
+ap.playlist[3]=nil
 assert(not ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='x',value=0/0}))
 ap.storage={writeJson=function()return false,'DISK FULL'end}
 assert(not ap:editPlaylist(io,c,{type='ap_route_remove',index=1}))
 assert(#ap.playlist==2 and ap.playlist[1].name=='TWO')
 assert(not ap:validPlaylist({[2]=ap.playlist[1]}))
+""")
+
+    LIBRARY = r"""
+local function fakeLibrary(entries)
+    local lib={entries=entries or {},writable=true,available=true}
+    function lib:refresh() return self.available end
+    function lib:change(op,i,e)
+        if not self.writable then return false,'DESTINATION DISK READ ONLY' end
+        if self.fail then return false,self.fail end
+        local copyEntries={};for k,v in ipairs(self.entries) do copyEntries[k]=v end
+        if op=='save' then copyEntries[#copyEntries+1]=e elseif op=='edit' then copyEntries[i]=e
+        elseif op=='rename' then local r={};for k,v in pairs(copyEntries[i]) do r[k]=v end;r.name=e.name;copyEntries[i]=r
+        elseif op=='delete' then table.remove(copyEntries,i) end
+        local names={}
+        for _,x in ipairs(copyEntries) do
+            if names[x.name:lower()] then return false,'DESTINATION NAME ALREADY EXISTS' end;names[x.name:lower()]=true
+        end
+        self.entries=copyEntries;return true
+    end
+    return lib
+end
+local ap,io,c=fixture(90,0)
+ap.active=false;ap.draft.altitude=200;ap.draft.cruiseSpeed=4
+"""
+
+    def test_new_waypoint_saves_a_linked_destination_at_her_position(self):
+        self.runtime().execute(self.LIBRARY + """
+ap.library=fakeLibrary({{name='ONE',x=20,z=0},{name='WP 3',x=1,z=1}})
+ap.playlist={{name='ONE',x=20,z=0,cruiseSpeed=3,altitude=170},{name='TWO',x=100,z=0,cruiseSpeed=5,altitude=180}}
+sample(io,10,123.5,-456.25,90,0,0)
+assert(ap:editPlaylist(io,c,{type='ap_route_new'},10))
+local wp=ap.playlist[3]
+-- WP 3 is taken in the saved destinations, so the new one is WP 4.
+assert(#ap.playlist==3 and wp.name=='WP 4' and wp.linked==true and wp.x==123.5 and wp.z==-456.25 and wp.altitude==200 and wp.cruiseSpeed==4)
+local saved=ap.library.entries[3]
+assert(saved.name=='WP 4' and saved.x==123.5 and saved.z==-456.25 and saved.altitude==200 and saved.cruiseSpeed==4 and saved.linked==nil)
+-- No fresh position: nothing is added anywhere.
+assert(not ap:editPlaylist(io,c,{type='ap_route_new'},30) and #ap.playlist==3 and #ap.library.entries==3)
+-- Route storage fails after the destination is saved: the destination is removed again.
+ap.storage={writeJson=function() return false,'DISK FULL' end}
+sample(io,40,1,2,90,0,0)
+local ok,why=ap:editPlaylist(io,c,{type='ap_route_new'},40)
+assert(not ok and why:find('ROUTE NOT SAVED') and #ap.playlist==3 and #ap.library.entries==3,why)
+ap.storage=nil
+-- A full route refuses.
+local full={};for i=1,64 do full[i]={name='P'..i,x=i,z=0,cruiseSpeed=3,altitude=170} end
+ap.playlist=full;sample(io,50,1,2,90,0,0)
+assert(not ap:editPlaylist(io,c,{type='ap_route_new'},50) and #ap.playlist==64)
+""")
+
+    def test_new_waypoint_without_a_writable_disk_needs_route_only_confirmation(self):
+        self.runtime().execute(self.LIBRARY + """
+ap.library=fakeLibrary({});ap.library.writable=false;ap.library.reason='DESTINATION DISK READ ONLY'
+ap.playlist={{name='ONE',x=20,z=0,cruiseSpeed=3,altitude=170}}
+sample(io,10,5,6,90,0,0)
+local ok,why=ap:editPlaylist(io,c,{type='ap_route_new'},10)
+assert(not ok and why:find('CONFIRM TO ADD TO ROUTE ONLY') and #ap.playlist==1,why)
+assert(ap:editPlaylist(io,c,{type='ap_route_new',routeOnly=true},10))
+assert(#ap.playlist==2 and ap.playlist[2].name=='WP 2' and ap.playlist[2].linked==nil and #ap.library.entries==0)
+""")
+
+    def test_linked_waypoints_and_saved_destinations_edit_together(self):
+        self.runtime().execute(self.LIBRARY + """
+ap.library=fakeLibrary({{name='ONE',x=20,z=0,altitude=170,cruiseSpeed=3},{name='TWO',x=100,z=0}})
+ap.playlist={}
+assert(ap:editPlaylist(io,c,{type='ap_route_add',destinationIndex=1}))
+assert(ap:editPlaylist(io,c,{type='ap_route_add',destinationIndex=2}))
+assert(ap:editPlaylist(io,c,{type='ap_route_add',destinationIndex=1}))
+assert(ap.playlist[1].linked and ap.playlist[2].linked and ap.playlist[3].linked,'added from saved destinations: linked')
+ap.playlist[4]={name='ONE',x=9,z=9,cruiseSpeed=3,altitude=170}  -- same name, route only
+assert(ap:savePlaylist(ap.playlist))
+-- Waypoint edit updates its saved destination and the other waypoint linked to it.
+assert(ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='x',value=25}))
+assert(ap.library.entries[1].x==25 and ap.playlist[3].x==25 and ap.playlist[4].x==9)
+assert(ap:editPlaylist(io,c,{type='ap_route_edit',index=3,key='name',value='HARBOUR'}))
+assert(ap.library.entries[1].name=='HARBOUR' and ap.playlist[1].name=='HARBOUR' and ap.playlist[4].name=='ONE')
+-- Renaming onto another saved destination's name is refused and changes nothing.
+local ok,why=ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='name',value='two'})
+assert(not ok and why=='DESTINATION NAME ALREADY EXISTS' and ap.playlist[1].name=='HARBOUR',why)
+assert(not ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='name',value=''}),'linked waypoints keep a name')
+-- Without a writable disk a linked edit is refused.
+ap.library.writable=false
+assert(not ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='x',value=30}) and ap.playlist[1].x==25)
+ap.library.writable=true
+-- Saved destination edits and renames reach the linked waypoints (as flight.lua applies them).
+assert(ap:syncLinked('TWO',{name='TWO',x=150,z=5,altitude=190,cruiseSpeed=6}))
+assert(ap.playlist[2].x==150 and ap.playlist[2].z==5 and ap.playlist[2].altitude==190)
+assert(ap:syncLinked('TWO',{name='PIER',x=150,z=5}))
+assert(ap.playlist[2].name=='PIER' and ap.playlist[2].altitude==190,'missing saved fields keep the waypoint values')
+-- Deleting the saved destination keeps the waypoint in the route, unlinked.
+assert(ap:syncLinked('PIER',nil))
+assert(ap.playlist[2].name=='PIER' and ap.playlist[2].linked==nil)
+-- A linked waypoint whose destination is gone from the disk becomes route only on its next edit.
+ap.library.entries={}
+assert(ap:editPlaylist(io,c,{type='ap_route_edit',index=1,key='x',value=40}))
+assert(ap.playlist[1].x==40 and ap.playlist[1].linked==nil)
 """)
 
     def test_waypoint_checkpoint_restores_current_index(self):
@@ -908,8 +1029,11 @@ assert(math.abs(lateral.remaining-.5)<1e-9,'the next press is measured from wher
         lua.execute("""
 local ap,io,c=fixture();local Debug=require('avionics.debug_recorder')
 local recorder=Debug.new({clock=function() return 123 end});recorder.enabled=true;recorder.sequence=0
+local function guidance(row)
+ return (row:gsub(string.rep(',[^,\\n]*',17+10+3)..'\\n$', '\\n'))
+end
 local function legacy(row)
- return row:gsub(string.rep(',[^,\\n]*',47)..'\\n$', '\\n')
+ return row:gsub(string.rep(',[^,\\n]*',47+17+10+3)..'\\n$', '\\n')
 end
 ap.routeHeading=90;ap.headingBias=.4;ap.crossDemand=.125;ap.primaryIdle=true;ap.captureSettledSeconds=1.5
 recorder:capture({},io,10,{})
@@ -941,11 +1065,11 @@ io.thrust.controllers={['thrust-ls']={boot='boot-left',status={primaryRundownVer
  primaryRundownTarget=.22,primaryRundownEnvelope=.22,readbackAgeSeconds=.1,
  primaryRundownEvaluationSeq=7,lastReceivedSeq=9}}}
 recorder:capture(snapshot,io,12,flight)
-assert(recorder.queue[5]:match(',4,5,1,10000,0%.3,0%.08,%-1,2,ACTIVE,11000,10000,0%.22,0%.22,0%.1,boot%-left'..string.rep(',',8)..',7,9,,'..string.rep(',',20)..'\\n$'))
+assert(guidance(recorder.queue[5]):match(',4,5,1,10000,0%.3,0%.08,%-1,2,ACTIVE,11000,10000,0%.22,0%.22,0%.1,boot%-left'..string.rep(',',8)..',7,9,,'..string.rep(',',20)..'\\n$'))
 io.thrust.controllers['thrust-ls'].status.primaryRundownWrite={attempts=2,completed=1,failed=1,
  result='SETTER_COMPLETED',at=12000,seq=8,level=60,profileEpoch=10000,confirmedAt=12100,confirmedLevel=60}
 recorder:capture(snapshot,io,12.5,flight)
-assert(recorder.queue[6]:match(',2,1,1,SETTER_COMPLETED,12000,8,60,10000,12100,60'..string.rep(',',10)..'\\n$'))
+assert(guidance(recorder.queue[6]):match(',2,1,1,SETTER_COMPLETED,12000,8,60,10000,12100,60'..string.rep(',',10)..'\\n$'))
 """)
 
     def test_manual_neutral_turn_pause_uses_measured_yaw(self):
@@ -1152,7 +1276,7 @@ function speedStep(at,value,target,p)
  C.targets.speed=target;sample(IO,at,0,0,90,value,0)
  T.airPressure=p
  local request,why=T:speedDriveRequest(IO,at,C);assert(request,why)
- return request/IO.config.thrust.direct_max_request,T.speedControl.state
+ return request/require("avionics.config_registry").primaryDriveLimit(IO.config.thrust),T.speedControl.state
 end
 """)
             p=Plant(constant_pressure=.55,speed=initial)
@@ -1164,6 +1288,56 @@ end
             if selected==0:self.assertLess(abs(p.speed),2)
         out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
         (out/'longitudinal.json').write_text(json.dumps(reports,indent=2)+'\n')
+
+    def test_large_speed_changes_reach_the_target_without_opposing_trim(self):
+        # Recording 0-1795915737620 (2026-11-29): after a step to 19.47 b/s the saturated
+        # output back-calculated the trim to -100, and she plateaued 3-5 b/s short for over
+        # a minute; decelerations settled 1-1.5 b/s high the same way. Fly the maintained
+        # speed loop through the measured propulsion chain (propulsion_model.lua): the
+        # endpoints raise output at 0.25/s and release it at the chain's rate, and the
+        # loop sees speed 0.5 s late, as recorded.
+        persistence.PersistenceTests.setUpClass()
+        results={}
+        for start,selected in [(2,19.5),(10,25),(25,5),(8.7,4)]:
+            lua=persistence.PersistenceTests().runtime(False)
+            lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+            lua.execute(AP_HARNESS)
+            result=lua.execute(r"""
+local start,selected=...
+local A,IO,C,T=fixture();C.modes.throttle='SEL';IO.autopilot=nil
+local maximum=require("avionics.config_registry").primaryDriveLimit(IO.config.thrust)
+local P=require('avionics.propulsion_model');local chain=P.CHAIN
+local applied;local thrust=start/(chain.accelPerThrust*chain.dragSeconds)
+applied=thrust/chain.thrustPerOutput
+T.speedApplied=function() return {left=applied*maximum,right=applied*maximum} end
+local speed,history,reached,opposing=start,{},nil,0
+for tick=0,179 do
+ local at=10+tick*.5
+ history[#history+1]=speed
+ local seen=history[math.max(1,#history-1)]
+ C.targets.speed=selected;sample(IO,at,0,0,90,seen,0)
+ local request,why=T:speedDriveRequest(IO,at,C);assert(request,why)
+ local output=request/maximum
+ if output>applied then applied=math.min(output,applied+.25*.5) else applied=math.max(output,applied-chain.rundownPerSecond*.5) end
+ for _=1,10 do
+  thrust=P.thrustStep(thrust,applied,.05,chain)
+  speed=speed+(chain.accelPerThrust*thrust-speed/chain.dragSeconds)*.05
+ end
+ local integral=T.speedLoop.integral or 0
+ local error=selected-seen
+ if math.abs(error)>2 and integral*error<0 then opposing=math.max(opposing,math.abs(integral)) end
+ if not reached and math.abs(speed-selected)<.5 then reached=tick*.5 end
+end
+return reached or -1,speed,opposing
+""",start,selected)
+            reached,final,opposing=result
+            results[(start,selected)]=(reached,final,opposing)
+            self.assertGreaterEqual(reached,0,'%s -> %s never came within 0.5 b/s (%.2f after 90 s)'%(start,selected,final))
+            self.assertLess(reached,40,'%s -> %s took %.1f s'%(start,selected,reached))
+            self.assertLess(abs(final-selected),.3)
+            # Far from the target the trim never opposes the error by more than a
+            # small residue (the old back-calculation drove it to the 100 limit).
+            self.assertLess(opposing,10,'%s -> %s trim opposed the error by %.0f'%(start,selected,opposing))
 
     def test_closed_loop_maintained_acquisition_and_hold(self):
         persistence.PersistenceTests.setUpClass()
@@ -1810,6 +1984,9 @@ class RecoveryTests(unittest.TestCase):
         self.runtime().execute(r"""
 local p='/avionics/config.json'
 CONFIG.cockpit.manual_yaw_sensitivity_percent=77
+CONFIG.thrust.direct_max_request=.25
+CONFIG.cockpit.input_stale_seconds=7
+CONFIG.cockpit.maximum_input_gap_seconds=9
 FILES[p]=textutils.serializeJSON(CONFIG)
 local memory=textutils.unserializeJSON(FILES[p]);memory.cockpit.manual_yaw_sensitivity_percent=50
 local ok,why,differed=Modules.Storage.saveConfigChanges(p,memory,{
@@ -1819,6 +1996,8 @@ assert(ok,why);assert(differed)
 local saved=textutils.unserializeJSON(FILES[p])
 assert(saved.cockpit.manual_yaw_sensitivity_percent==77 and saved.altitude_control.level_damping_gain==0)
 assert(saved.thrust.manual_acceleration_enabled==false)
+assert(saved.thrust.direct_max_request==nil and saved.thrust.primary_max_rpm==256)
+assert(saved.cockpit.input_stale_seconds==7 and saved.cockpit.maximum_input_gap_seconds==9)
 local old=FILES[p]
 assert(not Modules.Storage.saveConfigChanges(p,saved,{{path={'altitude_control','max_vertical_speed'},value=99}}))
 assert(FILES[p]==old)
@@ -2616,8 +2795,113 @@ return STATE.readbackSampleAt~=nil,fresh,calls
 
 
 class ReadbackDuringCommandTests(unittest.TestCase):
+    def test_actual_controllers_pass_their_proxy_to_shared_restart_helpers(self):
+        for name in ("chamber-thrust.lua", "thrust-controller.lua"):
+            with self.subTest(controller=name):
+                lua, _ = native_runtime()
+                lua.globals().SOURCE = (COMMON / name).read_text(encoding="utf-8")
+                lua.execute("""
+rednet={send=function()error('restart reply bypassed child transport')end}
+package.preload.hardware=function()return {thrust={}}end
+local Support=require('thrust_support')
+local replies=0
+local proxy={send=function(id,packet)
+    assert(id==0 and packet.kind=='system_restart_ack');replies=replies+1;return true
+end}
+local env=setmetatable({__THRUST_TEST=true,rednet=proxy},{__index=_G})
+local controller=assert(load(SOURCE,'@controller','t',env))()
+local state={coreId=0,session='core',nodeBoot='boot',pendingSystemRestartAck={
+    sender=0,session='core',currentNodeBoot='boot',requestId='request'}}
+assert(controller.processSystemRestart(state,{},10))
+assert(replies==1 and state.pendingSystemRestartAck==nil)
+""")
+
+    def test_shared_helpers_use_the_calling_chamber_transport_and_clock(self):
+        lua, _ = native_runtime()
+        lua.execute("""
+rednet={send=function()error('shared helper bypassed chamber proxy')end,
+        broadcast=function()error('shared helper bypassed chamber proxy')end}
+local Support=require('thrust_support')
+local sent,broadcasts={},{}
+local controller={PROTOCOL='amaryllis.v1',ROLE_DRIVES={},SENSORS={}}
+local proxy={send=function(id,packet,protocol)sent[#sent+1]={id,packet,protocol};return true end,
+             broadcast=function(packet,protocol)broadcasts[#broadcasts+1]={packet,protocol};return true end}
+local clock={epoch=function()return 12345 end,clock=function()return 12.345 end}
+local helper=Support.new(controller,{}, {rednet=proxy,os=clock})
+assert(helper.sendBroadcast({kind='thrust_hello'}))
+assert(helper.sendDirect(0,{kind='thrust_status'}))
+assert(#broadcasts==1 and #sent==1 and sent[1][1]==0)
+assert(broadcasts[1][2]=='amaryllis.v1' and sent[1][3]=='amaryllis.v1')
+assert(helper.bootToken():match('^12345%-'))
+""")
+
+    def test_thrust_entry_retains_the_chamber_link_corner_sensor_worker(self):
+        """Run the actual child worker with the extracted read-only hardware contract."""
+        for present in (True, False):
+            with self.subTest(sensor_present=present):
+                lua, _ = native_runtime()
+                lua.globals().SENSOR_PRESENT = present
+                lua.globals().HARDWARE_SOURCE = (COMMON / "thrust-hardware.lua").read_text(encoding="utf-8")
+                lua.globals().LINK_SOURCE = (COMMON / "chamber_link.lua").read_text(encoding="utf-8")
+                lua.execute("""
+local sent = {}
+local modem = {
+    getNamesRemote=function() return SENSOR_PRESENT and {'corner'} or {} end,
+    hasTypeRemote=function(name,kind) return name=='corner' and kind=='altitude_sensor' end,
+    getMethodsRemote=function() return {'getHeight'} end,
+    callRemote=function(name,method)
+        assert(name=='corner' and method=='getHeight', 'corner service attempted a setter')
+        return 251
+    end,
+}
+peripheral={wrap=function(side) assert(side=='back');return modem end}
+package.loaded.endpoint_hardware=nil
+local hardware=assert(load(HARDWARE_SOURCE))()
+package.loaded.hardware=hardware
+local Link=assert(load(LINK_SOURCE))()
+Link.peer=function() return 2 end
+Link.waitCorner=function() return false end
+os.clock=function()return 10 end
+os.epoch=function()return 10000 end
+os.startTimer=function()return 1 end
+os.cancelTimer=function()end
+rednet={send=function(id,packet) assert(id==2);sent[#sent+1]=packet;return true end}
+parallel={waitForAny=function(read)read()end,
+          waitForAll=function(controller,sensors)controller();sensors()end}
+loadfile=function(path,mode,env)
+    assert(path=='/avionics/thrust.lua')
+    return function()env.rednet.broadcast({kind='thrust_hello',nodeBoot='boot'},Link.protocol)end
+end
+Link.child({role='thrust-lb',app_core_id=0,coordinatorRole='chamber_fl'},_ENV)
+assert(#sent==2 and sent[2].packet.kind=='corner_altitude')
+local observation=sent[2].packet.altitude
+assert(observation.valid==SENSOR_PRESENT)
+if SENSOR_PRESENT then
+    assert(observation.sensorWorldY==251 and observation.lowestPointWorldY==247)
+else
+    assert(observation.reason=='ALTITUDE_SENSOR_MISSING')
+end
+""")
+
+    def test_shared_hardware_instances_keep_independent_peripheral_bindings(self):
+        lua, _ = native_runtime()
+        preload_endpoint_modules(lua)
+        lua.execute("""
+local Endpoint = require('endpoint_hardware')
+local first, second = Endpoint.newThrust(), Endpoint.newThrust()
+local calls = {0, 0}
+local function api(index)
+    return {getNames=function() calls[index]=calls[index]+1;return {} end,
+            wrap=function() return {} end}
+end
+first.setPeripheralApi(api(1));second.setPeripheralApi(api(2))
+assert(first.discover());assert(second.discover());assert(first.discover())
+assert(calls[1]==2 and calls[2]==1)
+""")
+
     def check(self, name, role):
         lua = LuaRuntime(unpack_returned_tuples=True)
+        preload_endpoint_modules(lua)
         sampled, fresh, calls = lua.execute(CASE, (COMMON / name).read_text(encoding="utf-8"), role)
         self.assertTrue(sampled, "a command arriving mid-pass must not discard the completed readback")
         self.assertTrue(fresh)

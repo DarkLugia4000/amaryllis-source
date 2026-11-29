@@ -2,11 +2,12 @@
   "schemaVersion": 1,
   "role": "heading-right",
   "packageId": "amaryllis.heading.right",
-  "version": 3,
+  "version": 4,
   "files": [
     "/avionics/main.lua",
     "/avionics/config.json",
     "/avionics/common/console.lua",
-    "/avionics/diagnostics.lua"
+    "/avionics/diagnostics.lua",
+    "/avionics/app_identity.lua"
   ]
 }

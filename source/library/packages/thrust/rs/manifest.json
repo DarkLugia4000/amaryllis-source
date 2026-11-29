@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 6,
   "role": "thrust-rs",
   "packageId": "amaryllis.thrust.rs",
   "files": [
@@ -9,7 +9,10 @@
     "/avionics/thrust.lua",
     "/avionics/chamber_link.lua",
     "/avionics/common/console.lua",
-    "/avionics/diagnostics.lua"
+    "/avionics/diagnostics.lua",
+    "/avionics/app_identity.lua",
+    "/avionics/endpoint_hardware.lua",
+    "/avionics/thrust_support.lua"
   ],
   "schemaVersion": 1
 }

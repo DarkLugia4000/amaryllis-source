@@ -1,0 +1,562 @@
+"""Course route guidance (navigation.autopilot.guidance_model 2) in closed loop.
+
+The real autopilot and route_guidance Lua modules fly tools.flight_model.PlanarPlant,
+steered through a copy of core's heading cascade (HeadingLoop). The plant uses
+the recorded Amaryllis yaw response (2 s delay, 6 s lag, about 1 deg/s) and a
+closed selected-speed loop. These scenarios check guidance behaviour, not
+physical flight performance.
+"""
+import math
+import random
+import unittest
+
+from tests.test_builder import table
+from tests import test_flight
+from tools.flight_model import HeadingLoop, PlanarPlant
+
+SIM_HARNESS = r"""
+function course_fixture(heading,x,z,entries)
+    local config=clone(CONFIG);config.thrust.enabled=true
+    assert(require('avionics.navigation_settings').ensure(config));config.navigation.autopilot.guidance_model=2
+    local thrust=Thrust.new(config)
+    thrust.controllerReady=function() return true end
+    thrust.activationReady=function() return true end
+    thrust.fresh=function() return true end
+    thrust.speedApplied=function() return {left=0,right=0} end
+    for _,role in ipairs(thrust.UNITS) do
+        thrust.units[role]={status={available=true,readings={{speedRaw=0,validity={speedRaw=true}}}}}
+    end
+    local io={config=config,identityReady=true,session='session',thrust=thrust,
+        nowSeconds=function() return NOW end,inputs={raw={}}}
+    sample(io,0,x,z,heading,0,0)
+    local controls={available=true,modes={heading='MANUAL',throttle='DIRECT',lateral='MANUAL'},
+        targets={heading=heading,speed=0,altitude=160},speedTargetUuid='ship',headingTargetUuid='ship',
+        request=0,yaw=0,sideways=0,holds={},fresh=function() return true end}
+    local ap=AP.new(config)
+    local list={}
+    for i,e in ipairs(entries) do list[i]={name='WP'..i,x=e[1],z=e[2],altitude=160,cruiseSpeed=e[3] or 10} end
+    if #list>1 then ap.playlist=list;assert(ap:engage(io,controls,0,true))
+    else ap.draft=list[1];assert(ap:engage(io,controls,0)) end
+    io.autopilot=ap
+    SIM={ap=ap,io=io,controls=controls}
+    return ap
+end
+function sim_step(at,x,z,heading,vx,vz)
+    local s=SIM
+    sample(s.io,at,x,z,heading,vx,vz)
+    local proxy,why=s.ap:update(s.io,at,s.controls)
+    if not proxy then return false,why,s.ap.state,s.ap.active end
+    return true,proxy.targets.heading,proxy.modes.throttle,proxy.targets.speed or 0,proxy.sideways or 0,
+        proxy.apAcquisition==true or proxy.headingLead==true,s.ap.state,s.ap.active
+end
+"""
+
+
+class Sim:
+    """Run the Lua autopilot against the planar plant at a fixed sample interval."""
+
+    def __init__(self, lua, plant, entries, *, dt=0.5, noise=0.0, spikes=(), seed=1, outage=None, snapshots=False):
+        self.lua, self.plant, self.dt = lua, plant, dt
+        self.loop = HeadingLoop()
+        self.noise, self.spikes, self.outage = noise, set(spikes), outage
+        self.rng = random.Random(seed)
+        self.ap = lua.globals().course_fixture(plant.heading, plant.x, plant.z,
+                                                table(lua, [list(e) for e in entries]))
+        self.log = []
+        # Optionally log the AP snapshot's displayState, as every AP status display receives it.
+        self.snapshot = lua.eval('function(at) return SIM.ap:snapshot(SIM.io,SIM.controls,at).displayState end') if snapshots else None
+
+    def run(self, seconds):
+        g = self.lua.globals()
+        steps = int(seconds / self.dt)
+        heading_target, speed_target, side, acquisition = self.plant.heading, 0.0, 0.0, False
+        for i in range(1, steps + 1):
+            at = i * self.dt
+            vx, vz = self.plant.velocity()
+            if self.noise:
+                vx += self.rng.uniform(-self.noise, self.noise)
+                vz += self.rng.uniform(-self.noise, self.noise)
+            if i in self.spikes:
+                vx -= 1.5
+                vz += 1.5
+            outage = self.outage and self.outage[0] <= at < self.outage[1]
+            g.SIM.io.identityReady = not outage
+            result = g.sim_step(at, self.plant.x, self.plant.z, self.plant.heading, vx, vz)
+            ok = result[0]
+            if ok:
+                heading_target, throttle, speed, side, acquisition, state, active = result[1:]
+                speed_target = 0.0 if throttle == 'DIRECT' else speed
+            else:
+                state, active = result[2], result[3]
+                speed_target, side, acquisition = 0.0, 0.0, False
+            ap = self.ap
+            self.log.append(dict(t=at, x=self.plant.x, z=self.plant.z, heading=self.plant.heading,
+                                 speed=self.plant.speed, target=speed_target, state=state, active=active,
+                                 cross=ap.crossTrack, index=ap.route.index if ap.route else None,
+                                 mode=(ap.course.mode if ap.course else None), ok=ok,
+                                 final=bool(ap.course and ap.course.final), side=side,
+                                 displayState=self.snapshot(at) if self.snapshot else None))
+            if not active:
+                break
+            yaw = self.loop.step(heading_target, self.plant.heading, self.dt, acquisition) if ok else 0.0
+            self.plant.step(yaw, speed_target, side, self.dt)
+        return self.log
+
+
+class RouteGuidanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        test_flight.AutopilotTests.setUpClass()
+        cls.base = test_flight.AutopilotTests
+
+    def lua(self):
+        case = self.base('test_settings_validate_new_fields_and_keep_existing_values')
+        lua = case.runtime()
+        lua.execute(SIM_HARNESS)
+        return lua
+
+    def fly(self, plant, entries, seconds=900, **options):
+        sim = Sim(self.lua(), plant, entries, **options)
+        return sim, sim.run(seconds)
+
+    @staticmethod
+    def anchor_handover(log):
+        return log[-1]['state'] in ('ARRIVAL', 'ARRIVED')
+
+    def test_settings_reject_inconsistent_values(self):
+        self.lua().execute("""
+local N=require('avionics.navigation_settings')
+local c=clone(CONFIG);assert(N.ensure(c));assert(c.navigation.autopilot.guidance_model==2,'course guidance is the default')
+c.navigation.autopilot.guidance_model=1.5;assert(not N.ensure(c))
+c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.lookahead_min_blocks=100;c.navigation.autopilot.lookahead_max_blocks=60;assert(not N.ensure(c))
+c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.quality_heading_limit_deg=3;assert(not N.ensure(c))
+c=clone(CONFIG);assert(N.ensure(c));c.navigation.autopilot.quality_offset_limit_blocks=2;assert(not N.ensure(c))
+""")
+
+    def test_glide_profile_reaches_final_approach_speed_at_the_gate(self):
+        self.lua().execute("""
+local R=require('avionics.route_guidance')
+local t=require('avionics.navigation_settings').values(clone(CONFIG),'autopilot')
+assert(t.glide_deceleration==.75 and t.final_approach_speed==1 and t.glide_response_seconds==8)
+assert(math.abs(R.glideLimit(0,1,t)-(-6+math.sqrt(36+1)))<1e-9,'at the gate the limit is just under the exit speed')
+for _,v in ipairs({5,10,20,28}) do
+  local d=R.glideDistance(v,1,t)
+  assert(math.abs(d-((v*v-1)/1.5+8*v))<1e-9)
+  assert(math.abs(R.glideLimit(d,1,t)-v)<1e-9,'limit and distance are inverses')
+end
+assert(R.glideDistance(.8,1,t)==0 and R.glideLimit(-5,2,t)<2)
+""")
+
+    def fly_turn(self, angle, speed, leg=None):
+        """Fly two legs joined by a fly-through turn; log speed and whether the arc is active."""
+        r = math.radians(angle)
+        L = leg or max(3000, speed * 250)
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, [(L, 0, speed), (L + L * math.cos(r), L * math.sin(r), speed)])
+        arcs = []
+        step = plant.step
+
+        def hooked(*args):
+            course = sim.ap.course
+            arcs.append((plant.speed, bool(course and course.arc), sim.ap.route.index))
+            return step(*args)
+        plant.step = hooked
+        log = sim.run(4000)
+        second = [x for x in log if x['index'] == 2]
+        peak = max(abs(x['cross']) for x in second if x['t'] > second[0]['t'] + angle / .6)
+        return peak, log, arcs
+
+    def test_shallow_turns_start_early_enough_to_meet_the_new_leg(self):
+        # Her heading answers about 8 s late. Triggered at the arc's tangent point, a
+        # 20 degree turn at 20 b/s spent its 25 s arc getting the turn started, met the
+        # new leg 6 degrees short and swung 12.5 blocks wide (10 degrees: 14.9). Turns
+        # now start 5 s of travel early: 5.5 and 8.8 blocks. 45-90 degree turns keep
+        # their 3.6-3.8 blocks.
+        self.assertLess(self.fly_turn(20, 20)[0], 7)
+        self.assertLess(self.fly_turn(10, 20)[0], 10.5)
+        self.assertLess(self.fly_turn(60, 20)[0], 4.5)
+
+    def test_full_speed_turns_are_entered_at_the_selected_speed(self):
+        # The glide's response allowance commanded about 3 b/s below a full-speed turn's
+        # exit speed over its last 80 blocks: 10 b/s turns were entered at 6.4 b/s.
+        peak, log, arcs = self.fly_turn(60, 10)
+        switch = next(i for i, x in enumerate(arcs) if x[2] == 2)
+        around = [x[0] for x in arcs[switch - 60:switch + 60]]
+        self.assertGreater(min(around), 9.5)
+
+    def test_turn_speed_is_held_while_the_arc_is_flown(self):
+        # On a 600-block leg a 45 degree turn is planned at 7.6 b/s (its arc must fit
+        # half the leg). The new leg's cruise limit used to take over at the waypoint
+        # switch, so she accelerated on the arc and swung 12.6 blocks wide (60 degrees:
+        # 15.3, and 124 blocks for a 60 degree turn in a trace).
+        peak, log, arcs = self.fly_turn(45, 20, leg=600)
+        on_arc = [x[0] for x in arcs if x[1]]
+        self.assertTrue(on_arc)
+        self.assertLess(max(on_arc), 8.2)
+        self.assertLess(peak, 9)
+
+    def test_turn_exemption_ends_with_the_arc(self):
+        # The arc is swept while its turn timer (arc time + 30 s cap) still runs. A
+        # 100-block offset then must limit speed and resume lateral trim: the timer
+        # alone must not keep tracking quality at 1 and the full selected speed.
+        L = 3000
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, [(L, 0, 10), (L, L, 10)])
+        moved, seen = [], []
+        step = plant.step
+
+        def hooked(*args):
+            result = step(*args)
+            c = sim.ap.course
+            t = sim.log[-1]['t'] if sim.log else 0
+            if c and c.turnUntil and t < c.turnUntil:
+                if c.arc is None and not moved:
+                    plant.x += 100  # 100 blocks off the new leg, which runs along +z
+                    moved.append(t)
+                elif moved and c.arc is None:
+                    seen.append((c.quality, c.speedLimitSource, c.speedLimit, c.trim))
+            return result
+        plant.step = hooked
+        sim.run(900)
+        self.assertTrue(moved, 'the arc was swept while the turn timer still ran')
+        self.assertTrue(seen, 'samples remain inside the timer after the offset')
+        self.assertLess(min(q for q, *_ in seen), 0.05)
+        self.assertTrue(any(source == 'TRACKING' and limit < 2 for _, source, limit, _ in seen),
+                        'tracking quality limits speed near crawl')
+        self.assertNotEqual(seen[0][3], seen[-1][3], 'lateral trim resumes after the arc')
+
+    def test_turn_plan_flies_through_gentle_turns_and_pivots_sharp_ones(self):
+        self.lua().execute("""
+local R=require('avionics.route_guidance')
+local t=require('avionics.navigation_settings').values(clone(CONFIG),'autopilot')
+local A={x=0,z=0};local B={x=2000,z=0}
+local function at(deg) local r=math.rad(deg);return {x=2000+2000*math.cos(r),z=2000*math.sin(r),cruiseSpeed=10} end
+local p20=R.turnPlan(A,B,at(20),10,t);assert(not p20.pivot and math.abs(p20.angle-20)<1e-6 and p20.speed==10)
+local p60=R.turnPlan(A,B,at(60),10,t);assert(not p60.pivot and p60.speed==10)
+local lead=R.turnLead(p60,10);assert(math.abs(lead-10/math.rad(t.turn_rate_deg_s)*math.tan(math.rad(30)))<1e-6,'lead is radius times tan(half angle)')
+local p120=R.turnPlan(A,B,at(120),10,t);assert(p120.pivot and p120.speed==0)
+-- A short following leg limits the lead, so the turn speed falls; below crawl it pivots.
+local short=R.turnPlan(A,B,{x=2000+200*math.cos(math.rad(60)),z=200*math.sin(math.rad(60)),cruiseSpeed=10},10,t)
+assert(not short.pivot and short.speed<10 and short.speed>=t.crawl_speed)
+local tiny=R.turnPlan(A,B,{x=2000+8,z=14,cruiseSpeed=10},10,t);assert(tiny.pivot)
+""")
+
+    def test_aligned_start_reaches_cruise_tracks_the_line_and_anchors(self):
+        sim, log = self.fly(PlanarPlant(heading=90), [(2000, 0, 10)])
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        self.assertGreater(max(r['speed'] for r in log), 9.5, 'reaches cruise')
+        self.assertLess(max(abs(r['cross'] or 0) for r in log), 1.0)
+        self.assertNotIn('ACQ', {r['state'] for r in log})
+        self.assertNotIn('CAPTURE', {r['state'] for r in log})
+        states = [r['state'] for r in log]
+        self.assertIn('CRUISE', states)
+        self.assertIn('DECEL', states)
+        final = log[-1]
+        self.assertLess(math.hypot(final['x'] - 2000, final['z']), 30)
+        self.assertLess(final['speed'], 1.5, 'the glide brings her in at final approach speed')
+        # The glide starts about (10^2 - 1) / (2 * 0.75) + 8 * 10 = 146 blocks before the 12-block radius.
+        decel = next(r for r in log if r['state'] == 'DECEL')
+        self.assertGreater(2000 - decel['x'], 140)
+        self.assertLess(2000 - decel['x'], 200)
+
+    def test_destination_behind_aligns_slowly_then_redraws_the_line(self):
+        plant = PlanarPlant(heading=270, drift=0.05)
+        sim, log = self.fly(plant, [(1500, 0, 8)], seconds=1200)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        align = [r for r in log if r['mode'] == 'ALIGN']
+        self.assertGreater(len(align) * 0.5, 120, 'a 180 degree turn takes minutes at about 1 deg/s')
+        self.assertTrue(all(r['target'] == 0 for r in align), 'primaries idle while aligning')
+        track = [r for r in log if r['mode'] == 'TRACK']
+        self.assertLess(abs(track[0]['cross']), 0.5, 'the leg line starts where alignment finished')
+        self.assertLess(max(abs(r['cross']) for r in track), 3.0)
+
+    def test_steady_sideways_drift_is_held_by_heading_and_trim(self):
+        # Recorded flights show no steady drift; 0.1 and 0.4 b/s are deliberate stress cases.
+        for drift, limit in ((0.1, 3.0), (0.4, 8.0)):
+            with self.subTest(drift=drift):
+                sim, log = self.fly(PlanarPlant(heading=90, drift=drift), [(3000, 0, 12)], seconds=900)
+                self.assertTrue(self.anchor_handover(log), log[-1])
+                cruise = [r for r in log if r['state'] == 'CRUISE']
+                self.assertTrue(cruise)
+                self.assertLess(max(abs(r['cross']) for r in cruise), limit)
+
+    def test_aim_stays_a_minimum_look_ahead_in_front_near_the_waypoint(self):
+        # Recorded 2026-11-28: steering from 10 s ahead aimed straight at the destination,
+        # so as that point reached it the aim swung to the 30 degree limit and stayed there.
+        self.lua().execute("""
+local R=require('avionics.route_guidance');local AP=require('avionics.autopilot')
+local N=require('avionics.navigation_settings');local c=clone(CONFIG);assert(N.ensure(c))
+local t=c.navigation.autopilot;local leg=AP.bearing(1,0)
+local function off(x,z)
+    local h=R.pursuit(AP.bearing,{x=0,z=0},{x=1000,z=0},{x=x,z=z},25,t)
+    return (h-leg+180)%360-180
+end
+-- 1 block off the line: 5 short of, at, and 5 past the destination.
+for _,x in ipairs({995,1000,1005}) do
+    local d=off(x,1);assert(math.abs(d)<2 and d<0,x..': '..d)
+end
+-- Far out the aim is still the look-ahead point (250 blocks at 25 b/s).
+assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
+""")
+
+    def test_final_approach_holds_heading_and_corrects_with_laterals(self):
+        for name, plant, offset in (('drift and noise', PlanarPlant(heading=90, drift=0.2), 0.0),
+                                    ('3-block offset', PlanarPlant(heading=90), 3.0)):
+            with self.subTest(name):
+                L = 4000
+                if offset:
+                    step = plant.step
+                    moved = []
+
+                    def hooked(*args, plant=plant, step=step, moved=moved):
+                        result = step(*args)
+                        if not moved and L - plant.x < 90:
+                            plant.z += offset
+                            moved.append(True)
+                        return result
+                    plant.step = hooked
+                noise = 0.08 if not offset else 0.0
+                sim, log = self.fly(plant, [(L, 0, 25)], seconds=900, noise=noise,
+                                    spikes=range(40, 1800, 97) if noise else (), snapshots=True)
+                self.assertTrue(self.anchor_handover(log), log[-1])
+                final = [r for r in log if r['final']]
+                self.assertTrue(final, 'final approach engaged')
+                self.assertLess(final[0]['speed'], 6.0)
+                self.assertGreater(final[0]['x'], L - 90, 'engaged near the destination only')
+                self.assertLess(max(abs((r['heading'] - 90 + 180) % 360 - 180) for r in final), 1.5,
+                                'heading held on the leg')
+                self.assertTrue(any(r['side'] * r['cross'] < 0 for r in final), 'laterals push toward the line')
+                self.assertLess(abs(log[-1]['cross']), 1.0)
+                self.assertTrue(all((r['displayState'] == 'FINAL') == (r['final'] and r['state'] == 'DECEL')
+                                    for r in log if r['active']),
+                                'the AP snapshot reports final approach to the navigator')
+
+    def test_slow_leg_start_is_not_final_approach(self):
+        sim, log = self.fly(PlanarPlant(heading=90), [(1500, 0, 4)], seconds=900)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        first = next(r for r in log if r['final'])
+        self.assertGreater(first['x'], 1500 - 90)
+
+    def test_noise_and_spikes_do_not_reset_tracking(self):
+        spikes = range(40, 1200, 97)
+        sim, log = self.fly(PlanarPlant(heading=90), [(2500, 0, 10)], noise=0.08, spikes=spikes, seed=7)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        modes = [r['mode'] for r in log if r['mode']]
+        first_track = modes.index('TRACK')
+        self.assertNotIn('ALIGN', modes[first_track:], 'noise never sends her back to alignment')
+        reached = next(r['t'] for r in log if r['speed'] >= 9.5)
+        self.assertLess(reached, 120)
+
+    def test_gentle_waypoint_turns_fly_through(self):
+        for angle in (20, 60):
+            with self.subTest(angle=angle):
+                r = math.radians(angle)
+                entries = [(2000, 0, 10), (2000 + 2000 * math.cos(r), 2000 * math.sin(r), 10)]
+                sim, log = self.fly(PlanarPlant(heading=90), entries, seconds=1800)
+                self.assertTrue(self.anchor_handover(log), log[-1])
+                second = [row for row in log if row['index'] == 2]
+                self.assertNotIn('ALIGN', {row['mode'] for row in second}, 'no stop at the waypoint')
+                switch = second[0]
+                self.assertGreater(switch['speed'], 5, 'she keeps way on through the turn')
+                # The turn starts radius * tan(angle / 2) early, so she begins well off the
+                # next leg's line; once the arc is flown she is back on it.
+                lead = switch['speed'] / math.radians(.6) * math.tan(r / 2)
+                settled = [row for row in second if row['t'] > switch['t'] + 2 * lead / switch['speed'] + 60
+                           and row['state'] != 'DECEL']
+                self.assertTrue(settled)
+                # Shallow turns have short arcs compared with her heading lag, so they settle wider.
+                self.assertLess(max(abs(row['cross']) for row in settled), 8.0 if angle < 30 else 3.0)
+
+    def test_sharp_waypoint_turn_stops_and_pivots(self):
+        r = math.radians(120)
+        entries = [(1500, 0, 10), (1500 + 1500 * math.cos(r), 1500 * math.sin(r), 10)]
+        sim, log = self.fly(PlanarPlant(heading=90), entries, seconds=1500)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        second = [row for row in log if row['index'] == 2]
+        self.assertEqual(second[0]['mode'], 'ALIGN')
+        self.assertLess(second[0]['speed'], 2.5, 'she slows for the pivot')
+
+    def test_short_outage_resumes_tracking_and_long_outage_realigns(self):
+        short_sim, short = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 153))
+        modes = [r['mode'] for r in short if r['t'] > 153 and r['mode']]
+        self.assertEqual(modes[0], 'TRACK')
+        self.assertNotIn('ALIGN', modes)
+        self.assertTrue(any(not r['ok'] for r in short), 'the outage suspended guidance')
+        long_sim, long = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 165))
+        after = [r['mode'] for r in long if r['t'] > 165 and r['mode']]
+        self.assertEqual(after[0], 'ALIGN')
+
+    def test_final_overshoot_hands_to_anchor_without_turnback(self):
+        self.lua().execute("""
+for _,offset in ipairs({15,25,36,300,-25,-300}) do
+ local ap=course_fixture(90,0,0,{{2000,0,10}})
+ sim_step(.5,0,0,90,0,0)
+ ap.course.mode='TRACK';ap.state='CRUISE';ap.speedTarget=10
+ SIM.controls.modes.heading='SEL';SIM.controls.targets.heading=0
+ sim_step(1,2001,offset,90,10,0)
+ local anchor=SIM.io.positionAnchor
+ assert(not ap.active and ap.state=='ARRIVAL' and anchor.active)
+ assert(anchor.point.x==2000 and anchor.point.z==0,'anchor must target the actual destination')
+ assert(ap.headingTarget==90 and SIM.controls.targets.heading==90,'anchor approach retains current heading')
+ assert(ap:reportedState(SIM.io)=='ARRIVAL','handover is not settled arrival')
+ assert(ap:snapshot(SIM.io,SIM.controls,1).state=='ARRIVAL')
+ local Debug=require('avionics.debug_recorder')
+ local recorder=Debug.new({clock=function() return 1 end});recorder.enabled=true;recorder.sequence=0
+ recorder:capture({},SIM.io,1,{})
+ assert(recorder.queue[1]:find(',ARRIVAL,0,',1,true),'recordings must report approach, not completed arrival')
+ anchor.state='ANCHORED'
+ assert(ap:reportedState(SIM.io)=='ARRIVED')
+ assert(ap:snapshot(SIM.io,SIM.controls,1).state=='ARRIVED')
+ anchor.active=false
+ assert(ap:reportedState(SIM.io)=='OFF')
+end
+""")
+
+    def test_offset_turn_starts_at_planned_station_without_waiting_for_inbound(self):
+        self.lua().execute("""
+local R=require('avionics.route_guidance')
+for _,offset in ipairs({25,-25,55,-55,80,-80,300}) do
+ local angle=math.rad(20)
+ local ap=course_fixture(90,0,0,{{2000,0,10},{2000+2000*math.cos(angle),2000*math.sin(angle),10}})
+ sim_step(.5,0,0,90,10,0)
+ ap.course.mode='TRACK';ap.state='CRUISE';ap.speedTarget=10
+ local tuning=require('avionics.navigation_settings').values(SIM.io.config,'autopilot')
+ local plan=R.turnPlan(ap.start,ap.route.entries[1],ap.route.entries[2],10,tuning)
+ -- The turn starts TURN_ANTICIPATION_SECONDS of travel at the turn speed (10 b/s,
+ -- her closing speed) before the arc's tangent point.
+ local lead=R.turnLead(plan,10)+math.min(10,plan.speed)*R.TURN_ANTICIPATION_SECONDS
+ sim_step(1,2000-lead-1,offset,90,10,0)
+ assert(ap.route.index==1,'do not start before the scheduled station')
+ sim_step(1.5,2000-lead+.5,offset,90,10,0)
+ assert(ap.active and ap.route.index==2 and ap.course.mode=='TRACK','turn station advances without convergence delay')
+ assert(not SIM.io.positionAnchor or not SIM.io.positionAnchor.active)
+ if math.abs(offset)<=60 then assert(ap.course.arc,'normal residual offsets join the planned arc')
+ else
+  assert(not ap.course.arc and not ap.course.turnUntil,'large offset uses outbound tracking without an invented late arc')
+  assert(ap.course.quality<1 or math.abs(ap.crossTrack)<=tuning.quality_offset_blocks,'outbound tracking applies its normal quality limit')
+ end
+end
+""")
+
+    def test_consecutive_fast_shallow_turns_keep_scheduled_entries(self):
+        angle = math.radians(20)
+        p1 = (3000, 0)
+        p2 = (p1[0] + 1500 * math.cos(angle), p1[1] + 1500 * math.sin(angle))
+        p3 = (p2[0] + 3000 * math.cos(2 * angle), p2[1] + 3000 * math.sin(2 * angle))
+        entries = [(p1[0], p1[1], 25), (p2[0], p2[1], 25), (p3[0], p3[1], 25)]
+        sim, log = self.fly(PlanarPlant(heading=90), entries, seconds=900, noise=.08)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        third = next(row for row in log if row['index'] == 3)
+        remaining = (p2[0] - third['x']) * math.cos(angle) + (p2[1] - third['z']) * math.sin(angle)
+        lead = 25 / math.radians(.6) * math.tan(angle / 2)
+        self.assertGreaterEqual(remaining, lead - 30, 'the second arc must not wait for inbound convergence')
+        self.assertNotIn('ALIGN', {row['mode'] for row in log if row['index'] > 1})
+
+    def test_velocity_filter_rebases_on_backward_clock_and_keeps_duplicates_inert(self):
+        self.lua().execute("""
+local R=require('avionics.route_guidance');local s={}
+R.filterVelocity(s,{at=100,linearVelocity={x=8,z=1}})
+local x,z=R.filterVelocity(s,{at=50,linearVelocity={x=0,z=0}})
+assert(x==0 and z==0 and #s.velocitySamples==1 and s.velocityAt==50)
+R.filterVelocity(s,{at=50,linearVelocity={x=99,z=99}})
+assert(s.vx==0 and s.vz==0 and #s.velocitySamples==1)
+local x2,z2=R.filterVelocity(s,{at=54,linearVelocity={x=2,z=3}})
+assert(x2==2 and z2==3 and #s.velocitySamples==1,'long gaps also reset the filter')
+""")
+
+    def test_alignment_cannot_complete_from_settling_before_a_sample_gap(self):
+        self.lua().execute("""
+local ap=course_fixture(90,0,0,{{2000,0,10}})
+for _,at in ipairs({.5,1,1.5,2}) do sim_step(at,0,0,90,0,0) end
+assert(ap.course.mode=='ALIGN')
+sim_step(10,0,0,90,0,0)
+assert(ap.course.mode=='ALIGN' and ap.course.alignSince==nil)
+sim_step(10.5,0,0,90,0,0)
+assert(ap.course.mode=='ALIGN' and ap.course.alignSince==10.5)
+""")
+
+    def test_recording_columns_report_course_guidance(self):
+        lua = self.lua()
+        lua.execute("""
+local ap=course_fixture(90,0,0,{{2000,0,10}})
+sim_step(.5,0,0,90,0,0)
+local Debug=require('avionics.debug_recorder')
+local recorder=Debug.new({clock=function() return 1 end});recorder.enabled=true;recorder.sequence=0
+SIM.io.vessel.linearVelocity={x=3,y=0,z=.5}
+recorder:capture({},SIM.io,1,{})
+local row=recorder.queue[1]
+local tail=row:match((',([^,\\n]*)'):rep(30)..'\\n$')
+assert(tail,'guidance columns present')
+local cells={};for cell in (row:gsub('\\n$','')..','):gmatch('([^,]*),') do cells[#cells+1]=cell end
+local n=#cells-13  -- the prop reading and brake columns follow the guidance columns
+assert(cells[n-16]=='2' and cells[n-15]=='ALIGN','model and mode')
+assert(math.abs(tonumber(cells[n-2])-0.5)<1e-9,'sideways speed from vessel velocity: right of a ship heading east is south (+z)')
+assert(math.abs(tonumber(cells[n-3])-(math.deg(math.atan2(3,-.5))%360))<1e-6,'course over ground')
+""")
+
+
+    def test_recording_columns_report_main_prop_bearings(self):
+        self.lua().execute("""
+local ap=course_fixture(90,0,0,{{2000,0,10}})
+sim_step(.5,0,0,90,0,0)
+local thrust=SIM.io.thrust
+thrust.units['primary-left']={statusAt=0.6,status={seq=41,readings={
+  {name='a',speedRaw=31,thrustRaw=1200,validity={speedRaw=true,thrustRaw=true}},
+  {name='b',speedRaw=29,thrustRaw=800,validity={speedRaw=true,thrustRaw=true}},
+  {name='c',validity={speedRaw=false,thrustRaw=false}}}}}
+thrust.units['primary-right']={statusAt=0.2,status={seq=40,readings={}}}
+local Debug=require('avionics.debug_recorder')
+local recorder=Debug.new({clock=function() return 1 end});recorder.enabled=true;recorder.sequence=0
+recorder:capture({},SIM.io,1,{})
+local cells={};for cell in (recorder.queue[1]:gsub('\\n$','')..','):gmatch('([^,]*),') do cells[#cells+1]=cell end
+local n=#cells-3  -- the brake columns follow the prop readings
+local unpack=table.unpack or unpack
+local left={unpack(cells,n-9,n-5)}
+local right={unpack(cells,n-4,n)}
+assert(left[1]=='31' and left[2]=='2000' and left[3]=='2','first valid speed, summed thrust, valid bearing count')
+assert(tonumber(left[4]) and math.abs(tonumber(left[4])-0.4)<1e-9 and left[5]=='41','status age and sequence')
+assert(right[1]=='' and right[2]=='' and right[3]=='' and tonumber(right[4]) and math.abs(tonumber(right[4])-0.8)<1e-9 and right[5]=='40','a side without valid readings still fills its five cells')
+""")
+
+class NavigatorPhaseTests(unittest.TestCase):
+    def test_four_chevrons_map_new_and_legacy_states(self):
+        from tests.test_builder import LuaRuntime
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        P = lua.execute((root / 'source/library/packages/navigation/pixels.lua').read_text(encoding='utf-8'))
+        purple = P.colors['purple']
+        def lit(state):
+            f = P.new()
+            lua.eval('function(f, state) f:phases(state) end')(f, state)
+            # Count purple across each chevron's fill row; labels cover only part of it.
+            def filled(i):
+                return sum(f.rows[34][x] == purple for x in range(5 + i * 84 + 12, 5 + i * 84 + 72)) > 20
+            return [i for i in range(4) if filled(i)]
+        expected = {'ALIGN': [0], 'ACQ': [0], 'CAPTURE': [0], 'ACCEL': [1], 'CRUISE': [1],
+                    'DECEL': [2], 'ARRIVAL': [3], 'ARRIVED': [3], 'RETRYING (2)': []}
+        for state, chevrons in expected.items():
+            with self.subTest(state=state):
+                self.assertEqual(lit(state), chevrons)
+
+    def test_third_chevron_reads_final_on_final_approach(self):
+        from tests.test_builder import LuaRuntime
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("""
+P=assert(load(...))()
+local labels={}
+function P:center(x,y,w,text) labels[#labels+1]=text end
+function phaseLabels(state,final) labels={};P.new():phases(state,final);return table.concat(labels,',') end
+""", (root / 'source/library/packages/navigation/pixels.lua').read_text(encoding='utf-8'))
+        labels = lua.globals().phaseLabels
+        self.assertEqual(labels('DECEL', True), 'ALIGN,CRUISE,FINAL,ARRIVAL')
+        self.assertEqual(labels('DECEL', False), 'ALIGN,CRUISE,DECEL,ARRIVAL')
+        self.assertEqual(labels('DECEL', None), 'ALIGN,CRUISE,DECEL,ARRIVAL')
+        # Only DECEL is relabelled: arrival keeps ARRIVAL lit under its own name.
+        self.assertEqual(labels('ARRIVAL', True), 'ALIGN,CRUISE,DECEL,ARRIVAL')
+
+
+if __name__ == '__main__':
+    unittest.main()

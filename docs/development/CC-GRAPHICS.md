@@ -47,11 +47,45 @@ engine requests and animated shaft icons, heading-controller status, attitude an
 four lift chambers in two divided envelopes. Ship contains detailed Lift, Prop
 and Trim views. Settings retains configuration groups, diagnostics and maintenance.
 
-Navigation Main edits the destination X/Z, altitude and cruise speed. Advanced
-contains Single Destination and Waypoint Route views using the same removable-disk
-destination library. Saved entries can include altitude and speed; older entries
+Navigation has three tabs. Main edits the destination X/Z, altitude and cruise
+speed. Advanced contains Single Destination and Waypoint Route views using the
+same removable-disk destination library. Anchor shows the digital anchor's
+position hold: anchor point and current position side by side, distance from the
+point (core's value, else computed from the two) and speed, with ENGAGE ANCHOR /
+RELEASE ANCHOR. Current position shows -- while the vessel position is stale or
+unavailable. The anchor's tuning stays under Settings > NAV / ANCHOR > ANCHOR
+SETTINGS. Saved entries can include altitude and speed; older entries
 inherit those fields from the draft when selected or added to a route. The ordered
-playlist is stored with the draft in `/avionics/data/navigation.json`. Starting a
+playlist is stored with the draft in `/avionics/data/navigation.json`. The slot
+after the last waypoint is a + button: it appends a waypoint at the vessel's
+current position (named `WP n`, the first number not already a saved name, with
+the draft's altitude and speed), saves it as a saved destination, and selects it
+for editing. Without a writable destination disk the navigator first warns that
+the waypoint will be added to the route only, and adds it after CONFIRM. Core
+refuses + without a fresh position or with 64 waypoints.
+
+The arrows beside the list scroll it one row when it is longer than three rows.
+MOVE outlines the selected waypoint in yellow: the arrows then shift it up and
+down (the list follows it), ADD FROM SAVED becomes CONFIRM, and MOVE becomes
+CANCEL. The new order is a local preview until CONFIRM sends it to core as one
+move; EDIT, REMOVE, START ROUTE and + are unavailable meanwhile. Leaving the
+page or view, or a route that changes underneath, ends the preview.
+
+Touching START ROUTE or GO TO while it is unavailable sends nothing; for 3 s
+(`UI.UNAVAILABLE_NOTICE_SECONDS`) the button shows the reason in yellow in
+place of its label. Core locks are named first, in the status-line wording
+(WAITING FOR FRESH CORE STATUS, the fleet's reason or FLEET NOT READY, KILL LIFT
+ARMED, which blocks START ROUTE only), then the page's own reason: ROUTE HAS NO
+WAYPOINTS, CONFIRM OR CANCEL THE MOVE, or NO SAVED DESTINATIONS. The reason
+clears early once the button becomes available, and on leaving the page.
+
+Waypoints added with + or from saved destinations are linked to their saved
+destination by name (`linked` in the playlist). Editing a linked waypoint
+updates the saved destination and any other waypoint linked to it, and is
+refused if the destination disk cannot be written. Editing or renaming a saved
+destination updates its linked waypoints; deleting it leaves them in the route,
+unlinked. The destination disk is written first and restored if the route
+cannot be saved. Starting a
 route always copies the list from its first entry. Reordering or editing the saved
 list leaves an already flying copy intact. Intermediate arrivals acquire the next
 leg; only the final arrival hands control to the digital anchor.

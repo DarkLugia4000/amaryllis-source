@@ -1,8 +1,9 @@
 local Mathx = require("avionics.mathx")
+local Media = require("avionics.media")
 -- Section: Debug recording | Removable-media capture and paced buffered writes.
 -- Optional removable-media diagnostics. Only the worker performs disk I/O.
 local Debug={};Debug.__index=Debug
-local BUILD="amaryllis-debug-disk-v148-rundown-write-trace"
+local BUILD="amaryllis-debug-disk-v159-thrust-brake"
 local columns={"epoch_ms","sample","sample_dt","ap_phase","ap_active","distance","cross_track","cross_speed",
  "selected_speed","cruise_speed","planned_speed","forward_speed","acceleration","sensor_age","sensor_at","speed_error","speed_integral",
  "speed_output","request_left","request_right","applied_left","applied_right","left_direction","right_direction",
@@ -76,6 +77,25 @@ local rundownWriteFields={"attempts","completed","failed","result","attempt_epoc
 for _,side in ipairs({"left","right"}) do
  for _,key in ipairs(rundownWriteFields) do columns[#columns+1]="rundown_"..side.."_write_"..key end
 end
+-- Course route guidance (model 2) and vessel-frame motion recorded in every mode.
+local guidanceColumns={"ap_guidance_model","ap_guidance_mode","ap_lookahead_blocks","ap_heading_error_filtered",
+ "ap_speed_limit","ap_speed_limit_source","ap_tracking_quality","ap_turn_angle_deg","ap_turn_speed","ap_turn_lead_blocks",
+ "ap_turn_pivot","ap_approach_limit","ap_stopping_distance","vessel_course_deg","vessel_sideways_speed",
+ "ap_velocity_x_filtered","ap_velocity_z_filtered"}
+for _,key in ipairs(guidanceColumns) do columns[#columns+1]=key end
+-- Main propeller bearings as the primary computers read them (getSpeed, getThrust).
+-- Raw Create Propulsion values without assigned units: speed from the first valid
+-- bearing, thrust summed over valid bearings, with the status age and sequence so
+-- repeated samples are recognisable.
+local propColumns={}
+for _,side in ipairs({"left","right"}) do
+ for _,key in ipairs({"speed_raw","thrust_raw","bearings","status_age_s","status_seq"}) do propColumns[#propColumns+1]="prop_"..side.."_"..key end
+end
+for _,key in ipairs(propColumns) do columns[#columns+1]=key end
+-- Selected-zero brake: THRUST (measured-thrust forecast) or OUTPUT (output-only forecast),
+-- the forecast end speed along travel, and whether the bearing thrust sign is verified.
+local brakeColumns={"brake_model","brake_forecast_end_bps","prop_thrust_sign_verified"}
+for _,key in ipairs(brakeColumns) do columns[#columns+1]=key end
 local eventColumns={"epoch_ms","core_clock_s","event","quadrant","node_boot","command_seq","stage","status_seq",
  "received_seq","applied_seq","node_received_epoch_ms","node_applied_epoch_ms","status_sent_epoch_ms","send_succeeded",
  "core_receiver_epoch_ms","core_handler_epoch_ms","core_queue_wait_s","radio_priority",
@@ -106,28 +126,18 @@ function Debug:request(enabled)
  self.enabled=false;self.wantStart=false;self.pending=true;self.wantStop=true;self.state="STOPPING"
  return true,"STOPPING DEBUG RECORDING"
 end
--- Summary: Find removable media eligible for the current debug recording.
-function Debug:media()
- local found
- if not self.peripheral or not self.disk then error("DISK DRIVE API UNAVAILABLE",0) end
- for _,name in ipairs(self.peripheral.getNames()) do
-  local ok,path=pcall(self.disk.getMountPath,name)
-  if ok and type(path)=="string" then
-   if found then error("MULTIPLE DISKS: LEAVE ONE DEBUG DISK INSERTED",0) end
-   found={name=name,path=path,id=self.disk.getID(name)}
-  end
- end
- if not found then error("NO DISK: INSERT A WRITABLE DISK AT CORE",0) end
- local f=self.fs
- for _,marker in ipairs({"release.json","setup.lua","deployment.json"}) do
-  if f.exists(f.combine(found.path,marker)) then error("INSTALLER DISK INSERTED: USE A DIFFERENT DISK",0) end
- end
- if f.isReadOnly(found.path) then error("DEBUG DISK IS READ ONLY",0) end
+-- Summary: Select a writable debug disk independently of destination media.
+-- An expected mount pins an active run; disk identity and purpose must remain
+-- valid even when other drives gain or lose media. Selection never writes labels.
+function Debug:media(expected)
+ local found,reason=Media.select(self,"debug",expected)
+ if not found then error(reason,0) end
+ if self.fs.isReadOnly(found.path) then error("DEBUG DISK IS READ ONLY",0) end
  return found
 end
 -- Summary: Validate the recording disk and current writable output path.
 function Debug:checkMedia()
- local current=self:media();local old=self.medium
+ local current=self:media(self.medium);local old=self.medium
  if not old or current.name~=old.name or current.path~=old.path or current.id~=old.id then
   error("DEBUG DISK REMOVED OR REPLACED",0)
  end
@@ -157,7 +167,7 @@ function Debug:start(io)
  end
  self.path=self.fs.combine(folder,run..".csv");self.runID=run
  self.eventPath=self.fs.combine(folder,run..".events.csv")
- local metadata={schemaVersion=9,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
+ local metadata={schemaVersion=10,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
   motionWarningThresholds=io.motionWarnings and io.motionWarnings:settings() or nil,
   coreSession=io.session,config=io.config,columns=columns,sampleIntervalSeconds=.5,
   eventColumns=eventColumns,eventFile=run..".events.csv",
@@ -190,6 +200,7 @@ function Debug:start(io)
  self:write(self.path,"w",header)
  local eventHeader=table.concat(eventColumns,",").."\n"
  self:write(self.eventPath,"w",eventHeader)
+ Media.autoLabel(self,self.medium,"debug")
  self.bytes=#header+#eventHeader;self.queue={};self.eventQueue={};self.dropped=0;self.droppedEvents=0
  self.sequence=0;self.lastAt=nil;self.lastSpeed=nil;self.lastFaultKey=nil;self.faultChangedAt=nil
  self.enabled=true;self.pending=false;self.wantStart=false;self.wantStop=false;self.state="RECORDING";self.reason=nil
@@ -247,7 +258,8 @@ function Debug:capture(snapshot,io,now,flight)
  local performance=snapshot.performance or (io.runtimeMetrics and io.runtimeMetrics:snapshot()) or {}
  local function timing(name) return (performance[name] or {}).lastMs end
  self.sequence=self.sequence+1
- local row={self.clock(),self.sequence,dt,ap.state,ap.active,ap.distance,ap.crossTrack,ap.crossSpeed,
+ local phase=type(ap.reportedState)=="function" and ap:reportedState(io) or ap.state
+ local row={self.clock(),self.sequence,dt,phase,ap.active,ap.distance,ap.crossTrack,ap.crossSpeed,
   snapshot.targets and snapshot.targets.speed,ap.cruiseSpeed,ap.speedTarget,v.forwardSpeed,acceleration,
   snapshot.vessel and snapshot.vessel.sampleAgeSeconds,v.at,speed.error,loop.integral,speed.output,
   t.requested and t.requested["primary-left"],t.requested and t.requested["primary-right"],applied.left,applied.right,
@@ -329,6 +341,27 @@ function Debug:capture(snapshot,io,now,flight)
  local apData={ap_route_heading=ap.routeHeading,ap_heading_bias=ap.headingBias,
   ap_lateral_demand=ap.crossDemand,ap_primary_idle=ap.primaryIdle==true,
   ap_capture_settled_s=ap.captureSettledSeconds}
+ do
+  -- Course over ground and sideways speed come from the vessel's own velocity in every mode.
+  local course=ap.course or {};local plan=course.turnPlan or {}
+  local lv=v.linearVelocity or {};local fd=v.forwardDirection or {}
+  local courseDeg,sideways
+  if finite(lv.x) and finite(lv.z) and lv.x*lv.x+lv.z*lv.z>.0025 then
+   courseDeg=(math.deg(math.atan2 and math.atan2(lv.x,-lv.z) or math.atan(lv.x,-lv.z)))%360
+  end
+  if finite(lv.x) and finite(lv.z) and finite(fd.x) and finite(fd.z) then
+   local length=math.sqrt(fd.x*fd.x+fd.z*fd.z)
+   if length>1e-6 then sideways=(lv.x*(-fd.z)+lv.z*fd.x)/length end
+  end
+  apData.ap_guidance_model=ap.active and (ap.course and 2 or 1) or nil
+  apData.ap_guidance_mode=course.mode;apData.ap_lookahead_blocks=course.lookahead
+  apData.ap_heading_error_filtered=course.headingErrorFiltered;apData.ap_speed_limit=course.speedLimit
+  apData.ap_speed_limit_source=course.speedLimitSource;apData.ap_tracking_quality=course.quality
+  apData.ap_turn_angle_deg=plan.angle;apData.ap_turn_speed=plan.speed;apData.ap_turn_lead_blocks=course.turnLead
+  apData.ap_turn_pivot=plan.pivot;apData.ap_approach_limit=ap.approachLimit;apData.ap_stopping_distance=ap.stoppingDistance
+  apData.vessel_course_deg=courseDeg;apData.vessel_sideways_speed=sideways
+  apData.ap_velocity_x_filtered=course.vx;apData.ap_velocity_z_filtered=course.vz
+ end
  for _,key in ipairs(autopilotColumns) do nextColumn=nextColumn+1;row[nextColumn]=apData[key] end
  -- Record pilot intent beside the controller decision, using the fresh input
  -- snapshot and the MAN controller fields for the current propulsion request.
@@ -406,6 +439,25 @@ function Debug:capture(snapshot,io,now,flight)
    attempt_epoch_ms=trace.at,command_seq=trace.seq,level=trace.level,profile_epoch_ms=trace.profileEpoch,
    confirmed_epoch_ms=trace.confirmedAt,confirmed_level=trace.confirmedLevel}
   for _,key in ipairs(rundownWriteFields) do nextColumn=nextColumn+1;row[nextColumn]=values[key] end
+ end
+ for _,key in ipairs(guidanceColumns) do nextColumn=nextColumn+1;row[nextColumn]=apData[key] end
+ for _,side in ipairs({"left","right"}) do
+  local node=io.thrust and io.thrust.units and io.thrust.units["primary-"..side]
+  local status=node and node.status
+  local speed,thrust,count
+  for _,reading in ipairs(status and status.readings or {}) do
+   local valid=reading.validity or {}
+   if speed==nil and valid.speedRaw==true and finite(reading.speedRaw) then speed=reading.speedRaw end
+   if valid.thrustRaw==true and finite(reading.thrustRaw) then thrust=(thrust or 0)+reading.thrustRaw;count=(count or 0)+1 end
+  end
+  local age=node and finite(node.statusAt) and finite(now) and now-node.statusAt or nil
+  local values={speed,thrust,count,age,status and status.seq}
+  for i=1,5 do nextColumn=nextColumn+1;row[nextColumn]=values[i] end
+ end
+ do
+  local control=io.thrust and io.thrust.speedControl or {}
+  local values={control.brakeModel,control.brakeForecastEndBps,io.thrust and io.thrust.primaryThrustSign==1}
+  for i=1,3 do nextColumn=nextColumn+1;row[nextColumn]=values[i] end
  end
  local out={};for i=1,#columns do out[i]=cell(row[i]) end
  self.lastAt=now;self.lastSpeed=v.forwardSpeed

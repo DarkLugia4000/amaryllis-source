@@ -9,7 +9,8 @@ The core builds bounded log queues; only the background recorder writes disk fil
 1. Park the vessel and stop systems before rebooting computers for this update.
 2. Reboot core and the four chamber computers so the new recorder and chamber
    timestamp instrumentation load. Wait for the fleet and chamber hardware to be ready.
-3. Leave exactly one writable debug disk visible to core. Remove the installer disk.
+3. Insert a writable disk labelled `amaryllis-debug` in a drive visible to core.
+   A separate waypoint disk may stay inserted; installer media is ignored.
 4. Open Settings, Debug Mode and start recording. Confirm RECORDING before starting systems.
 5. Start systems with the normal selected altitude. Keep the gyroscopes running.
 6. Let the recording cover lift building, the approach to the selected altitude,

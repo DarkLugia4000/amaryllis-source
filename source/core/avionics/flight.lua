@@ -152,9 +152,7 @@ end
 -- Summary: Construct altitude-control state, PID loops and runtime operation records from configuration.
 function Flight.new(config)
     local c=config.altitude_control
-    if config.thrust and config.thrust.primary_max_rpm==nil then
-        config.thrust.primary_max_rpm=math.max(1,math.floor((config.thrust.direct_max_request or .25)*256+.5))
-    end
+    Registry.normalizePrimaryLimit(config.thrust, 64)
     if c and c.startup_gas_target_m3_per_chamber==nil then
         -- Schema-1 installations without the optional startup seed retain
         -- minimum-floor startup exactly as before.
@@ -926,7 +924,6 @@ function Flight:setting(io,action,now)
  for i=1,#definition.path-1 do node=node[definition.path[i]];if type(node)~="table" then return false,"SETTING UNAVAILABLE" end end
  node[definition.path[#definition.path]]=action.value
  if action.key=="cockpit_timeout" then node.maximum_input_gap_seconds=action.value end
- if action.key=="primary_max_rpm" then candidate.thrust.direct_max_request=action.value/256 end
    if action.key=="speed_target_rate" then candidate.thrust.speed_target_rate_bps2=action.value end
  if not self.storage then return false,"CONFIGURATION STORAGE UNAVAILABLE" end
  local ok,reason=self.storage.validateConfig(candidate);if not ok then return false,reason end
@@ -935,7 +932,6 @@ function Flight:setting(io,action,now)
   local p={};for i=1,#definition.path-1 do p[i]=definition.path[i] end
   p[#p+1]="maximum_input_gap_seconds";changes[#changes+1]={path=p,value=action.value}
  end
- if action.key=="primary_max_rpm" then changes[#changes+1]={path={"thrust","direct_max_request"},value=action.value/256} end
  if action.key=="speed_target_rate" then changes[#changes+1]={path={"thrust","speed_target_rate_bps2"},value=action.value} end
  local differed
  if type(self.storage.saveConfigChanges)=="function" then
@@ -949,7 +945,6 @@ function Flight:setting(io,action,now)
  node=io.config;for i=1,#definition.path-1 do node=node[definition.path[i]] end
  node[definition.path[#definition.path]]=action.value
  if action.key=="cockpit_timeout" then node.maximum_input_gap_seconds=action.value end
- if action.key=="primary_max_rpm" then io.config.thrust.direct_max_request=action.value/256 end
    if action.key=="speed_target_rate" then io.config.thrust.speed_target_rate_bps2=action.value end
    -- A cockpit-input change restarts held-input ramps so the new rates
    -- apply from the next sample; levers keep acting at their current position.
@@ -1853,8 +1848,8 @@ function Flight:request(io,action,now)
         return io.debugRecorder:request(action.enabled)
     end
     if action.type=="ap_disengage" then
-        if io.autopilot then io.autopilot:cancel(io,self.controls,"DISENGAGED; SELECTED MODES RETAINED") end
-        return true,"AUTOPILOT DISENGAGED; SELECTED MODES RETAINED"
+        if io.autopilot then io.autopilot:cancel(io,self.controls,"AP DISENGAGED") end
+        return true,"AP DISENGAGED"
     end
     if action.type=="ap_saved_engage" then
         local ap=self:ensureAutopilot(io)
@@ -1872,7 +1867,7 @@ function Flight:request(io,action,now)
             if not ok then logOperationIssue(self,"flight","autopilot engage",why) end
             return ok,why
         elseif action.type:match("^ap_route_") then
-            return ap:editPlaylist(io,self.controls,action)
+            return ap:editPlaylist(io,self.controls,action,now)
         elseif action.type=="destination_edit" then
             ap.library:refresh()
             local selected=ap.library.entries[action.index]
@@ -1884,12 +1879,26 @@ function Flight:request(io,action,now)
             if not ({name=true,x=true,z=true,altitude=true,cruiseSpeed=true})[action.key] then return false,'UNKNOWN DESTINATION FIELD' end
             entry[action.key]=action.value
             if not ap:validDraft(entry) then return false,'DESTINATION VALUES INVALID' end
-            return ap.library:change('edit',action.index,entry)
+            local ok,why=ap.library:change('edit',action.index,entry)
+            if not ok then return ok,why end
+            -- Waypoints linked to this destination follow it; undo the edit if the route cannot be saved.
+            local synced,reason=ap:syncLinked(selected.name,entry)
+            if not synced then ap.library:change('edit',action.index,selected);return false,reason end
+            return ok,why
         elseif action.type=="destination_save" or action.type=="destination_rename" or action.type=="destination_delete" then
             local entry={name=action.name or ap.label(ap.draft),x=ap.draft.x,z=ap.draft.z,altitude=ap.draft.altitude,cruiseSpeed=ap.draft.cruiseSpeed}
             local operation=action.type:sub(13)
+            ap.library:refresh()
+            local previous=ap.library.entries[action.index]
             local ok,why=ap.library:change(operation,action.index,entry)
             if not ok then logOperationIssue(self,"flight","destination library",why) end
+            -- A rename carries linked waypoints; a delete keeps them in the route, unlinked.
+            if ok and previous and (operation=="rename" or operation=="delete") then
+                local renamed=nil
+                if operation=="rename" then renamed={name=entry.name,x=previous.x,z=previous.z,altitude=previous.altitude,cruiseSpeed=previous.cruiseSpeed} end
+                local synced,reason=ap:syncLinked(previous.name,renamed)
+                if not synced then logOperationIssue(self,"flight","linked waypoints",reason) end
+            end
             return ok,why
         else
             local ok,why=ap:edit(io,self.controls,action,now)
@@ -6212,7 +6221,7 @@ function Flight:decorate(snapshot,io,now)
             (self.systemsRun and self.systemsRun.phase~="READY") or (self.restart and (self.restart.job or self.restart.saved)) then
             snapshot.autopilot.available=false;snapshot.autopilot.engageReason="ESTABLISH ALTITUDE HOLD / FINISH SYSTEMS OPERATION"
         end
-        snapshot.ap=ap.active and "ACTIVE" or ap.state
+        snapshot.ap=ap.active and "ACTIVE" or snapshot.autopilot.state
     end
     snapshot.anchorControl=io.positionAnchor and io.positionAnchor:snapshot() or {active=false,state="OFF"}
     if type(io.assemblyGate)=="function" then

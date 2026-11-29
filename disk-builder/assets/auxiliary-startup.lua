@@ -100,6 +100,25 @@ end
 
 local installer=assert(loadfile("/installer.lua"))()
 local config=assert(installer.readJSON("/config.json"))
+-- Summary: Read the boot config's core ID under its current or earlier names; nil if they disagree.
+-- The boot config names its core boot_core_id; earlier configs call it core_id or server_id.
+local function bootCoreID()
+    local id
+    for _,key in ipairs({"boot_core_id","core_id","server_id"}) do
+        if config[key]~=nil then
+            if id~=nil and config[key]~=id then return nil end
+            id=config[key]
+        end
+    end
+    return id
+end
+-- Receipts name the core installer_core_id and the computer installer_computer_id;
+-- receipts written before that rename use coreID and computerID.
+local function receiptID(receipt,current,earlier)
+    if receipt[current]~=nil and receipt[earlier]~=nil and receipt[current]~=receipt[earlier] then return nil end
+    if receipt[current]~=nil then return receipt[current] end
+    return receipt[earlier]
+end
 -- Summary: Check the installed receipt and application binding for setup completion.
 local function completed()
     local status=installer.readJSON("/installer/status.json")
@@ -109,13 +128,18 @@ local function completed()
     if type(status)~="table" or status.state~="installed" or status.hasInstalled~=true or status.recoveryRequired~=false or
         type(receipt)~="table" or receipt.protocol~="amaryllis.install.v1" or
         type(registration)~="table" or registration.id~=os.getComputerID() or registration.pending~=false or
-        receipt.role~=registration.role or receipt.computerID~=os.getComputerID() or receipt.coreID~=(config.core_id or config.server_id) or
+        receipt.role~=registration.role or receiptID(receipt,"installer_computer_id","computerID")~=os.getComputerID() or
+        bootCoreID()==nil or receiptID(receipt,"installer_core_id","coreID")~=bootCoreID() or
         type(receipt.version)~="number" or receipt.version<2 or type(receipt.manifestChecksum)~="string" or
         not validToken(receipt.clientSession) or not validToken(receipt.serverSession) or not validToken(receipt.coreSession) or
         not validToken(receipt.installID) or not validLabel(receipt.label) or os.getComputerLabel()~=receipt.label then return false end
     for _,suffix in ipairs({"",".bak",".tmp"}) do if fs.exists("/installer/commit.json"..suffix) then return false end end
+    local receiptComputer=receiptID(receipt,"installer_computer_id","computerID")
+    local receiptCore=receiptID(receipt,"installer_core_id","coreID")
+    if receiptComputer==nil or receiptCore==nil or status.installedComputerID~=receiptComputer or
+        status.installedCoreID~=receiptCore then return false end
     for statusKey,receiptKey in pairs({installedRole="role",installedPackageId="packageId",installedVersion="version",
-        installedManifestChecksum="manifestChecksum",installedComputerID="computerID",installedCoreID="coreID",installedLabel="label",
+        installedManifestChecksum="manifestChecksum",installedLabel="label",
         installedInstallID="installID",installedClientSession="clientSession",installedServerSession="serverSession",installedCoreSession="coreSession"}) do
         if receipt[receiptKey]==nil or status[statusKey]~=receipt[receiptKey] then return false end
     end
@@ -139,7 +163,7 @@ parallel.waitForAny(function() installer.run(config) end,function()
         sleep(.5)
     end
 end,function()
-    local coreID=config.core_id or config.server_id
+    local coreID=bootCoreID()
     if not isInteger(coreID) or coreID<0 then error("Invalid bootstrap core ID") end
     while true do
         local sender,message,protocol=rednet.receive(PROTOCOL,1)
@@ -159,7 +183,7 @@ end,function()
         print("AMARYLLIS INSTALLATION | #"..os.getComputerID())
         local registration=installer.readJSON("/amaryllis-install.json") or {}
         print("Role: "..tostring(roles[registration.role] or os.getComputerLabel() or "Unassigned"))
-        print("Core: #"..tostring(config.core_id or config.server_id));print("")
+        print("Core: #"..tostring(bootCoreID()));print("")
         local status=installer.readJSON("/installer/status.json") or {}
         print(labels[status.state] or tostring(status.state or "Starting"))
         if status.detail then print(tostring(status.detail)) end

@@ -201,6 +201,23 @@
   "schemaVersion": 1,
   "scope": "Portable software and explicitly shipped hover/level defaults; synthetic fleet IDs are generated for tests.",
   "sharedModules": {
+    "packages/common/app-identity.lua": [
+      "avionics/app_identity.lua",
+      "packages/navigation/app_identity.lua",
+      "packages/heading/left/app_identity.lua",
+      "packages/heading/main/app_identity.lua",
+      "packages/heading/right/app_identity.lua",
+      "packages/chamber/fl/app_identity.lua",
+      "packages/chamber/fr/app_identity.lua",
+      "packages/chamber/bl/app_identity.lua",
+      "packages/chamber/br/app_identity.lua",
+      "packages/thrust/lb/app_identity.lua",
+      "packages/thrust/rb/app_identity.lua",
+      "packages/thrust/ls/app_identity.lua",
+      "packages/thrust/rs/app_identity.lua",
+      "packages/primary/left/app_identity.lua",
+      "packages/primary/right/app_identity.lua"
+    ],
     "packages/common/chamber-hardware.lua": [
       "packages/chamber/fl/hardware.lua",
       "packages/chamber/fr/hardware.lua",
@@ -266,6 +283,32 @@
       "packages/thrust/rb/hardware.lua",
       "packages/thrust/ls/hardware.lua",
       "packages/thrust/rs/hardware.lua"
+    ],
+    "packages/common/thrust-main.lua": [
+      "packages/thrust/lb/main.lua",
+      "packages/thrust/rb/main.lua",
+      "packages/thrust/ls/main.lua",
+      "packages/thrust/rs/main.lua"
+    ],
+    "packages/common/endpoint-hardware.lua": [
+      "packages/chamber/fl/endpoint_hardware.lua",
+      "packages/chamber/fr/endpoint_hardware.lua",
+      "packages/chamber/bl/endpoint_hardware.lua",
+      "packages/chamber/br/endpoint_hardware.lua",
+      "packages/thrust/lb/endpoint_hardware.lua",
+      "packages/thrust/rb/endpoint_hardware.lua",
+      "packages/thrust/ls/endpoint_hardware.lua",
+      "packages/thrust/rs/endpoint_hardware.lua"
+    ],
+    "packages/common/thrust-support.lua": [
+      "packages/chamber/fl/thrust_support.lua",
+      "packages/chamber/fr/thrust_support.lua",
+      "packages/chamber/bl/thrust_support.lua",
+      "packages/chamber/br/thrust_support.lua",
+      "packages/thrust/lb/thrust_support.lua",
+      "packages/thrust/rb/thrust_support.lua",
+      "packages/thrust/ls/thrust_support.lua",
+      "packages/thrust/rs/thrust_support.lua"
     ]
   },
   "softwareVersion": "2.8.0"

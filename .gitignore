@@ -10,6 +10,7 @@ __pycache__/
 # Agent notes
 **/AGENTS.md
 **/.agents/
+**/comms.md
 
 # Local work and outputs at the top level
 /.cache/

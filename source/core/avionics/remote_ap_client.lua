@@ -84,7 +84,7 @@ local function draw()
     row(1,"AMARYLLIS / REMOTE AP",colors.cyan)
     row(2,online and ("CONNECTED #"..cfg.coreID) or "CORE UNREACHABLE",online and colors.lime or colors.yellow)
     row(3,"Access "..(nav.permitted and "ALLOW" or "DENY").." / "..(nav.enabled and "ENABLED" or "DISABLED"))
-    row(4,"AP "..text(nav.state)..(nav.owned and " / YOUR ROUTE" or ""),colors.cyan)
+    row(4,"AP "..text(nav.displayState or nav.state)..(nav.owned and " / YOUR ROUTE" or ""),colors.cyan)
     local d=nav.destination
     row(5,d and ("To X "..text(d.x).." Z "..text(d.z)) or "No active destination")
     row(6,"Dist "..(finite(nav.distance) and string.format("%.1f",nav.distance) or "--").." / V "..

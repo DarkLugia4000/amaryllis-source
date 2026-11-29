@@ -3,7 +3,6 @@
 # ======================================================================
 # From test_bridge_presentation: Implementation 1: production bundled UI input, modal and wording checks.
 # ======================================================================
-import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -114,19 +113,6 @@ function check(value,label)assert(value,label)end
 function clone(t)if type(t)~="table"then return t end;local r={};for k,v in pairs(t)do r[k]=clone(v)end;return r end
 ''')
     return lua
-
-HEALTHY = """
-function healthy(s)
- s.thrust={available=true,roles={},units={},
-   manualAcceleration={available=true,mode="MANUAL"},headingControl={available=true,mode="MANUAL"}}
- for _,label in ipairs({"thrust-lb","thrust-rb","thrust-ls","thrust-rs"})do
-  s.thrust.roles[label]={online=true,available=true,statusFresh=true,thrustControlState="RDY"}
- end
- for _,label in ipairs({"primary-left","primary-right"})do
-  s.thrust.units[label]={online=true,available=true,statusFresh=true}
- end
-end
-"""
 
 class InformationTests(unittest.TestCase):
     def test_assembly_sequence_timeout_and_retention(self):
@@ -636,6 +622,72 @@ assert(table.concat(retry.rows[8].chars):find("WAITING FOR TELEMETRY",1,true))
 ''')
 
 
+class APStatusAgreementTests(unittest.TestCase):
+    """Every AP status display shows the same state, including FINAL on final approach."""
+    # (core state, core displayState, shown); displayState None is an older core.
+    CASES = (('CRUISE', 'CRUISE', 'CRUISE'), ('DECEL', 'DECEL', 'DECEL'), ('DECEL', 'FINAL', 'FINAL'),
+             ('ARRIVAL', 'ARRIVAL', 'ARRIVAL'), ('DECEL', None, 'DECEL'))
+
+    def cases(self):
+        return "CASES={" + ",".join("{state=%r,displayState=%s,shown=%r}" % (a, 'nil' if b is None else repr(b), c)
+                                    for a, b, c in self.CASES) + "}\n"
+
+    def test_heading_payload_carries_display_state(self):
+        lua = runtime()
+        lua.execute(self.cases() + '''
+local P=require("avionics.display_payload")
+for _,c in ipairs(CASES) do
+ local ap=P.heading({autopilot={active=true,state=c.state,displayState=c.displayState}}).autopilot
+ check(ap.state==c.state and ap.displayState==c.displayState,"payload keeps state and displayState")
+end
+''')
+
+    def test_heading_displays_show_display_state(self):
+        text = (project.ROOT / PATH).read_text(encoding="utf-8")
+        start = text.index("local function finite(value)")
+        sanitizer = text.index("local function sanitizeSnapshot(state)")
+        end = text.index("\nend\n", sanitizer) + 5
+        lua, _ = support.native_runtime()
+        lua.execute("local timeout,pollInterval=2,0.25\nlocal config={}\n" + text[start:end] + self.cases() + r'''
+for _,c in ipairs(CASES) do
+ local snap=sanitizeSnapshot({vessel={valid=true,heading=90,forwardSpeed=2,altitude=160,verticalSpeed=0},
+  targets={heading=90,altitude=160},modes={heading='SEL',throttle='SEL'},
+  autopilot={active=true,state=c.state,displayState=c.displayState,requestedHeading=90,distance=40,crossTrack=0}})
+ local expected='AP - '..c.shown
+ local s=drawHorizontalHeading(snap,57,10)
+ local row=table.concat(s.rows[1].chars)
+ assert(row:sub(1,#expected)==expected and row:sub(#expected+1,#expected+1)==' ','text heading title: '..row)
+ local labels={};local original=Pixel.text
+ Pixel.text=function(image,x,y,value,...) labels[#labels+1]=value;return original(image,x,y,value,...) end
+ assert(Pixel.frame(snap,'center',57,10,342,90))
+ Pixel.text=original
+ local titles=0
+ for _,v in ipairs(labels) do
+  if tostring(v):sub(1,5)=='AP - ' then assert(v==expected,'pixel title '..tostring(v)..' for '..expected);titles=titles+1 end
+ end
+ assert(titles>0,'pixel AP title drawn')
+end
+''')
+
+    def test_navigator_header_and_chevron_show_display_state(self):
+        NavigatorGraphicsTests.setUpClass()
+        NavigatorGraphicsTests().runtime().execute(self.cases() + """
+local ui,s=navFixture(342,216,'NAV')
+s.autopilot.active=true
+s.autopilot.route={kind='waypoints',index=1,entries={{name='ONE',x=1,z=2}}}
+for _,c in ipairs(CASES) do
+ s.autopilot.state=c.state;s.autopilot.displayState=c.displayState
+ TEXTS={};assert(ui:draw(s))
+ assert(hasText('AP - '..c.shown),'navigator header AP - '..c.shown)
+ local third=c.shown=='FINAL' and 'FINAL' or 'DECEL'
+ local other=third=='FINAL' and 'DECEL' or 'FINAL'
+ local found,stray=false,false
+ for _,text in ipairs(TEXTS) do found=found or text==third;stray=stray or text==other end
+ assert(found and not stray,'third chevron reads '..third)
+end
+""")
+
+
 class HeadingDestinationNameTests(unittest.TestCase):
     def test_long_destination_names_end_in_two_dots(self):
         text = (project.ROOT / PATH).read_text(encoding="utf-8")
@@ -812,7 +864,8 @@ class ChamberProviderFaultTests(unittest.TestCase):
     """The chamber computers word vent and probe faults the same way as the core."""
 
     def test_hardware_wording(self):
-        for name in ("chamber-hardware.lua", "thrust-hardware.lua"):
+        # Boiler and balloon-actuator wording belongs to the retained chamber lift adapter.
+        for name in ("chamber-hardware.lua",):
             text = (project.ROOT / "source/library/packages/common" / name).read_text(encoding="utf-8")
             self.assertIn('" LIFT FAIL; CHECK BOILER"', text)
             self.assertIn('" FAIL: CHECK BALLOON INTEGRITY"', text)
@@ -956,6 +1009,125 @@ assert(hasText('START ROUTE') and not hasText('START HERE'))
 a=ui:touch(100,184,s);assert(a.type=='ap_route_engage' and a.index==nil)
 """)
 
+    def test_plus_slot_after_last_waypoint_adds_and_selects_a_new_one(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+ui.navSection='ADVANCED';ui.navMode='route'
+assert(#s.autopilot.playlist==2);assert(ui:draw(s))
+local function plus() for _,t in ipairs(TEXTS) do if t=='+' then return true end end return false end
+assert(plus(),'+ in the slot after the last waypoint')
+local a=ui:touch(50,140,s);assert(a and a.type=='ap_route_new','third slot is +')
+-- The core's updated route arrives: the new waypoint is selected and the list shows it and +.
+s.autopilot.playlist[3]={name='WP 3',x=5,z=6,altitude=200,cruiseSpeed=3}
+TEXTS={};assert(ui:draw(s))
+assert(ui.selectedWaypoint==3 and ui.newWaypoint==nil and ui.listOffset==1)
+assert(hasText('3 WP 3') and plus())
+a=ui:touch(50,140,s);assert(a and a.type=='ap_route_new','+ follows the new last waypoint')
+-- Four slots: the up/down arrows beside the list scroll one row, within the list.
+assert(ui:draw(s));ui:touch(140,100,s);assert(ui.listOffset==0,'up scrolls to the top')
+assert(ui:draw(s));ui:touch(140,100,s);assert(ui.listOffset==0,'no scrolling above the top')
+assert(ui:draw(s));ui:touch(140,135,s);assert(ui.listOffset==1,'down scrolls one row')
+assert(ui:draw(s));ui:touch(140,135,s);assert(ui.listOffset==1,'no scrolling past the + slot')
+-- Choosing from saved destinations has no + slot.
+s.autopilot.playlist[4]=nil;ui.newWaypoint=nil;ui.addFromSaved=true;ui.listOffset=0
+TEXTS={};assert(ui:draw(s));assert(not plus())
+""")
+
+    def test_unavailable_engage_buttons_show_their_reason_after_a_touch(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+-- Empty route: touching START ROUTE sends nothing and shows the reason for 3 s.
+ui.navSection='ADVANCED';ui.navMode='route';s.autopilot.playlist={}
+assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('ROUTE HAS NO WAYPOINTS'))
+assert(ui:touch(100,184,s)==nil,'an unavailable button sends nothing')
+assert(ui:draw(s));assert(hasText('ROUTE HAS NO WAYPOINTS') and not hasText('START ROUTE'))
+NOW=NOW+2.9;assert(ui:draw(s));assert(hasText('ROUTE HAS NO WAYPOINTS'),'still shown before 3 s')
+NOW=NOW+0.2;assert(ui:draw(s));assert(hasText('START ROUTE') and not hasText('ROUTE HAS NO WAYPOINTS'),'label returns after 3 s')
+-- A core lock is named in preference to the page's own reason.
+s.emergencyLift={latched=true};s.autopilot.playlist={{name='ONE',x=1,z=2,altitude=210,cruiseSpeed=3},{name='TWO',x=3,z=4,altitude=210,cruiseSpeed=3}}
+assert(ui:draw(s));assert(not hasText('KILL LIFT ARMED'))
+ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('KILL LIFT ARMED') and not hasText('START ROUTE'))
+-- The reason clears as soon as the button becomes available, and the button then engages.
+s.emergencyLift=nil;assert(ui:draw(s));assert(hasText('START ROUTE') and ui.unavailableNotice==nil)
+local a=ui:touch(100,184,s);assert(a and a.type=='ap_route_engage')
+-- An open MOVE preview: START ROUTE names it.
+ui.selectedWaypoint=1;assert(ui:draw(s));assert(ui:touch(300,168,s)==nil and ui.moving)
+assert(ui:draw(s));ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('CONFIRM OR CANCEL THE MOVE'))
+ui.moving=nil
+-- GO TO with no saved destinations, then with stale core status.
+ui.navMode='single';s.autopilot.library.entries={}
+assert(ui:draw(s));assert(hasText('GO TO'))
+assert(ui:touch(100,184,s)==nil);assert(ui:draw(s));assert(hasText('NO SAVED DESTINATIONS') and not hasText('GO TO'))
+s.autopilot.library.entries={{name='ONE',x=1,z=2}};s.displayStale=true;NOW=NOW+5
+assert(ui:draw(s));assert(hasText('GO TO'))
+ui:touch(100,184,s);assert(ui:draw(s));assert(hasText('WAITING FOR FRESH CORE STATUS'))
+-- Leaving the page clears the reason.
+s.displayStale=false;ui:touch(10,205,s);assert(ui.unavailableNotice==nil)
+""")
+
+    def test_saved_destination_list_shows_arrows_only_when_longer_than_three(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+ui.navSection='ADVANCED';ui.navMode='single'
+local function arrows() for _,r in ipairs(ui.regions) do if r.x==133 then return true end end return false end
+assert(#s.autopilot.library.entries==2);assert(ui:draw(s));assert(not arrows(),'two saved destinations need no arrows')
+ui.navMode='route';ui.addFromSaved=true;assert(ui:draw(s));assert(not arrows(),'nor while adding from saved')
+ui.addFromSaved=nil;ui.navMode='single'
+for i=3,4 do s.autopilot.library.entries[i]={name='D'..i,x=i,z=i} end
+assert(ui:draw(s));assert(arrows(),'four do')
+""")
+
+    def test_move_previews_a_waypoint_position_and_confirms_one_move(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+ui.navSection='ADVANCED';ui.navMode='route'
+s.autopilot.playlist={}
+for i,n in ipairs({'ONE','TWO','THREE','FOUR','FIVE'}) do s.autopilot.playlist[i]={name=n,x=i,z=0,altitude=210,cruiseSpeed=3} end
+ui.selectedWaypoint=2;assert(ui:draw(s))
+assert(hasText('MOVE') and hasText('ADD FROM SAVED'))
+assert(ui:touch(300,168,s)==nil and ui.moving and ui.moving.from==2,'MOVE starts a preview')
+TEXTS={};assert(ui:draw(s))
+assert(hasText('CONFIRM') and hasText('CANCEL') and not hasText('ADD FROM SAVED'))
+-- The arrows beside the list shift it; the list follows the yellow waypoint.
+ui:touch(140,135,s);assert(ui:draw(s));ui:touch(140,135,s);assert(ui:draw(s))
+assert(ui.moving.to==4 and ui.listOffset==1 and ui.selectedWaypoint==2,'preview only; route unchanged')
+assert(s.autopilot.playlist[2].name=='TWO')
+TEXTS={};assert(ui:draw(s));assert(hasText('4 TWO') and hasText('3 FOUR'))
+ui:touch(140,135,s);assert(ui:draw(s));ui:touch(140,135,s);assert(ui.moving.to==5,'stops at the end')
+assert(ui:draw(s));ui:touch(140,100,s);assert(ui.moving.to==4)
+-- Rows, EDIT, REMOVE and + are unavailable while moving.
+assert(ui:draw(s));assert(ui:touch(50,100,s)==nil and ui.moving.to==4)
+local a=ui:touch(50,168,s)
+assert(a and a.type=='ap_route_move' and a.index==2 and a.to==4,'CONFIRM sends one move')
+assert(ui.moving==nil and ui.selectedWaypoint==4)
+-- CANCEL restores the order without an action.
+assert(ui:draw(s));ui:touch(300,168,s);assert(ui:draw(s));ui:touch(140,135,s);assert(ui:draw(s))
+assert(ui:touch(300,168,s)==nil and ui.moving==nil)
+-- Leaving the page cancels the preview.
+assert(ui:draw(s));ui:touch(300,168,s);assert(ui.moving)
+assert(ui:draw(s));local page=ui:touch(30,205,s);assert(page and page.type=='page' and ui.moving==nil,'page change cancels MOVE')
+ui.page='NAV'
+-- A route that changes underneath ends the preview.
+assert(ui:draw(s));ui:touch(300,168,s);assert(ui.moving)
+s.autopilot.playlist[6]={name='SIX',x=6,z=0,altitude=210,cruiseSpeed=3};assert(ui:draw(s));assert(ui.moving==nil)
+""")
+
+    def test_plus_without_a_writable_disk_asks_to_add_route_only(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+ui.navSection='ADVANCED';ui.navMode='route'
+s.autopilot.library.writable=false;s.autopilot.library.reason='DESTINATION DISK READ ONLY'
+assert(ui:draw(s))
+assert(ui:touch(50,140,s)==nil and ui.reviewKind=='waypoint','+ opens the warning first')
+TEXTS={};assert(ui:draw(s))
+assert(hasText('WAYPOINT NOT SAVED AS DESTINATION') and hasText('DESTINATION DISK READ ONLY') and hasText('CONFIRM'))
+local a=ui:touch(250,170,s)
+assert(a and a.type=='ap_route_new' and a.routeOnly==true and ui.reviewKind==nil,'confirm adds route only')
+-- Cancel closes it without an action.
+assert(ui:draw(s));assert(ui:touch(50,140,s)==nil and ui.reviewKind=='waypoint');assert(ui:draw(s))
+assert(ui:touch(80,170,s)==nil and ui.reviewKind==nil)
+""")
+
     def test_emergency_and_mode_actions_revalidate_current_locks(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'FLIGHT');assert(ui:draw(s))
@@ -992,9 +1164,35 @@ ui:activate({localAction='settings_page',count=11},s);assert(ui.settingsOffset==
 assert(ui:draw(s));assert(hasText('P4') and hasText('P6') and not hasText('P3'))
 ui.settingsView='TARGET';assert(ui:draw(s));assert(hasText('GENERAL LIMITS'))
 ui.settingsView='PID';assert(ui:draw(s));assert(hasText('TRIM PID'))
-ui.settingsView='NAV';assert(ui:draw(s));assert(hasText('DIGITAL ANCHOR'))
-ui.settingsView='ANCHOR';s.anchorControl={available=true,point={x=12,z=13},horizontalSpeed=.2}
-assert(ui:draw(s));assert(hasText('ENGAGE ANCHOR') and hasText('X 12.0 Z 13.0'))
+ui.settingsView='NAV';assert(ui:draw(s));assert(hasText('ANCHOR SETTINGS') and hasText('AUTOPILOT SETTINGS'))
+assert(not hasText('DIGITAL ANCHOR'),'the anchor control lives on the navigation page')
+""")
+
+    def test_navigation_anchor_tab_engages_and_releases_the_anchor(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+assert(ui:draw(s));assert(hasText('MAIN') and hasText('ADVANCED') and hasText('ANCHOR'))
+local a=ui:touch(240,30,s);assert(a==nil and ui.navSection=='ANCHOR','third tab opens the anchor')
+s.anchorControl={available=true,point={x=12,z=13},horizontalSpeed=.2}
+s.vessel.position={x=15,y=210,z=17}
+TEXTS={};assert(ui:draw(s))
+assert(hasText('POSITION HOLD OFF') and hasText('ENGAGE ANCHOR'))
+assert(hasText('ANCHOR POINT') and hasText('X 12.0 Z 13.0'))
+assert(hasText('CURRENT POSITION') and hasText('X 15.0 Z 17.0'))
+assert(hasText('5.0') and hasText('0.2'),'distance from the point, and speed')
+-- Core's own distance wins when it reports one.
+s.anchorControl.distance=4.2;TEXTS={};assert(ui:draw(s));assert(hasText('4.2'))
+s.anchorControl.distance=nil
+-- A stale or unavailable position shows -- rather than an old value.
+s.vessel.positionUnavailable=true;TEXTS={};assert(ui:draw(s));assert(hasText('X -- Z --') and not hasText('X 15.0 Z 17.0'))
+s.vessel.positionUnavailable=nil
+a=ui:touch(170,148,s);assert(a and a.type=='anchor_engage')
+s.anchorControl={active=true,point={x=12,z=13},horizontalSpeed=0}
+TEXTS={};assert(ui:draw(s));assert(hasText('POSITION HOLD ACTIVE') and hasText('RELEASE ANCHOR'))
+a=ui:touch(170,148,s);assert(a and a.type=='anchor_cancel')
+-- Unavailable and inactive: the button is disabled.
+s.anchorControl={available=false};assert(ui:draw(s));assert(ui:touch(170,148,s)==nil)
+assert(ui:draw(s));ui:touch(100,30,s);assert(ui.navSection=='MAIN')
 """)
 
     def test_small_or_unsupported_monitors_fail_explicitly(self):
@@ -1035,6 +1233,9 @@ s.nodes={FL={online=true,ready=true,thrustControlState='RDY',liftControlState='C
  balloon={hasBalloonValid=true,hasBalloon=true,gasMixValid=true,gasMixAmount=38285},
  providers={steam={gasOutputValid=true,gasOutput=.12,targetValid=true,targetAmount=40000}}}}
 assert(ui:draw(s));assert(hasText('GAS 38285') and not hasText('GAS 0.12'))
+s.page='SHIP';ui.shipView='LIFT';assert(ui:draw(s));assert(hasText('GAS 38285') and not hasText('GAS 0.12'))
+assert(hasText('ONLINE'))
+s.page='FLIGHT'
 s.nodes.FL.balloon.gasMixValid=false;assert(ui:draw(s));assert(not hasText('GAS 38285'))
 s.nodes.FL.balloon.gasMixValid=true;s.nodes.FL.balloon.gasMixAmount=0
 assert(ui:draw(s));assert(hasText('GAS 0'))
@@ -1052,6 +1253,15 @@ s.displayStale=false;s.thrust.units['primary-left']={discovered=true,online=true
 assert(ui:engineTone(s,'left')=='red')
 s.thrust.units['primary-left']={discovered=true,online=true,statusFresh=true,available=true,readings={{speedRaw=0,validity={speedRaw=true}}}}
 assert(ui:engineTone(s,'left')=='white','stopped engine remains healthy')
+""")
+
+    def test_fault_code_separators_render_as_word_spaces(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.faults={'FL: SYSTEMS_COMMAND_REJECTED:SYSTEMS_PROBE_REQUIRED'}
+assert(ui:draw(s));assert(hasText('FL: SYSTEMS COMMAND REJECTED: SYSTEMS PROBE REQUIRED'))
+assert(s.faults[1]=='FL: SYSTEMS_COMMAND_REJECTED:SYSTEMS_PROBE_REQUIRED')
+assert(UI.Pixel.font['_'] and UI.Pixel.font['_']~=UI.Pixel.font['?'])
 """)
 
     def test_header_and_frames_are_cached(self):

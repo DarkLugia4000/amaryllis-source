@@ -99,7 +99,16 @@ end
 -- Summary: Validate installer role, protocol, retry and package settings.
 local function normalizeConfig(raw)
   if type(raw) ~= "table" then return nil, "bootstrap config is missing" end
-  local coreID = raw.core_id or raw.server_id or DEFAULT_CORE_ID
+  -- The boot config names its core boot_core_id; configs written before that rename
+  -- call it core_id, and older ones server_id. Every name present must agree.
+  local coreID
+  for _,key in ipairs({"boot_core_id","core_id","server_id"}) do
+    if raw[key]~=nil then
+      if coreID~=nil and raw[key]~=coreID then return nil,"conflicting bootstrap core IDs ("..key..")" end
+      coreID=raw[key]
+    end
+  end
+  if coreID==nil then coreID=DEFAULT_CORE_ID end
   local config = {
     protocol = raw.protocol,
     serverId = coreID,
@@ -537,12 +546,12 @@ local function installedReceipt(transaction, config)
     serverSession = transaction.serverSession,
     manifestChecksum = transaction.manifestChecksum,
     serverID = transaction.serverID,
-    computerID = transaction.computerID,
+    installer_computer_id = transaction.computerID,
     role = transaction.role,
     packageId = transaction.packageId,
     label = transaction.label,
     version = transaction.version,
-    coreID = transaction.coreID,
+    installer_core_id = transaction.coreID,
     coreSession = transaction.coreSession,
     heartbeatSeconds = config.heartbeatSeconds,
   }
@@ -561,10 +570,11 @@ local function makePreparedFiles(transaction, config, deps)
   if type(object) ~= "table" then return nil, err or "application config is not a JSON object" end
   for key in pairs(object) do if type(key) == "number" then return nil, "application config must be a JSON object" end end
   object.role = transaction.role
-  object.fleet_role = transaction.role
-  object.core_id, object.coreId, object.coreID = transaction.coreID, transaction.coreID, transaction.coreID
-  object.computer_id, object.computerId, object.computerID = transaction.computerID, transaction.computerID, transaction.computerID
-  object.label, object.computerLabel, object.computer_label = transaction.label, transaction.label, transaction.label
+  -- The transaction supplies trusted identity; package templates never retain legacy alias keys.
+  for _,key in ipairs({'fleet_role','core_id','coreID','coreId','computer_id','computerID','computerLabel','computer_label'}) do object[key]=nil end
+  object.app_core_id=transaction.coreID
+  object.computerId=transaction.computerID
+  object.label=transaction.label
   object.install = installedReceipt(transaction, config)
   local encoded, encodeErr = jsonEncode(object, deps)
   if type(encoded) ~= "string" then return nil, encodeErr or "application config could not be encoded" end
@@ -973,6 +983,17 @@ local function processOffer(filesystem, config, offer, clientSession, serverID, 
   return false
 end
 
+-- Summary: Rename an earlier receipt's coreID / computerID to the installer_ names; nil on a conflict.
+local function migrateReceipt(receipt)
+  for current,earlier in pairs({installer_core_id="coreID",installer_computer_id="computerID"}) do
+    if receipt[earlier]~=nil then
+      if receipt[current]~=nil and receipt[current]~=receipt[earlier] then return nil end
+      receipt[current]=receipt[earlier];receipt[earlier]=nil
+    end
+  end
+  return receipt
+end
+
 -- Summary: Read or create the verified package receipt for installation acknowledgement.
 local function installedReceipt(filesystem, config, computerID, status, deps)
   for _, path in ipairs({ JOURNAL, JOURNAL .. ".bak", JOURNAL .. ".tmp" }) do
@@ -980,10 +1001,10 @@ local function installedReceipt(filesystem, config, computerID, status, deps)
   end
   local raw = readFile(filesystem, "/avionics/config.json")
   local application = raw and jsonDecode(raw, deps) or nil
-  local receipt = type(application) == "table" and application.install or nil
+  local receipt = type(application) == "table" and type(application.install) == "table" and migrateReceipt(application.install) or nil
   if type(receipt) ~= "table" or receipt.protocol ~= PROTOCOL or receipt.role ~= config.role
     or receipt.packageId ~= config.packageId or not integer(receipt.version) or receipt.version < 2
-    or receipt.coreID ~= config.serverId or receipt.computerID ~= computerID
+    or receipt.installer_core_id ~= config.serverId or receipt.installer_computer_id ~= computerID
     or not validLabel(receipt.label) or type(receipt.manifestChecksum) ~= "string"
     or type(receipt.installID) ~= "string" or not validToken(receipt.clientSession)
     or not validToken(receipt.serverSession) then return nil end
@@ -1084,7 +1105,7 @@ function Installer.run(rawConfig, deps)
       message.installedRole = installed.role
       message.installedPackageId, message.installedVersion = installed.packageId, installed.version
       message.installedManifestChecksum = installed.manifestChecksum
-      message.installedLabel, message.installedComputerID = installed.label, installed.computerID
+      message.installedLabel, message.installedComputerID = installed.label, installed.installer_computer_id
     end
     return message
   end

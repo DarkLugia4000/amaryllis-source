@@ -265,21 +265,36 @@ unresolved essential-system fault. Increase speed only after these checks.
 
 After onboard manual checks pass:
 
-1. Open **NAV → AUTOPILOT** and enter destination X/Z, cruise speed and altitude.
-   A destination name is optional.
+1. Open **NAVIGATION → MAIN** and enter the destination X/Z, **ALTITUDE** and
+   **SPEED B/S** (cruise speed). **USE CURRENT POSITION** copies the vessel's
+   position; **SAVED DESTINATIONS** opens the saved list under **ADVANCED**.
 2. Review coordinate signs, altitude, speed and clearance for the full hull.
 3. Choose a short, unobstructed low-speed route for the first AP test. Release
-   an active digital anchor and return controls to neutral.
-4. Select **ENGAGE** and resolve any displayed blocking reason.
-5. Observe **ACQ → CAPTURE → ACCEL / CRUISE / DECEL**. ACQ aligns heading;
-   CAPTURE settles onto the route before powered travel. The speed phases follow
-   the selected cruise speed and approach envelope, so a short route can go
-   directly into DECEL even while speed is initially increasing.
-6. At arrival AP disengages and engages the position anchor at the destination.
-   Check actual motion and position as the anchor finishes stopping the vessel.
+   an active digital anchor (**NAVIGATION → ANCHOR → RELEASE ANCHOR**) and return
+   controls to neutral.
+4. Select **ENGAGE AP** and resolve any displayed blocking reason.
+5. Observe the phase bar: **ALIGN → ACCEL / CRUISE → DECEL → ARRIVAL**. ALIGN
+   turns her onto the route heading before powered travel. ACCEL and CRUISE
+   follow the cruise speed and slow her when she is well off the route line or
+   heading. DECEL is the approach glide; a short route can go directly into
+   DECEL. Below about 6 b/s near the destination the third chevron reads
+   **FINAL**: heading is held on the route line and the lateral drives correct
+   the sideways offset.
+6. Within 12 blocks AP hands over to the digital anchor at the destination
+   (**ARRIVAL**), then reports **ARRIVED** once the anchor holds. Check actual
+   motion and position as the anchor finishes stopping the vessel.
 
-Use the onboard disengage control or the configured AP-disconnect input to cancel
-AP. The digital anchor uses active propulsion for horizontal positioning;
+For a route with several stops, use **NAVIGATION → ADVANCED → WAYPOINT ROUTE**.
+**ADD FROM SAVED** adds a saved destination; the **+** slot after the last
+waypoint adds one at the vessel's current position and saves it as a saved
+destination. **MOVE** reorders the selected waypoint with the arrows beside the
+list, then **CONFIRM**. **START ROUTE** engages AP along the route. Gentle turns
+are flown through on an arc; turns above 90 degrees stop and turn in place. If
+**START ROUTE** or **GO TO** is unavailable, touching it shows the reason on the
+button for 3 seconds.
+
+Use **CANCEL AP** on the navigation screen, or the configured AP-disconnect
+input, to cancel AP. The digital anchor uses active propulsion for horizontal positioning;
 altitude control still supplies lift. Release the anchor and neutralize inputs
 before resuming cockpit commands.
 
@@ -363,8 +378,36 @@ core into a web installation.
 | POSSIBLE DUPLICATE ID | Check copied computers or vessel copies sharing IDs, including loaded copies elsewhere. |
 | Update/receipt mismatch | Allow the supported update recovery to finish; inspect the affected role's installation status and exact error before resetting. |
 
+### Separate waypoint and debug drives
+
+Core supports multiple attached disk drives, including wired-network drives.
+Keep the waypoint library and debug recordings on separate disks. For fresh disks,
+use these disk labels (the drive's peripheral name is independent of the label):
+
+- `amaryllis-waypoints`: saved destinations used to build the waypoint playlist.
+- `amaryllis-debug`: debug recordings.
+
+Core automatically names an unlabelled disk after its first successful destination
+save or recording start. Existing valid waypoint libraries are named when read.
+Custom labels are preserved. Browsing a blank disk does not assign its purpose.
+For two fresh disks, insert one, save a destination or start its first recording,
+then insert the other. If both are already inserted, label them manually once.
+
+Set the labels with `disk.setLabel("<drive name or side>", "<label>")` in the Lua
+prompt. Existing `amaryllis-destinations.json` files (including recovery backups)
+identify waypoint disks automatically; an existing `amaryllis-logs` folder
+identifies a debug disk. Installer disks are excluded from both selections.
+
+A legacy disk containing both the destination library and logs remains supported.
+A single unassigned disk can be used without a reserved label. With multiple
+unassigned disks, label the intended disks first. Insert only one disk for each
+purpose; multiple waypoint libraries or multiple debug disks require removing the
+extra same-purpose disk. An active recording stays pinned to its original disk
+and stops if that disk is removed or replaced. Unrelated disk insertions do not
+redirect it. Active AP uses its copied route even if the waypoint disk is removed.
+
 For a debug recording, insert a separate writable data disk in a drive accessible
-to core. Open **SETTINGS → DEBUG MODE → START DEBUG RECORDING**, reproduce the
+to core. Open **SETTINGS → DEBUG → START DEBUG RECORDING**, reproduce the
 behavior, then stop recording. Preserve the CSV, event CSV and run metadata under
 `/amaryllis-logs/` on that disk. Leave sufficient free space for the run.
 

@@ -10,6 +10,12 @@ Altitude PID maps block error to requested b/s. Vertical-speed PID maps b/s erro
 
 Longitudinal drag time constant: 5.5 s, prior measured estimate with exact fit window unestablished. Vertical resistance: 0.019 of vessel weight per b/s, referenced to October 22 observations; exact fitting window remains unestablished. Gas response: the October 24 SABLE AERO window gives a coarse 1 s aggregate lag and zero additional delay on the tested fit grid; RMSE 362.23 m3. Command ACK delay is separate. See [plant model](FLIGHT-MODEL.md) and [pressure evidence](../diagnostics/PRESSURE-EVIDENCE.md).
 
+## AP tracking and acceleration
+
+The [AP tracking model](../architecture/AUTOPILOT-TRACKING.md) documents drift
+arrest, lateral centring, qualified acceleration, recapture and their navigation
+settings. New AP defaults are provisional until checked in a recorded flight.
+
 ## Configuration ordering
 
 altitude_ceiling must be above minimum_world_y. Startup speed and hard guard are separately bounded. Command TTL is at most network.node_stale_seconds. Verified/enabled control flags impose the corresponding geometry, gain and hardware prerequisites. The schema validator remains authoritative for cross-field constraints.
@@ -69,7 +75,6 @@ altitude_ceiling must be above minimum_world_y. Startup speed and hard guard are
 | Key | Shipped | Fallback when absent | Unit | Bound (enforced by) | Effect | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | `command_ttl_seconds` | 1 | 1 | seconds | [0.1, 3] (config validation) | Primary/lateral command lease duration. Config validation allows up to network.node_stale_seconds; propulsion refuses commands above 3 s | configured value |
-| `direct_max_request` | 1 | 0.25 | fraction of drive range | (0, 1] (config validation) | Primary drive-request scale | configured value |
 | `drag_time_constant_seconds` | not shipped | 5.5 | seconds | [1, 60] (runtime clamp) | Horizontal drag time constant used for speed prediction and anchor braking | measured estimate (recorded coast-down) |
 | `enabled` | false | required |  | boolean (config validation) | Enable core propulsion commands | configured value |
 | `front_back_strafe_percent` | 100 | 100 | percent | [50, 150] (runtime clamp) | Front lateral output during strafe, as a percentage of the back groups | configured value |
@@ -131,6 +136,5 @@ A fallback applies only when the setting is absent. For a required setting, conf
 | `altitude_control.max_vertical_speed` | 5 | 1 | no: required setting |
 | `altitude_control.trim_ceiling_per_block` | 5 | 0 | no: required setting |
 | `altitude_control.trim_slew_ceiling_per_second` | 1 | 0 | no: required setting |
-| `thrust.direct_max_request` | 1 | 0.25 | yes, when the setting is removed |
 
 <!-- END generated settings tables -->

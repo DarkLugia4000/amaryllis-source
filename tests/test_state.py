@@ -206,6 +206,109 @@ fs.open=function(p,m)
 end
 assert(not Modules.Storage.writeJson(P,NEW,nil,valid));assertOld()
 """,
+# Exercise actual destination writes and recorder startup against separate
+# mounted media in both maintained source and the packaged runtime.
+'multiple_drives_keep_waypoints_and_recording_separate': r"""
+reset()
+local mounts={waypoints='/disk2',debug='/disk',installer='/disk3'}
+local ids={waypoints=12,debug=11,installer=13}
+peripheral.getNames=function() return {'installer','debug','waypoints'} end
+disk.getMountPath=function(name) return mounts[name] end
+disk.getID=function(name) return ids[name] end
+FILES['/disk2/amaryllis-destinations.json']=textutils.serializeJSON({schemaVersion=1,
+    destinations={{name='Home',x=1,z=2}}})
+FILES['/disk3/setup.lua']='installer'
+fs.makeDir=function(p) FILES[p]='' end
+local library=Modules.Destinations.new()
+assert(library:refresh() and library.media.name=='waypoints')
+local recorder=Modules.Debug.new({reserveBytes=0})
+recorder:start({localID=0,session='test',config={}})
+assert(recorder.medium.name=='debug' and recorder.path:find('/disk/amaryllis-logs/',1,true))
+assert(library:change('save',nil,{name='Port',x=3,z=4}))
+assert(#textutils.unserializeJSON(FILES['/disk2/amaryllis-destinations.json']).destinations==2)
+assert(not FILES['/disk/amaryllis-destinations.json'])
+-- Other inserted disks cannot redirect or interrupt the pinned recording.
+mounts.extra='/disk4';ids.extra=14
+peripheral.getNames=function() return {'extra','waypoints','debug','installer'} end
+assert(pcall(recorder.checkMedia,recorder))
+ids.debug=99
+local ok,why=pcall(recorder.checkMedia,recorder)
+assert(not ok and tostring(why):find('REMOVED OR REPLACED',1,true))
+""",
+'fresh_disk_labels_disambiguate_roles_and_ambiguous_media_fail': r"""
+reset()
+local mounts={a='/disk',b='/disk2'}
+local labels={}
+peripheral.getNames=function() return {'b','a'} end
+disk.getMountPath=function(n) return mounts[n] end
+disk.getID=function(n) return n=='a' and 1 or 2 end
+disk.getLabel=function(n) return labels[n] end
+local library=Modules.Destinations.new()
+assert(not library:refresh() and library.reason:find('MULTIPLE',1,true))
+local recorder=Modules.Debug.new()
+assert(not pcall(recorder.media,recorder))
+labels.a='amaryllis-debug';labels.b='amaryllis-waypoints'
+assert(library:refresh() and library.media.name=='b')
+assert(recorder:media().name=='a')
+-- A purpose/content conflict must never silently repurpose another subsystem's disk.
+FILES['/disk/amaryllis-destinations.json']='{}'
+assert(not pcall(recorder.media,recorder))
+labels.a=nil;labels.b=nil
+FILES['/disk/amaryllis-destinations.json']=nil
+FILES['/disk/amaryllis-logs']=''
+assert(library:refresh() and library.media.name=='b')
+assert(recorder:media().name=='a')
+FILES['/disk2/amaryllis-destinations.json.bak']=textutils.serializeJSON({schemaVersion=1,
+ destinations={{name='Backup',x=3,z=4}}})
+assert(library:refresh() and library.entries[1].name=='Backup')
+FILES['/disk/amaryllis-destinations.json']=textutils.serializeJSON({schemaVersion=1,destinations={}})
+FILES['/disk/amaryllis-logs']=nil
+assert(not library:refresh() and library.reason:find('MULTIPLE DESTINATION',1,true))
+-- Legacy media holding both folders remains usable when it is the only choice.
+mounts.b=nil
+FILES['/disk/amaryllis-logs']=''
+assert(library:refresh() and library.media.name=='a')
+assert(recorder:media().name=='a')
+fs.isReadOnly=function() return true end
+assert(library:refresh() and not library.writable)
+local ok,why=pcall(recorder.media,recorder)
+assert(not ok and tostring(why):find('READ ONLY',1,true))
+""",
+ 'core_names_disks_after_successful_use_and_preserves_custom_labels': r"""
+reset()
+local labels={};local writes=0
+local mounts={a='/disk'}
+peripheral.getNames=function() return {'a','b'} end
+disk.getMountPath=function(n) return mounts[n] end
+disk.getID=function(n) return n=='a' and 1 or 2 end
+disk.getLabel=function(n) return labels[n] end
+disk.setLabel=function(n,value) labels[n]=value;writes=writes+1 end
+fs.makeDir=function(p) FILES[p]='' end
+local library=Modules.Destinations.new()
+assert(library:refresh() and writes==0,'browsing a blank disk must not claim it')
+assert(library:change('save',nil,{name='Home',x=1,z=2}))
+assert(labels.a=='amaryllis-waypoints' and writes==1)
+mounts.b='/disk2'
+local recorder=Modules.Debug.new({reserveBytes=0})
+recorder:start({localID=0,session='test',config={}})
+assert(labels.b=='amaryllis-debug' and writes==2)
+assert(pcall(recorder.checkMedia,recorder))
+library:refresh();recorder:checkMedia()
+assert(writes==2,'labels are not repeatedly rewritten')
+labels.a='My ports'
+assert(library:change('save',nil,{name='Port',x=3,z=4}))
+assert(labels.a=='My ports' and writes==2)
+labels.a=nil
+assert(library:refresh() and labels.a=='amaryllis-waypoints','existing libraries are named when read')
+-- A failed label write must leave the valid library usable.
+labels.a=nil
+disk.setLabel=function() error('label write failed') end
+assert(library:change('save',nil,{name='Third',x=5,z=6}))
+assert(#library.entries==3 and labels.a==nil)
+-- Original single-disk mixed media retains its shared purpose.
+mounts.b=nil;FILES['/disk/amaryllis-logs']=''
+assert(library:refresh() and labels.a==nil)
+""",
 'destination_replacement_and_interrupted_rename': r"""
 reset();local path='/disk/amaryllis-destinations.json'
 FILES[path]=textutils.serializeJSON({schemaVersion=1,destinations={{name='Home',x=1,z=2}}})
@@ -272,12 +375,14 @@ class PersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.sources={('/'+k):v for k,v in project.source_files().items() if k.endswith('.lua') and k.startswith('avionics/')}
-        cls.entry=b"return {Thrust=require('avionics.thrust'),Storage=require('avionics.storage'),Destinations=require('avionics.destinations'),Remote=require('avionics.remote_install')}"
+        cls.entry=b"return {Thrust=require('avionics.thrust'),Storage=require('avionics.storage'),Destinations=require('avionics.destinations'),Debug=require('avionics.debug_recorder'),Media=require('avionics.media'),Remote=require('avionics.remote_install')}"
         cls.loader=(project.HOME/'assets/runtime-loader.lua').read_bytes()
         cls.bundle=project.builder_module().bundling.pack({**cls.sources,'/avionics/main.lua':cls.entry},cls.loader,role='persistence-test',entry='/avionics/main.lua')
 
     def runtime(self,bundled):
         lua=LuaRuntime(unpack_returned_tuples=True)
+        from tests.test_builder import preload_endpoint_modules
+        preload_endpoint_modules(lua)
         lua.globals().BUNDLED=bundled
         lua.globals().encode=lambda v:json.dumps(python_value(v),allow_nan=False,separators=(',',':'))
         def decode(s):
@@ -289,7 +394,7 @@ class PersistenceTests(unittest.TestCase):
             lua.execute('Modules=assert(load(...))()',self.bundle.decode())
         else:
             lua.globals().SOURCES=table(lua,{k:v.decode() for k,v in self.sources.items()})
-            lua.execute("local loaded={};function require(n) if loaded[n] then return loaded[n] end;loaded[n]=assert(load(assert(SOURCES['/'..n:gsub('%.','/')..'.lua'],n),'@'..n))();return loaded[n] end")
+            lua.execute("local loaded={};function require(n) if loaded[n] then return loaded[n] end;if package.preload[n] then loaded[n]=package.preload[n]();return loaded[n] end;loaded[n]=assert(load(assert(SOURCES['/'..n:gsub('%.','/')..'.lua'],n),'@'..n))();return loaded[n] end")
             lua.execute('Modules=assert(load(...))()',self.entry.decode())
         return lua
 
@@ -894,6 +999,8 @@ class ConfigRegistryTests(unittest.TestCase):
 
     def test_merge_save_rejects_out_of_bound_registered_edits(self):
         lua = registry_tool.runtime()
+        identity = lua.execute((project.ROOT / "source/library/packages/common/app-identity.lua").read_text(encoding="utf-8"))
+        lua.globals().package.loaded["avionics.app_identity"] = identity
         lua.globals().CONFIG = registry_tool.lua_value(lua, self.config)
         lua.execute(r"""
             FILES={}
@@ -1033,6 +1140,181 @@ end
             view='GENERAL LIMITS' if group=='GENERAL' else group
             self.assertTrue(lua.globals().VIEWS[view],f'{group} has no settings menu path')
 
+
+
+
+class ApplicationIdentityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module=(project.ROOT/'source/library/packages/common/app-identity.lua').read_text(encoding='utf-8')
+        project.builder_module()
+        import app_identity
+        cls.python=app_identity
+
+    def runtime(self):
+        lua,_=support.native_runtime()
+        lua.globals().Identity=lua.execute(self.module)
+        return lua
+
+    def test_legacy_names_migrate_receipt_ids_and_keep_hardware(self):
+        self.runtime().execute("""
+local receipt={coreID=0,computerID=3,serverID=0,role='heading-right'}
+local hardware={monitor='right'}
+local config={coreID=0,coreId=0,core_id=0,computerID=3,computerId=3,computer_id=3,
+ label='ama-heading-right',computerLabel='ama-heading-right',computer_label='ama-heading-right',
+ role='heading-right',fleet_role='heading-right',install=receipt,hardware=hardware,textScale=.5}
+assert(Identity.normalize(config)==config)
+assert(config.app_core_id==0 and config.computerId==3 and config.label=='ama-heading-right' and config.role=='heading-right')
+for _,key in ipairs({'coreId','coreID','core_id','computerID','computer_id','computerLabel','computer_label','fleet_role'}) do assert(config[key]==nil,key)end
+-- The receipt's IDs take their installer_ names; its other fields are unchanged.
+assert(config.install==receipt and receipt.installer_core_id==0 and receipt.installer_computer_id==3)
+assert(receipt.coreID==nil and receipt.computerID==nil and receipt.serverID==0 and receipt.role=='heading-right')
+assert(config.hardware==hardware)
+assert(Identity.normalize(config)==config,'canonical migration is idempotent')
+-- A receipt whose two names disagree is rejected before anything changes.
+local bad={app_core_id=0,install={installer_core_id=0,coreID=5}}
+local result,reason=Identity.normalize(bad)
+assert(result==nil and reason:find('CONFLICTING RECEIPT IDENTITY',1,true) and bad.install.coreID==5)
+""")
+
+    def test_conflicts_are_rejected_before_mutating_input(self):
+        self.runtime().execute("""
+for _,field in ipairs({'app_core_id','computerId','label','role'}) do
+ for _,alias in ipairs(Identity.fields[field]) do
+  local original=(field=='label' or field=='role') and 'one' or 1
+  local different=(field=='label' or field=='role') and 'two' or 2
+  local config={[field]=original,[alias]=different,hardware={keep=true}}
+  local result,reason=Identity.normalize(config)
+  assert(result==nil and reason:find('CONFLICTING APPLICATION IDENTITY',1,true))
+  assert(config[field]==original and config[alias]==different and config.hardware.keep)
+ end
+end
+assert(Identity.normalize(false)==nil)
+""")
+
+    def test_python_updater_and_lua_alias_contract_match(self):
+        lua=self.runtime()
+        actual={key:tuple(value.values()) for key,value in lua.globals().Identity.fields.items()}
+        self.assertEqual(actual,self.python.FIELDS)
+        receipts={key:tuple(value.values()) for key,value in lua.globals().Identity.receiptFields.items()}
+        self.assertEqual(receipts,self.python.RECEIPT_FIELDS)
+        cfg={'computerID':3,'core_id':0,'computer_label':'ama-heading-right','fleet_role':'heading-right',
+             'install':{'computerID':3,'coreID':0,'role':'heading-right'},'textScale':.5}
+        migrated=self.python.normalize(cfg)
+        self.assertEqual({key:migrated[key] for key in actual},
+                         {'computerId':3,'app_core_id':0,'label':'ama-heading-right','role':'heading-right'})
+        self.assertEqual(migrated['install'],{'installer_computer_id':3,'installer_core_id':0,'role':'heading-right'})
+        self.assertEqual(cfg['install'],{'computerID':3,'coreID':0,'role':'heading-right'},'the source receipt is untouched')
+        self.assertEqual(cfg['computerID'],3,'update planning leaves its source object untouched')
+        for canonical,aliases in actual.items():
+            for alias in aliases:
+                with self.assertRaisesRegex(ValueError,'CONFLICTING APPLICATION IDENTITY'):
+                    self.python.normalize({canonical:1,alias:2})
+
+    def test_invalid_scalar_identity_is_rejected_in_both_languages(self):
+        lua=self.runtime()
+        for field,values in {'app_core_id':[-1,1.5,True,'0',65536], 'computerId':[-1,False],
+                             'label':['',True,'bad\nlabel'], 'role':['',1]}.items():
+            for value in values:
+                with self.subTest(field=field,value=value):
+                    with self.assertRaisesRegex(ValueError,'INVALID APPLICATION IDENTITY'):
+                        self.python.normalize({field:value})
+                    obj=lua.table_from({field:value})
+                    result=lua.globals().Identity.normalize(obj)
+                    self.assertIsNone(result[0])
+
+    def test_bootstrap_core_alias_conflict_is_rejected(self):
+        lua,files=support.native_runtime()
+        installer=lua.execute((project.HOME/'assets/installer.lua').read_text(encoding='utf-8'))
+        for names in (('core_id','server_id'),('boot_core_id','core_id'),('boot_core_id','server_id')):
+            with self.subTest(names=names):
+                config=lua.table_from({'protocol':'amaryllis.install.v1',names[0]:90,names[1]:91})
+                accepted,reason=installer.run(config,lua.table())
+                self.assertFalse(accepted)
+                self.assertIn('conflicting bootstrap core IDs',reason)
+
+    def test_bootstrap_migration_is_generated_from_the_same_module(self):
+        text=(project.ROOT/'disk-builder/assets/setup.lua').read_text(encoding='utf-8')
+        self.assertIn(self.python.lua_bootstrap(self.module),text)
+
+    def test_every_role_bundle_contains_the_identity_migrator(self):
+        builder=project.builder_module();source=builder.collect_project(project.ROOT)
+        packed=builder.bundling.prepare(source,builder.FOLDERS)
+        loader=source['assets']['runtime-loader.lua']
+        for role,key in [('core','payload'),('state','state')]:
+            files=builder.bundling.expand(packed[key],loader)
+            self.assertIn('/avionics/app_identity.lua',files,role)
+        lua,_=support.native_runtime()
+        for role,folder in builder.FOLDERS.items():
+            bundle=packed['library']['/packages/'+folder+'/main.lua'].decode()
+            module=lua.execute(bundle,builder.bundling.MAGIC,'/avionics/app_identity.lua')
+            self.assertIsNotNone(module.normalize,role)
+
+
+class PrimaryDriveLimitTests(unittest.TestCase):
+    """Preserve commissioned caps across runtime, web and offline-update migrations."""
+    @classmethod
+    def setUpClass(cls):
+        cls.lua = registry_tool.runtime()
+        cls.registry = cls.lua.eval('require("avionics.config_registry")')
+        cls.lua.globals().encode = lambda value: json.dumps(python_value(value))
+        cls.lua.globals().decode = lambda value: registry_tool.lua_value(cls.lua, json.loads(value))
+        cls.lua.execute("textutils={serializeJSON=function(v)return encode(v)end,unserializeJSON=function(v)return decode(v)end}")
+        cls.setup = cls.lua.execute((project.HOME / "assets/setup.lua").read_text(encoding="utf-8"))
+        import updater
+        cls.updater = updater
+
+    def test_legacy_caps_match_runtime_web_and_offline_migrations(self):
+        for source, expected in (({"direct_max_request": .25}, 64),
+                                 ({"direct_max_request": .333}, 85),
+                                 ({"direct_max_request": .0001}, 1),
+                                 ({"direct_max_request": 1}, 256),
+                                 ({"primary_max_rpm": 96, "direct_max_request": .25}, 96)):
+            with self.subTest(source=source):
+                runtime = registry_tool.lua_value(self.lua, dict(source))
+                self.registry.normalizePrimaryLimit(runtime)
+                web = registry_tool.lua_value(self.lua, {"thrust": dict(source)})
+                self.setup.migratePrimaryLimit(web)
+                offline = self.updater.canonical_config({"thrust": dict(source)})
+                for migrated in (dict(runtime.items()), dict(web.thrust.items()), offline["thrust"]):
+                    self.assertEqual(migrated["primary_max_rpm"], expected)
+                    self.assertNotIn("direct_max_request", migrated)
+                self.assertEqual(self.registry.primaryDriveLimit(runtime), expected / 256)
+                self.registry.normalizePrimaryLimit(runtime)
+                self.assertEqual(runtime.primary_max_rpm, expected)
+
+    def test_live_rpm_edit_changes_computed_cap_and_retains_other_settings(self):
+        config = registry_tool.lua_value(self.lua, {"primary_max_rpm": 256,
+                                                   "input_stale_seconds": 7,
+                                                   "maximum_input_gap_seconds": 9})
+        self.assertEqual(self.registry.primaryDriveLimit(config), 1)
+        config.primary_max_rpm = 128
+        self.assertEqual(self.registry.primaryDriveLimit(config), .5)
+        self.assertIsNone(config.direct_max_request)
+        self.assertEqual(config.input_stale_seconds, 7)
+        self.assertEqual(config.maximum_input_gap_seconds, 9)
+
+    def test_legacy_limit_migrates_before_new_release_defaults_merge(self):
+        defaults = {"role": "core", "thrust": {"primary_max_rpm": 256, "enabled": False}}
+        stored = {"role": "core", "thrust": {"direct_max_request": .25, "enabled": True}}
+        python = self.updater.merged(defaults, self.updater.canonical_config(stored))
+        web = self.setup.mergeSettings(registry_tool.lua_value(self.lua, defaults),
+                                      self.setup.migratePrimaryLimit(registry_tool.lua_value(self.lua, stored)))
+        self.assertEqual(python["thrust"]["primary_max_rpm"], 64)
+        self.assertEqual(web.thrust.primary_max_rpm, 64)
+        self.assertTrue(python["thrust"]["enabled"])
+        self.assertTrue(web.thrust.enabled)
+        self.assertNotIn("direct_max_request", python["thrust"])
+        self.assertIsNone(web.thrust.direct_max_request)
+
+    def test_invalid_legacy_caps_are_rejected_by_both_update_paths(self):
+        for value in (0, -1, 1.01, "1", False):
+            with self.subTest(value=value):
+                config = {"thrust": {"direct_max_request": value}}
+                with self.assertRaises(self.updater.UpdateError):
+                    self.updater.canonical_config(config)
+                with self.assertRaises(Exception):
+                    self.setup.migratePrimaryLimit(registry_tool.lua_value(self.lua, config))
 
 
 if __name__ == "__main__":

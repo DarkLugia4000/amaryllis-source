@@ -39,8 +39,16 @@ def python_value(value):
     return {k: python_value(v) for k, v in items.items()}
 
 
+def preload_endpoint_modules(lua):
+    """Provide the real extracted dependencies when a test runs an editable endpoint directly."""
+    for name, filename in (("endpoint_hardware", "endpoint-hardware.lua"), ("thrust_support", "thrust-support.lua")):
+        source = (ROOT / "source/library/packages/common" / filename).read_text(encoding="utf-8")
+        lua.execute("local name,source=...;package.preload[name]=function() return assert(load(source))() end", name, source)
+
+
 def native_runtime(files=None):
     lua = LuaRuntime(unpack_returned_tuples=True)
+    preload_endpoint_modules(lua)
     files = dict(files or {})
     def exists(p):
         return p in files or any(n.startswith(p.rstrip("/") + "/") for n in files)
@@ -84,7 +92,7 @@ class LoaderTests(unittest.TestCase):
         return bundle.pack(files, LOADER, role="test", entry="/avionics/main.lua")
 
     def test_lossless_source_roundtrip(self):
-        for source in (b"return 1\r\n", b"\nreturn 2\n", 'return "café"\n'.encode(), b'return "\\123" -- ]=] \x00\n'):
+        for source in (b"return 1\r\n", b"\nreturn 2\n", 'return "caf\u00e9"\n'.encode(), b'return "\\123" -- ]=] \x00\n'):
             files = {"/avionics/main.lua": source}
             data = bundle.pack(files, LOADER, role="test", entry="/avionics/main.lua")
             self.assertEqual(bundle.unpack(data, LOADER)[1], files)
@@ -93,7 +101,7 @@ class LoaderTests(unittest.TestCase):
     def test_readable_literal_bytes_in_real_lua(self):
         for source in (b"", b"\n", b'-- ]=] ]==]\r\nreturn 1\r\n',
                        b'-- mixed\r\n-- other\nreturn 1\r',
-                       b'-- nul\x00\nreturn 1\n', 'return "café"\n'.encode()):
+                       b'-- nul\x00\nreturn 1\n', 'return "caf\u00e9"\n'.encode()):
             with self.subTest(source=source):
                 encoded,codec=bundle.source_quote(source)
                 lua=LuaRuntime(unpack_returned_tuples=True)
@@ -259,15 +267,20 @@ end''')
         setup.installAuxiliary("/disk", release, "state", 92)
         self.assertIn("/avionics/main.lua", files)
         self.assertNotIn("/avionics/state_reader.lua", files)
-        self.assertEqual(json.loads(files["/avionics/config.json"])["coreID"], 90)
+        self.assertEqual(json.loads(files["/avionics/config.json"])["app_core_id"], 90)
         for role in bundled_builder.FOLDERS:
             with self.subTest(role=role):
                 lua, files, installer, commit, config, transaction, status = self.transaction_fixture(role)
                 result = commit(lua.globals().fs, transaction, config, status, lua.table())
                 self.assertIsNotNone(result[0], result)
-                receipt = json.loads(files["/avionics/config.json"])["install"]
+                application=json.loads(files["/avionics/config.json"])
+                receipt=application['install']
+                self.assertEqual({key:application[key] for key in ('computerId','app_core_id','label','role')},
+                                 {'computerId':91,'app_core_id':90,'label':receipt['label'],'role':role})
+                self.assertFalse(set(application)&{'computerID','computer_id','coreId','coreID','core_id','computerLabel','computer_label','fleet_role'})
                 self.assertEqual(receipt["role"], role)
-                self.assertEqual(receipt["computerID"], 91)
+                self.assertEqual((receipt["installer_computer_id"], receipt["installer_core_id"]), (91, 90))
+                self.assertFalse(set(receipt)&{'computerID','coreID'})
                 self.assertEqual(status.state, "installed")
                 self.assertFalse(status.recoveryRequired)
                 self.assertNotIn("/installer/commit.json", files)
@@ -419,7 +432,7 @@ class QuotingTests(unittest.TestCase):
   expected.append(34)
   self.assertEqual(compat_bundling.quote(data),bytes(expected));self.assertEqual(compat_bundling.unquote(compat_bundling.quote(data)),data)
  def test_empty_and_utf8(self):
-  for data in [b'','Amaryllis: é ß →'.encode('utf-8'),b'"\\'*1000]:
+  for data in [b'','Amaryllis: \u00e9 \u00df \u2192'.encode('utf-8'),b'"\\'*1000]:
    self.assertEqual(compat_bundling.unquote(compat_bundling.quote(data)),data)
  def test_large_lua_repeated_pack_is_stable(self):
   data=(b'-- repeated realistic Lua source\r\nlocal s="text\\n"\n'*20000)+b'return true\n'
@@ -438,7 +451,7 @@ class ReadableSourceTests(unittest.TestCase):
  def test_newline_control_and_delimiter_roundtrips(self):
   for source in [b'',b'\n',b'\n\nreturn 1',b'return 1\n',b'return 1\r\n',b'\r\nreturn 1\r\n',
                  b'one\r\ntwo\nthree\rfour',b'-- ]=] ]==] ]===]\nreturn 1 -- ]=',b'-- nul\x00tab\tend\x7f\n',
-                 'return "é ß →"\n'.encode('utf-8')]:
+                 'return "\u00e9 \u00df \u2192"\n'.encode('utf-8')]:
    with self.subTest(source=source):
     packed=self.pack(source)
     self.assertEqual(compat_bundling.unpack(packed,b'-- loader\n')[1]['/avionics/main.lua'],source)

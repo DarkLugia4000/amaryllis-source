@@ -3,6 +3,7 @@
 -- its pinned web release; otherwise they come from the matching installer disk.
 local Media={};Media.__index=Media
 local WEB_SOURCE="/installer/web/source.json"
+local LOCAL_SOURCE="/installer/local-library"
 local function read(native,path,limit)
     local h=native.open(path,"r");if not h then return nil end
     local ok,value=pcall(h.read,limit+1);pcall(h.close)
@@ -38,6 +39,13 @@ function Media.new(native,peripherals,disks,json,yield,web)
         -- a computer downloaded and verified that computer's package again.
         self.generation=1
     end
+    -- A locally repaired/source-updated installation keeps the exact catalog objects
+    -- on core. The byte-identical catalog binds this cache to the installed build.
+    if read(native,LOCAL_SOURCE.."/catalog.json",65536)==raw then
+        self.localBase=LOCAL_SOURCE
+        self.generation=1
+        self.issue=""
+    end
     for _,entry in ipairs(catalog.files) do
         assert(pathOK(entry.path) and not self.entries[entry.path] and type(entry.object)=="string" and
             #entry.object==64 and entry.object:match("^[0-9a-f]+$") and type(entry.bytes)=="number" and
@@ -65,6 +73,9 @@ function Media.new(native,peripherals,disks,json,yield,web)
 end
 -- Summary: Verify the mounted media release and expected package catalog.
 function Media:valid(generation)
+    if self.localBase then
+        return generation==self.generation and read(self.native,self.localBase.."/catalog.json",65536)==self.raw
+    end
     if self.webBase then return self.http~=nil and generation==self.generation end
     local current=self.current
     if not current or generation~=self.generation then return false end
@@ -81,6 +92,7 @@ function Media:valid(generation)
 end
 -- Summary: Rediscover matching mounted media and refresh its availability.
 function Media:refresh()
+    if self.localBase then return self:valid(self.generation) end
     if self.webBase then return self.http~=nil end
     local candidates={}
     local ok,names=pcall(self.peripherals.getNames)
@@ -116,9 +128,10 @@ function Media:open(path)
     local entry=self.entries[path];local generation=self.generation
     if not entry then return nil,"Package is absent from trusted catalog" end
     if not self:valid(generation) then return nil,self.webBase and self.issue or "Installer disk unavailable" end
-    if self.webBase then return self:openWeb(entry) end
+    if self.webBase and not self.localBase then return self:openWeb(entry) end
     local native=self.native
-    local h,issue=native.open(native.combine(self.current.mount,"objects/"..entry.object),"r")
+    local objectRoot=self.localBase or self.current.mount
+    local h,issue=native.open(native.combine(objectRoot,"objects/"..entry.object),"r")
     if not h then return nil,issue or "Package object missing from disk" end
     local parts,total,a,b={},0,1,0
     local ok,why=pcall(function()

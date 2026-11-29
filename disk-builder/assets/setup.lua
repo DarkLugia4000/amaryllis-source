@@ -1,3 +1,79 @@
+-- BEGIN GENERATED APPLICATION IDENTITY
+local AppIdentity=(function()
+-- Section: Application identity | Canonical local configuration fields and legacy input migration.
+-- Three layers each record the core a computer belongs to, under distinct names:
+--   /config.json, the boot config read before any app:  boot_core_id
+--   the install receipt in /avionics/config.json:       install.installer_core_id
+--                                                        (and install.installer_computer_id)
+--   the running app's /avionics/config.json:            app_core_id
+-- This module migrates the app and receipt names from their earlier spellings.
+-- Boot-config readers accept the earlier core_id themselves, because they run
+-- before or without this module.
+local Identity={}
+Identity.fields={
+    computerId={'computerID','computer_id'},
+    app_core_id={'coreId','coreID','core_id'},
+    label={'computerLabel','computer_label'},
+    role={'fleet_role'},
+}
+-- Install receipt ID fields and their earlier names; the receipt's other fields keep theirs.
+Identity.receiptFields={
+    installer_core_id={'coreID'},
+    installer_computer_id={'computerID'},
+}
+local ID_FIELDS={computerId=true,app_core_id=true,installer_core_id=true,installer_computer_id=true}
+-- Summary: Resolve one table's canonical fields from their aliases; nil and a reason on a conflict.
+-- IDs are integers from 0 through 65535; labels/roles are nonblank strings of at most 128 bytes.
+local function resolve(config,fields,kind)
+    local resolved={}
+    for canonical,aliases in pairs(fields) do
+        local value=config[canonical]
+        for _,alias in ipairs(aliases) do
+            local candidate=config[alias]
+            if candidate~=nil then
+                if value~=nil and value~=candidate then
+                    return nil,'CONFLICTING '..kind..' IDENTITY: '..canonical..' / '..alias
+                end
+                value=candidate
+            end
+        end
+        if value~=nil then
+            local valid=ID_FIELDS[canonical] and type(value)=='number' and value==value and value%1==0 and value>=0 and value<=65535
+                or not ID_FIELDS[canonical] and type(value)=='string' and #value>=1 and #value<=128 and value:match('%S') and not value:find('[%c]')
+            if not valid then return nil,'INVALID '..kind..' IDENTITY: '..canonical end
+        end
+        resolved[canonical]=value
+    end
+    return resolved
+end
+-- Summary: Resolve legacy identity names into canonical fields, including the install receipt's IDs.
+-- Reads one config object, rejects conflicting aliases before mutation, then removes legacy spellings in place.
+-- Each application retains its role, receipt and hardware validation.
+function Identity.normalize(config)
+    if type(config)~='table' then return nil,'APPLICATION CONFIG MUST BE AN OBJECT' end
+    local resolved,why=resolve(config,Identity.fields,'APPLICATION')
+    if not resolved then return nil,why end
+    local receipt=type(config.install)=='table' and config.install or nil
+    local receiptResolved
+    if receipt then
+        receiptResolved,why=resolve(receipt,Identity.receiptFields,'RECEIPT')
+        if not receiptResolved then return nil,why end
+    end
+    for canonical,aliases in pairs(Identity.fields) do
+        config[canonical]=resolved[canonical]
+        for _,alias in ipairs(aliases) do config[alias]=nil end
+    end
+    if receipt then
+        for canonical,aliases in pairs(Identity.receiptFields) do
+            receipt[canonical]=receiptResolved[canonical]
+            for _,alias in ipairs(aliases) do receipt[alias]=nil end
+        end
+    end
+    return config
+end
+return Identity
+end)()
+-- END GENERATED APPLICATION IDENTITY
 -- Commission computers and reset their registered commissioning assignments.
 -- Installation updates local program files and disk assignment records.
 local Setup={}
@@ -280,7 +356,8 @@ function Setup.installCore(media,release,id)
     if not retained then
         installFiles(media,entries)
         local config=readJSON("/avionics/config.json")
-        config.computer_id=id;config.label=release.roles.core.label
+        config=assert(AppIdentity.normalize(config))
+        config.computerId=id;config.app_core_id=id;config.label=release.roles.core.label
         config.thrust.enabled=false
         json("/avionics/config.json",config)
     end
@@ -297,9 +374,9 @@ end
 local function writeRoleConfig(release,role,id,coreID)
     if role=="state" then
         json("/avionics/config.json",{schemaVersion=1,role="state",label=release.roles.state.label,
-            computerID=id,coreID=coreID})
+            computerId=id,app_core_id=coreID})
     else
-        json("/config.json",{protocol="amaryllis.install.v1",core_id=coreID,
+        json("/config.json",{protocol="amaryllis.install.v1",boot_core_id=coreID,
             target_role="auto",chunkBytes=768,maxFileBytes=524288,maxTotalBytes=1048576,
             retrySeconds=3,offerTimeoutSeconds=15,heartbeatSeconds=5})
     end
@@ -966,6 +1043,23 @@ end
 -- and a setting the release adds gets its default. Objects merge key by key;
 -- arrays and plain values are taken from the stored copy whole. This is the
 -- rule the Builder's updater applies to config.json.
+-- Summary: Migrate an installed core's legacy drive fraction before release defaults merge.
+-- Preserves an existing RPM cap, rejects invalid legacy fractions, and removes the derived field.
+local function migratePrimaryLimit(config)
+    local thrust = config.thrust
+    if type(thrust) ~= "table" then return config end
+    local legacy = thrust.direct_max_request
+    if legacy ~= nil then
+        assert(finite(legacy) and legacy > 0 and legacy <= 1, "Invalid legacy primary drive limit")
+        if thrust.primary_max_rpm == nil then
+            thrust.primary_max_rpm = math.max(1, math.floor(legacy * 256 + 0.5))
+        end
+        thrust.direct_max_request = nil
+    end
+    return config
+end
+Setup.migratePrimaryLimit = migratePrimaryLimit
+
 local function mergeSettings(defaults,stored)
     if type(defaults)~="table" or type(stored)~="table" or defaults[1]~=nil or stored[1]~=nil then return stored end
     local result=clone(defaults)
@@ -1013,7 +1107,16 @@ function Setup.updateInstalled(media,release,role,id,options)
     local configPath="/avionics/config.json"
     if data[configPath] and fs.exists(configPath) then
         local defaults=assert(textutils.unserializeJSON(data[configPath]),"Invalid configuration in release")
-        data[configPath]=textutils.serializeJSON(mergeSettings(defaults,readJSON(configPath)))
+        local config=assert(AppIdentity.normalize(mergeSettings(defaults,migratePrimaryLimit(readJSON(configPath)))))
+        for key,expected in pairs({role=role,computerId=id,label=release.roles[role].label}) do
+            assert(config[key]==nil or config[key]==expected,"Application identity conflicts: "..key)
+            config[key]=expected
+        end
+        if role=="core" then
+            assert(config.app_core_id==nil or config.app_core_id==id,"Application identity conflicts: app_core_id")
+            config.app_core_id=id
+        end
+        data[configPath]=textutils.serializeJSON(config)
     end
     if options.beforeWrite then options.beforeWrite() end
     for _,entry in ipairs(entries) do

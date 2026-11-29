@@ -7,6 +7,10 @@ WORD=re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 # Family membership spans package groups where the implementation is shared.
 PACKAGE_FAMILIES = {
+    'endpoint-hardware': ['packages/chamber/fl/endpoint_hardware.lua', 'packages/chamber/fr/endpoint_hardware.lua', 'packages/chamber/bl/endpoint_hardware.lua', 'packages/chamber/br/endpoint_hardware.lua', 'packages/thrust/lb/endpoint_hardware.lua', 'packages/thrust/rb/endpoint_hardware.lua', 'packages/thrust/ls/endpoint_hardware.lua', 'packages/thrust/rs/endpoint_hardware.lua'],
+    'thrust-support': ['packages/chamber/fl/thrust_support.lua', 'packages/chamber/fr/thrust_support.lua', 'packages/chamber/bl/thrust_support.lua', 'packages/chamber/br/thrust_support.lua', 'packages/thrust/lb/thrust_support.lua', 'packages/thrust/rb/thrust_support.lua', 'packages/thrust/ls/thrust_support.lua', 'packages/thrust/rs/thrust_support.lua'],
+    "thrust-main": ['packages/thrust/lb/main.lua', 'packages/thrust/rb/main.lua', 'packages/thrust/ls/main.lua', 'packages/thrust/rs/main.lua'],
+    "app-identity": ['avionics/app_identity.lua', 'packages/navigation/app_identity.lua', 'packages/heading/left/app_identity.lua', 'packages/heading/main/app_identity.lua', 'packages/heading/right/app_identity.lua', 'packages/chamber/fl/app_identity.lua', 'packages/chamber/fr/app_identity.lua', 'packages/chamber/bl/app_identity.lua', 'packages/chamber/br/app_identity.lua', 'packages/thrust/lb/app_identity.lua', 'packages/thrust/rb/app_identity.lua', 'packages/thrust/ls/app_identity.lua', 'packages/thrust/rs/app_identity.lua', 'packages/primary/left/app_identity.lua', 'packages/primary/right/app_identity.lua'],
     **{"chamber-" + name: ["packages/chamber/" + role + "/" + name + ".lua"
                            for role in ("fl", "fr", "bl", "br")]
        for name in ("hardware", "lift", "main", "thrust", "relay")},
@@ -146,6 +150,7 @@ def canonical(path):
 
 PURPOSES={}
 SUMMARIES={
+    "bootToken": "Create this boot's node token from the clock and the independently seeded random generator.",
     'Thrust.primaryRundownTarget': 'Bound primary rundown by a shared UTC envelope and current output while preserving lease and direction gates.',
     'Thrust.primaryBrakeReleaseLoss': 'Forecast residual speed loss from signed primary applied outputs; require both readbacks.'
 }
@@ -223,19 +228,28 @@ def summary_for(path, frame, text):
 SUMMARIES.update({
  'AP:resetDriftTrend': "Clear drift qualification while retaining the route's learned heading bias.",
  'AP:resetGuidance': 'Restart heading acquisition and route capture from fresh observations.',
+ 'AP:reportedState': 'Report anchor-owned final approach separately from settled arrival at the destination.',
+ 'AP:displayState': 'State shown on every AP status display: FINAL in place of DECEL on final approach.',
+ 'UI:anchorView': "Paint the digital anchor's position hold with its engage and release control.",
+ 'UI:engageButton': "Draw START ROUTE or GO TO, showing why it is unavailable for a few seconds after a touch.",
+ '/disk/installer.lua#migrateReceipt': "Rename an earlier receipt's coreID / computerID to the installer_ names; nil on a conflict.",
+ '/disk/auxiliary-startup.lua#bootCoreID': "Read the boot config's core ID under its current or earlier names; nil if they disagree.",
+ 'bootCoreID': "Read the boot config's core ID as boot_core_id, or the earlier core_id; nil if both disagree.",
+ 'Identity.normalize': 'Resolve legacy identity names into canonical fields, including the install receipt\'s IDs.',
+ 'resolve': "Resolve one table's canonical fields from their aliases; nil and a reason on a conflict.",
+ 'AP:savePlaylist': 'Write a playlist to navigation storage and publish it.',
+ 'AP:syncLinked': 'Apply a saved-destination change to the waypoints linked to it.',
  'AP:guidanceControls': "Copy pilot selections into the current route's transient propulsion demands.",
- 'AP:updateRouteLateral': "Slew route-normal correction and project it onto the vessel's lateral axis.",
+ "AP:updateRouteLateral": "Slew route-normal correction and project it onto the vessel's lateral axis.",
  'refreshLiveUpdateStatus': 'Refresh the stored release version and checksum from the committed receipt after a live update replaced the program.',
  'rebootForStatusMismatch': 'Reboot a peripheral computer that stays stuck on a receipt or status mismatch, at most twice per hour.',
  'ventBalloonIssue': 'Word a balloon attachment fault from the trim probe reading and send vent faults to the boiler check.',
  'autoEnablePropulsion': 'Enable a disabled propulsion once per start sequence after the READY altitude hold has stayed settled for 10 s.',
  'IO:staleStatusText': 'Word the fault for a silent chamber with its silent time, once that time passes the 10 s notice threshold.',
  'disablePropulsionForStop': 'Save propulsion as disabled when STOP SYSTEMS is confirmed, cancelling AP and the anchor.',
- 'rawThrustIssue': 'Find the first propulsion issue from the cached thrust snapshot before lease wording is simplified.',
  'AP:updateHeadingBias': 'Learn a rate-limited heading bias from a consistent fresh-sample cruise correction.',
 })
 SUMMARIES['speedOutputSlew']='Limit thrust release during selected-speed overspeed correction in either travel direction.'
-SUMMARIES['controlMode']='Resolve controller operating mode, then effective authority and pilot selections.'
 SUMMARIES.update({'AP.new': 'Construct route guidance with its saved draft and destination-library access.',
  'AP:cancel': "End route guidance and hand live demands back to the pilot's levers at their current position.",
  'AP:engage': 'Capture route-start observations and initialize heading/speed acquisition.',
@@ -482,7 +496,7 @@ SUMMARIES.update({'App:activate': 'Handle the selected remote page entry or oper
  'App:startReview': 'Validate entered destination fields and open the command review.',
  'Cache:get': 'Resolve a verified installer object by its content fingerprint.',
  'Debug:capture': 'Convert the current cached runtime snapshot into buffered debug records.',
- 'Debug:media': 'Find removable media eligible for the current debug recording.',
+ 'Debug:media': 'Select a writable debug disk independently of destination media.',
  'Debug:request': 'Stage an operator request to start or stop disk debug recording.',
  'Debug:start': 'Create a recording run and its disk output files.',
  'Debug:step': 'Advance queued recording requests and paced buffer writes.',
@@ -891,103 +905,40 @@ SUMMARIES.update({'Receiver:accept': 'Validate and accept the newest navigator s
  'UI:draw': 'Build and flush the current cached navigator display.',
  'UI:editorKey': 'Apply local settings-editor input and return a validated save action.',
  'UI:input': 'Route keyboard input to the active local editor or navigation context.',
- 'UI:navEditorKey': 'Apply local destination-editor input and return a validated navigation action.',
  'acceptStatus': 'Validate and cache a fresh status packet from the configured core.',
- 'addHeader': 'Render the common heading, mode selectors and Systems control.',
- 'altitudeAbortMessage': 'Format the retained systems-abort reason for the Flight warning area.',
  'altitudeHoldIndicator': 'Format the current altitude-control indicator and its display colour.',
  'altitudeHoldIndicatorRaw': 'Resolve the altitude-control indicator from current systems/control state.',
- 'appliedThrottleReadback': 'Format the measured left/right primary drive output.',
  'assemblySurface': 'Render the current vessel assembly status and its blocked-operation context.',
  'attachMonitor': 'Bind the selected monitor and apply the configured text scale.',
- 'balancedLift': 'Resolve the cached balanced-capacity model exposed by systems control.',
- 'balancedLiftWarning': 'Format the active chamber capacity or provider-floor limit.',
  'bestEffortErrorFrame': 'Render the current display error using the available monitor methods.',
  'bind': 'Resolve the current monitor or network attachment for the role.',
  'bridgeAckMatches': 'Match a navigator command acknowledgement to its active request.',
  'button': 'Render a bounded action label and record its touch region.',
- 'clampText': 'Bound display text to the available character count.',
- 'clearMonitor': 'Clear the monitor and reset its drawing state.',
  'compass': 'Format the compass labels and markers for the observed heading.',
- 'controlUnavailable': "Check the selected feedback controller's reported availability.",
- 'controllerDriveReadback': "Format a controller drive's requested demand and measured level.",
- 'dataReadout': "Format the endpoint's raw speed, thrust, vector or assembly observation.",
  'displayIssue': 'Resolve the current display availability, assembly or role-status issue.',
  'displaySnapshot': 'Resolve the current status snapshot and its stale-display treatment.',
  'drawAltitudeTape': 'Render the altitude scale and selected-altitude marker; levels above the altitude ceiling stay blank.',
- 'drawAssemblyPanel': 'Render assembly status and the operator instruction.',
- 'drawButton': 'Render the label using its selected, enabled, disabled or danger style.',
  'drawCenter': 'Render the center heading/altitude display from the cached snapshot.',
- 'drawCenterHeading': 'Render heading, altitude and selected targets on the center instrument.',
- 'drawCompass': 'Render the compass scale and observed-heading marker.',
- 'drawFleetBootPanel': 'Render the fleet operation phase, current role and progress.',
- 'drawFlight': 'Render speed, vessel motion, propulsion feedback and chamber control tiles.',
- 'drawHeading': 'Render the configured heading-display layout.',
  'drawHeadingTape': 'Render the horizontal heading tape and selected-heading marker.',
  'drawHorizontalHeading': 'Render the wide heading display and its status labels.',
- 'drawMain': 'Compose the common header, selected page, modal reviews and warning area.',
- 'drawNavigation': 'Render destination editing, active route guidance or digital-anchor status.',
  'drawPlainRow': "Write one character row through the monitor's plain-text methods.",
- 'drawQuadrantTiles': 'Render the four chamber control states and measured outputs.',
- 'drawSettings': 'Render the selected settings page, editor or maintenance review.',
- 'drawShip': 'Render the selected Ship lift, propulsion or trim subsection.',
- 'drawShipFaults': 'Render the highest-priority cached ship fault.',
- 'drawShipLift': 'Render vessel lift and per-chamber envelope/provider observations.',
- 'drawShipPropulsion': 'Render configured propulsion endpoints and their readbacks.',
- 'drawShipTabs': 'Render the Ship subsection labels and selection.',
- 'drawShipTrim': 'Render manual fore/aft bias, measured attitude difference and trim status.',
- 'drawSurface': 'Flush changed character rows to the configured display.',
- 'drawSystemsMenu': 'Render the current Systems dropdown and its available actions.',
- 'drawTabs': 'Render the page tabs and return their current touch regions.',
  'drawToMonitor': 'Write the prepared character frame to the configured monitor.',
- 'drawTooSmall': 'Render the required monitor dimensions for the bridge display.',
- 'emergencyLift': 'Resolve kill/disarm progress text, availability and message-specific colour.',
  'errorSurface': 'Build a bounded error display surface for the current monitor.',
- 'fillRect': 'Fill the bounded surface rectangle with the selected cell colours.',
  'findMonitor': 'Select the configured monitor from the attached peripheral inventory.',
- 'finishSurface': 'Convert the surface cells into terminal text and blit rows.',
- 'firstThrustIssue': 'Resolve the current propulsion, endpoint or cockpit-feedback issue.',
- 'fleetActionAllowed': 'Evaluate the selected action against the current fleet startup gate.',
  'fleetBootSurface': 'Render cached fleet startup progress and the current role prerequisite.',
  'frame': 'Build the current bounded display frame from cached status.',
  'handleRestart': 'Acknowledge and execute the validated role restart request.',
- 'headingErrorSurface': "Build the heading display's unavailable-data surface.",
- 'headingFeedbackDetail': 'Format current heading/yaw feedback and its availability reason.',
- 'headingIssue': 'Validate the observations required by the configured heading display.',
  'loadConfig': 'Read and validate the current role configuration.',
  'resetLeveling': 'Return learned leveling to the saved level bias, or to zero when none is saved, during the altitude hold.',
  'makeSurface': 'Allocate a character-cell display surface with foreground and background colours.',
  'GLYPH.cells': 'Split text into monitor cells: printable ASCII and the delta and degree glyphs as themselves, any other character as one question mark.',
- 'manualAccelerationDetail': 'Format measured acceleration feedback and its availability reason.',
- 'monitorSize': "Read and validate the monitor's current character dimensions.",
- 'newSurface': "Allocate the main renderer's character, foreground and background cells.",
- 'nodeSummary': "Format a chamber's link, control, lift, gas and target observations.",
- 'nodeTileMeasurements': 'Resolve the chamber gas, target and lift values for its tile.',
- 'nodeTone': 'Choose the chamber status colour from link/readiness and reported faults.',
  'openWirelessModems': 'Find and open wireless modems for fleet status reception.',
- 'propulsionModeDetail': 'Format propulsion-mode feedback, calibration and thrust-limit information.',
- 'propulsionRequestText': 'Format the requested acceleration, selected speed or direct drive value.',
- 'readbackRaw': 'Read a validated raw value from the cached propulsion endpoint.',
  'render': 'Build and flush the selected cached display view.',
- 'reportHeadingIssue': 'Record changes in heading-display availability.',
- 'roleCounts': 'Count the ready/live endpoints in the selected role group.',
- 'roleDisplayStatus': 'Classify endpoint discovery, link, freshness and control readiness.',
- 'roleFaultText': "Extract a bounded issue message from the endpoint's cached fault data.",
- 'roleIssue': 'Resolve the first reported fault or availability issue in a role group.',
  'run': 'Initialize the role and run its configured display/network service.',
  'sanitizeSnapshot': 'Validate and bound the received vessel/display snapshot.',
- 'sensorAvailable': "Validate a vessel field's availability within the current display snapshot.",
- 'shipTabRegions': 'Calculate the local Ship subsection touch rectangles.',
- 'shortRoleStatus': 'Map detailed endpoint status into the compact tile label.',
- 'speedControlStatus': 'Resolve the supported selected-speed feedback state for display.',
- 'speedTarget': 'Resolve the current selected-speed target from feedback or pilot selection.',
  'speedTrend': 'Filter successive speed observations into an increasing/decreasing trend marker.',
  'syncRegistry': 'Reconcile the current role identity with a trusted registry announcement.',
- 'tabRegions': 'Calculate the current page-tab touch rectangles.',
- 'touchSystemsMenu': "Resolve dropdown touches against the current snapshot's action availability.",
  'validateRestart': 'Validate a requested reboot against the configured core, session and local boot.',
- 'vesselReason': 'Resolve the current vessel-data availability reason.',
- 'wrapErrorText': 'Wrap an availability or error message into bounded display rows.',
  'wrapWords': 'Wrap message words to the available character width.'})
 
 PURPOSES.update({
@@ -1157,9 +1108,7 @@ def annotate(payload, strict=True):
     return coverage,missing
 
 # Installer export documentation shares the runtime lexical-equivalence check.
-SUMMARIES.update({'/disk/auxiliary-startup.lua#Installer.setApplicationState': 'Update the receiver with the application '
-                                                              'lifecycle and current errors.',
- '/disk/auxiliary-startup.lua#Setup.adoptLibrary': 'Verify the mounted library and publish its trusted '
+SUMMARIES.update({ '/disk/auxiliary-startup.lua#Setup.adoptLibrary': 'Verify the mounted library and publish its trusted '
                                                    'metadata on core.',
  '/disk/auxiliary-startup.lua#Setup.cancelRepair': 'Cancel the pending assignment correction and preserve '
                                                    'its recorded outcome.',
@@ -1269,8 +1218,6 @@ SUMMARIES.update({'/disk/auxiliary-startup.lua#Installer.setApplicationState': '
  '/disk/auxiliary-startup.lua#writeJournal': 'Persist the replacement transaction and its rollback metadata.',
  '/disk/auxiliary-startup.lua#writeStatus': 'Persist bounded installation phase and progress metadata.',
  '/disk/auxiliary-startup.lua#writeVerifiedStage': 'Write a staged payload and verify its stored checksum.',
- '/disk/installer.lua#Installer.setApplicationState': 'Update the receiver with the application lifecycle '
-                                                      'and current errors.',
  '/disk/installer.lua#Setup.adoptLibrary': 'Verify the mounted library and publish its trusted metadata on '
                                            'core.',
  '/disk/installer.lua#Setup.cancelRepair': 'Cancel the pending assignment correction and preserve its '
@@ -1354,8 +1301,6 @@ SUMMARIES.update({'/disk/auxiliary-startup.lua#Installer.setApplicationState': '
  '/disk/installer.lua#writeJournal': 'Persist the replacement transaction and its rollback metadata.',
  '/disk/installer.lua#writeStatus': 'Persist bounded installation phase and progress metadata.',
  '/disk/installer.lua#writeVerifiedStage': 'Write a staged payload and verify its stored checksum.',
- '/disk/setup.lua#Installer.setApplicationState': 'Update the receiver with the application lifecycle and '
-                                                  'current errors.',
  '/disk/setup.lua#Setup.adoptLibrary': 'Verify the mounted library and publish its trusted metadata on core.',
  '/disk/setup.lua#Setup.cancelRepair': 'Cancel the pending assignment correction and preserve its recorded '
                                        'outcome.',
@@ -1514,7 +1459,6 @@ SHORT_SUMMARIES.update({
     '/avionics/runtime_state.lua#RuntimeState.set': 'Publish or clear a shared value under its existing os-table key.',
 })
 SUMMARIES.update({
-    '/packages/navigation/ui.lua#systemsMenuItems': 'Build Systems menu actions and availability from the current core snapshot.',
     '/packages/navigation/ui.lua#UI:touch': 'Route monitor coordinates to local views and return enabled cockpit actions for dispatch.',
 })
 
@@ -1564,4 +1508,45 @@ SUMMARIES.update({
 })
 SUMMARIES.update({
     "/packages/chamber/*/hardware.lua#Hardware.cycleProbeLink": "Turn the trim probe link off and back on, then verify its readback.",
+})
+
+# Shared core media selection for waypoint libraries and debug recordings.
+PURPOSES['/avionics/media.lua']='Removable media | Purpose-based selection and pinned disk identity.'
+SUMMARIES.update({
+    '/avionics/media.lua#Media.autoLabel': 'Name an unlabelled purpose disk after revalidating its pinned identity and preserve saved data if labelling fails.',
+    '/avionics/media.lua#Media.purpose': 'Classify mounted media from reserved labels and recognized destination, debug and installer content.',
+    '/avionics/media.lua#Media.select': 'Select a unique purpose disk or verify the drive, mount and disk ID pinned to an active recording.',
+})
+# Course route guidance (navigation.autopilot.guidance_model 2).
+PURPOSES.update({"/avionics/route_guidance.lua": "Course guidance | Look-ahead steering, scheduled speed and waypoint turns."})
+SUMMARIES.update({
+    "/avionics/route_guidance.lua#R.filterVelocity": "Filter horizontal velocity: median of recent distinct samples, then exponential smoothing.",
+    "/avionics/route_guidance.lua#leg": "Leg geometry from the leg start to the current entry.",
+    "/avionics/route_guidance.lua#R.pursuit": "Look-ahead steering heading for the current leg, bounded around the leg bearing; the aim stays at least the minimum look-ahead ahead.",
+    "/avionics/route_guidance.lua#R.turnPlan": "Plan the turn at an intermediate waypoint: fly through at a limited speed or stop and pivot.",
+    "/avionics/route_guidance.lua#R.update": "Advance course guidance from a validated, fresh-enough vessel sample.",
+    "/avionics/route_guidance.lua#R.snapshot": "Diagnostic view of course guidance for snapshots and recordings.",
+})
+SHORT_SUMMARIES.update({
+    "/avionics/route_guidance.lua#median": "Median of a short numeric list.",
+    "/avionics/route_guidance.lua#R.turnLead": "Distance before the waypoint at which a fly-through turn begins for the given speed.",
+    "/avionics/route_guidance.lua#R.startAlign": "Start ALIGN with the primaries idle; the leg line is redrawn when it settles.",
+    "/avionics/route_guidance.lua#fresh": "Fresh per-route state for the course model.",
+})
+# Course guidance approach glide.
+SHORT_SUMMARIES.update({
+    "/avionics/route_guidance.lua#R.glideLimit": "Highest speed from which the glide reaches the exit speed within the given distance.",
+    "/avionics/route_guidance.lua#R.glideDistance": "Distance the glide needs from a speed down to the exit speed, including the response allowance.",
+})
+# Measured propulsion model (main-bearing thrust).
+PURPOSES['/avionics/propulsion_model.lua']='Propulsion model | Main-propeller thrust lag and hull response fitted to recorded stops.'
+SUMMARIES.update({
+    '/avionics/thrust.lua#Thrust:primaryThrust': 'Sum fresh main-bearing thrust from both primaries; nil unless both sides report it.',
+    '/avionics/thrust.lua#Thrust:updatePrimaryThrustSign': 'Confirm that bearing thrust carries the sign of the applied output before trusting it.',
+    '/avionics/thrust.lua#Thrust:brakeReleaseForecast': 'Speed along travel left after releasing the brake now, from measured bearing thrust.',
+    '/avionics/propulsion_model.lua#M.releaseEndSpeed': 'Speed along the travel direction once the drive has died out after a release now.',
+})
+SHORT_SUMMARIES.update({
+    '/avionics/propulsion_model.lua#M.thrustStep': 'Advance bearing thrust toward the steady value for an output over h seconds.',
+    '/avionics/propulsion_model.lua#M.project': 'Project a bearing thrust reading to now, assuming the output held since it was read.',
 })

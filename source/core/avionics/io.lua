@@ -184,6 +184,7 @@ end
 function IO.new(config, dependencies)
     dependencies = dependencies or {}
     local self = setmetatable({}, { __index = IO })
+    config=assert(require("avionics.app_identity").normalize(config))
     self.config = config
     self.os = dependencies.os or os
     self.peripheral = dependencies.peripheral or peripheral
@@ -207,7 +208,7 @@ function IO.new(config, dependencies)
         local ok,value=pcall(self.os.getComputerLabel)
         if ok and type(value)=="string" then self.localLabel=value end
     end
-    self.config.computer_id=id
+    self.config.computerId=id
     self.config.label=self.localLabel
     self.identityWatch=IdentityWatch.new()
     local epochOK,epochMs=pcall(function()return self.os.epoch("utc")end)
@@ -401,7 +402,7 @@ function IO:registryPacket()
     self.identityRegistrySeq=((self.identityRegistrySeq or 0)%2147483647)+1
     local ok,epochMs=pcall(function()return self.os.epoch("utc")end)
     local uuid=self.vessel and self.vessel.uuid
-    return {v=1,kind="fleet_registry",coreID=self.config.computer_id,session=self.session,
+    return {v=1,kind="fleet_registry",coreID=self.config.computerId,session=self.session,
         identitySeq=self.identityRegistrySeq,identityEpochMs=ok and epochMs or nil,
         identityVesselUUID=boundedString(uuid,128) and uuid or nil,
         computers=Fleet.clone(self.computers or {})}
@@ -438,7 +439,7 @@ function IO:broadcastFleetRegistry()
     local seen={}
     for _,entry in pairs(self.computers or {}) do
         local id=type(entry)=="table" and entry.id or nil
-        if integer(id,0,65535) and id~=self.config.computer_id and not seen[id] then
+        if integer(id,0,65535) and id~=self.config.computerId and not seen[id] then
             seen[id]=true
             local ok,result=pcall(self.rednet.send,id,packet,self.config.protocol)
             if ok and result~=false then sent=sent+1 else failures[#failures+1]="#"..id end
@@ -451,9 +452,9 @@ end
 -- Summary: Validate a registry request and reply with the current core identity and assignments.
 function IO:handleRegistryRequest(sender,message,protocol)
     if protocol~=self.config.protocol or type(message)~="table" or message.v~=1 or
-        message.kind~="registry_request" or message.coreID~=self.config.computer_id or
+        message.kind~="registry_request" or message.coreID~=self.config.computerId or
         not boundedString(message.session,128) or not message.session:match("^[%w_%.%-:]+$") then return false end
-    if sender==self.config.computer_id or not integer(sender,0,65535) then return false end
+    if sender==self.config.computerId or not integer(sender,0,65535) then return false end
     if self.identityReady~=true then return false end
     if not self.fleet or self.fleet:roleForID(sender)==nil then return false end
     self:sendRegistry(sender)

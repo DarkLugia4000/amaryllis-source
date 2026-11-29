@@ -59,12 +59,13 @@ local function writeFile(fs,path,data)
 end
 
 -- True when packet is a state_update request this state reader should act on:
--- right protocol and kind, sent by the configured core (cfg.coreID), addressed
--- to this computer (cfg.computerID), with a pinned release address and a
+-- right protocol and kind, sent by the configured core (cfg.app_core_id), addressed
+-- to this computer (cfg.computerId), with a pinned release address and a
 -- release ID of 1 to 128 characters.
 function StateUpdate.valid(packet,cfg)
+    cfg=require("avionics.app_identity").normalize(cfg)
     return type(packet)=="table" and packet.protocol==PROTOCOL and packet.kind=="state_update" and
-        type(cfg)=="table" and packet.sender==cfg.coreID and packet.target==cfg.computerID and
+        type(cfg)=="table" and packet.sender==cfg.app_core_id and packet.target==cfg.computerId and
         type(packet.base)=="string" and packet.base:match(BASE_PATTERN)~=nil and
         type(packet.releaseId)=="string" and #packet.releaseId>=1 and #packet.releaseId<=128
 end
@@ -124,7 +125,7 @@ end
 function StateUpdate.handle(packet,cfg,deps)
     if not StateUpdate.valid(packet,cfg) then return nil,false end
     local ok,issue=StateUpdate.stage(packet,deps)
-    return {protocol=PROTOCOL,kind="state_update_ack",sender=cfg.computerID,target=cfg.coreID,
+    return {protocol=PROTOCOL,kind="state_update_ack",sender=cfg.computerId,target=cfg.app_core_id,
         releaseId=packet.releaseId,ok=ok==true,error=not ok and tostring(issue) or nil},ok==true
 end
 

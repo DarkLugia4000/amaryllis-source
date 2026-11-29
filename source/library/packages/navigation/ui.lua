@@ -1,7 +1,9 @@
 -- Section: Navigator graphics | Cached telemetry, pixel pages and operator actions.
 -- The navigator owns presentation and requests. Core retains actuator authority.
 local P=require('avionics.pixels')
-local UI={KILL_REVIEW_SECONDS=10}
+-- UNAVAILABLE_NOTICE_SECONDS: how long an unavailable START ROUTE or GO TO button shows,
+-- in place of its label, the reason it cannot be used after the pilot touches it.
+local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3}
 UI.PAGES={'FLIGHT','NAV','SHIP','SETTINGS'}
 local quads={'FL','FR','BL','BR'}
 local roles={FL='lb',FR='rb',BL='ls',BR='rs'}
@@ -52,8 +54,11 @@ local function issue(r,s)
 end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
 -- Stop, cancellation and the emergency kill remain available during fleet faults.
+-- Returns true, or false and (for the stale-core, disassembly, fleet and kill-lift locks)
+-- the reason in the same words as the status message line, so an unavailable engage
+-- button can name it (UI:engageButton). Callers that test only the first value are unaffected.
 local function allowed(s,a)
-    if not live(s) then return false end
+    if not live(s) then return false,'WAITING FOR FRESH CORE STATUS' end
     local stop={emergency_kill_lift=true,disarm_lift_kill=true,systems_stop=true,systems_stop_confirm=true,
         systems_stop_cancel=true,ap_disengage=true,anchor_cancel=true,tuning_stop=true,tuning_cancel=true,
         maintenance_cancel=true,propulsion_disable=true}
@@ -67,10 +72,10 @@ local function allowed(s,a)
         if (s.trimControl or {}).manualTrimAvailable~=true then return false end
     end
     if a.type=='cockpit_mode' and ((s.cockpitControl or {}).available~=true or (s.autopilot or {}).active or (s.anchorControl or {}).active) then return false end
-    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false end
+    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false,'VESSEL DISASSEMBLED' end
     local fleet=s.fleetBoot or s.fleetStartup or {}
-    if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false end
-    if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true})[a.type] then return false end
+    if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false,fleet.reason or 'FLEET NOT READY' end
+    if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true})[a.type] then return false,'KILL LIFT ARMED' end
     return true
 end
 -- Summary: Construct the graphics renderer and its local editing state.
@@ -99,16 +104,20 @@ end
 -- Reads the active page and systems snapshot, paints shared positions and records the dropdown hit area.
 function UI:header(f,s)
     f:rect(5,4,3,3,'purple');f:rect(2,7,3,3,'purple');f:rect(8,7,3,3,'purple');f:rect(5,10,3,3,'purple');f:pixel(6,8,'yellow')
-    f:text(17,6,'A.E.V. AMARYLLIS','white');f:text(113,6,'|','gray')
-    f:text(125,6,self.page=='NAV' and 'NAVIGATION' or self.page,'cyan')
+    f:text(17,6,'A.E.V. AMARYLLIS','white')
+    -- Page name centred on the bar; the status keeps the space to its right.
+    local title=self.page=='NAV' and 'NAVIGATION' or tostring(self.page)
+    local titleWidth=math.min(#title*6-1,96);local titleX=math.floor((342-titleWidth)/2)
+    f:text(titleX,6,title,'cyan',1,titleWidth+1)
+    local statusWidth=329-(titleX+titleWidth+6)
     local ap=s.autopilot or {};local system=s.systemsStartup or {};local status,tone
     if not live(s) then status='CORE STALE';tone='yellow'
-    elseif ap.active then status='AP - '..tostring(ap.state or 'ACQ');tone='purple'
+    elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ACQ');tone='purple'
     elseif (s.emergencyLift or {}).latched then status='KILL ARMED';tone='red'
     elseif system.active and system.phase=='READY' then status='SYSTEMS ONLINE';tone='green'
     elseif system.active then status='SYS '..tostring(system.displayPhase or system.phase or 'STARTING');tone='yellow'
     else status='SYSTEMS OFF';tone='gray' end
-    f:text(329-math.min(#status*6-1,132),6,status,tone,1,132)
+    f:text(329-math.min(#status*6-1,statusWidth),6,status,tone,1,statusWidth)
     f:line(333,8,336,11,'gray');f:line(336,11,339,8,'gray');f:line(3,19,338,19)
     f.regions[#f.regions+1]={x=197,y=0,w=145,h=19,action=localAction('systems'),enabled=true}
 end
@@ -123,6 +132,8 @@ end
 -- Summary: Place current errors or the empty-state status on the shared bottom line.
 function UI:status(f,s)
     local text,tone=issue(self,s)
+    -- Present machine-code separators as word spacing while preserving the original fault in telemetry.
+    text=tostring(text):gsub('_',' '):gsub(':([^%s])',': %1')
     f:line(3,178,338,178);f:text(5,184,text,tone,1,330)
 end
 -- Summary: Read one current chamber control state from its reported state field.
@@ -136,23 +147,21 @@ local function chamberTone(state)
     return state=='FAULT' and 'red' or state=='RDY' and 'green' or state=='OFFLINE' and 'gray' or 'yellow'
 end
 -- Summary: Resolve a chamber's validated gas total, target and measured lift.
--- Sums provider flow and targets; reads the representative balloon gas amount in m3 and lift, with separate readiness and control states.
+-- Sums provider targets; reads representative balloon inventory in m3 and lift, plus link and control states.
 local function chamber(s,id)
     local node=(s.nodes or {})[id] or {};local status=node.status or node
-    local balloon=status.balloon or node.balloon or {};local gas,target=0,0
-    local validGas,validTarget,count=true,true,0
+    local balloon=status.balloon or node.balloon or {};local target=0
+    local validTarget,count=true,0
     for _,p in pairs(status.providers or node.providers or {}) do
         count=count+1
-        if p.gasOutputValid==true and finite(p.gasOutput) then gas=gas+p.gasOutput else validGas=false end
         if p.targetValid==true and finite(p.targetAmount) then target=target+p.targetAmount else validTarget=false end
     end
     local current=live(s) and node.online==true
     -- Balloon inventory is a single representative reading, independent of provider flow in m3/tick.
     local gasAmount=current and balloon.hasBalloonValid==true and balloon.hasBalloon==true and
         balloon.gasMixValid==true and finite(balloon.gasMixAmount) and balloon.gasMixAmount>=0 and balloon.gasMixAmount or nil
-    return {online=current,gasAmount=gasAmount,gas=current and validGas and count>0 and gas or nil,target=current and validTarget and count>0 and target or nil,
+    return {online=current,gasAmount=gasAmount,target=current and validTarget and count>0 and target or nil,
         lift=current and balloon.liftValid==true and balloon.lift or nil,
-        state=current and ((status.ready or node.ready) and next(status.faults or node.faults or {})==nil and 'RDY' or 'FAULT') or 'OFFLINE',
         thrustState=chamberControl(status,node,'thrustControlState',current),
         liftState=chamberControl(status,node,'liftControlState',current)}
 end
@@ -285,8 +294,8 @@ function UI:ship(f,s,now)
             f:text(14,top,i==1 and 'PORT' or 'STARBOARD','cyan');f:oval(5,y,331,41,true)
             for j,id in ipairs(ids) do
                 local x=j==1 and 37 or 187;local c=chamber(s,id)
-                f:text(x+30,y+7,id,'cyan');f:text(x+54,y+7,c.state,(c.state=='FAULT' or c.state=='OFFLINE') and 'red' or 'green',1,65)
-                f:text(x-5,y+16,'GAS '..number(c.gas,2),'white',1,59)
+                f:text(x+30,y+7,id,'cyan');f:text(x+54,y+7,c.online and 'ONLINE' or 'OFFLINE',c.online and 'green' or 'red',1,65)
+                f:text(x-5,y+16,'GAS '..number(c.gasAmount,0),'white',1,59)
                 f:text(x+55,y+16,'TGT '..number(c.target,0),'yellow',1,76)
                 f:text(x+30,y+27,'LIFT '..number(c.lift,0),'white',1,95)
             end
@@ -355,9 +364,25 @@ function UI:autopilot(f,s)
     local ap=s.autopilot or {};local route=ap.route or {};local entries=route.entries or {};local index=route.index or 1
     local current=entries[index] or ap.destination or {};local nextEntry=entries[index+1]
     local waypoints=route.kind=='waypoints' or #entries>1
-    f:phases(ap.state);f:text(5,49,waypoints and ('WAYPOINT '..index..'/'..#entries) or 'DESTINATION','cyan')
-    f:text(5,62,current.name or current.label or '--','white',2,330)
-    f:text(5,84,'TARGET X '..number(current.x,1)..' Z '..number(current.z,1),'purple',1,330)
+    f:phases(ap.state,ap.displayState=='FINAL');f:text(5,49,waypoints and ('WAYPOINT '..index..'/'..#entries) or 'DESTINATION','cyan')
+    f:text(5,62,current.name or current.label or '--','white',2,ap.reason and 188 or 330)
+    f:text(5,84,'X '..number(current.x,1)..' Z '..number(current.z,1),'purple',1,188)
+    if ap.reason then
+        -- Wrap controller detail into the free destination-side panel, leaving the next-waypoint row clear.
+        local remaining=tostring(ap.reason):gsub('_',' ')
+        local title,heading,yaw=remaining:match('^(ALIGNING): (.-), YAW (.+)$')
+        if not title then heading,yaw=remaining:match('^ACQUIRING HEADING: (.-), YAW (.+)$');title=heading and 'ACQUIRING HEADING' end
+        local acquisition=heading and {title,heading,'YAW '..yaw}
+        for row=1,3 do
+            local line=acquisition and acquisition[row] or remaining
+            if not acquisition and #remaining>22 and row<3 then
+                local cut=remaining:sub(1,23):match('^.*()%s') or 22
+                line=remaining:sub(1,cut-1);remaining=remaining:sub(cut):gsub('^%s+','')
+            else remaining='' end
+            f:text(202,62+(row-1)*11,line,'yellow',1,134)
+            if not acquisition and remaining=='' then break end
+        end
+    end
     if waypoints and nextEntry then f:text(5,98,'NEXT '..tostring(nextEntry.name or '--')..' X '..number(nextEntry.x,0)..' Z '..number(nextEntry.z,0),'white',1,330) end
     f:line(3,111,338,111)
     for i,data in ipairs({{'DIST B',ap.distance,nil},{'SPD B/S',vessel(s,'forwardSpeed'),ap.requestedSpeed},
@@ -367,20 +392,63 @@ function UI:autopilot(f,s)
         if data[3] then f:text(x,147,'TARGET '..number(data[3],1),'purple',1,76) end
     end
     f:line(3,160,338,160)
-    f:text(5,168,ap.reason or ('CROSS-TRACK '..number(ap.crossTrack and math.abs(ap.crossTrack),1)..' B '..(finite(ap.crossTrack) and ap.crossTrack<0 and 'LEFT' or 'RIGHT')),ap.reason and 'yellow' or 'cyan',1,330)
+    f:text(5,168,'CROSS-TRACK '..number(ap.crossTrack and math.abs(ap.crossTrack),1)..' B '..(finite(ap.crossTrack) and ap.crossTrack<0 and 'LEFT' or 'RIGHT'),'cyan',1,330)
     f:line(5,187,204,187)
     for x=5,205,20 do f:line(x,184,x,190) end
     if finite(ap.crossTrack) then f:rect(104+math.max(-99,math.min(99,ap.crossTrack*2)),181,3,11,'purple') end
     self:button(f,227,174,108,15,'CANCEL AP',{type='ap_disengage'},s)
+end
+-- Summary: Paint the digital anchor's position hold with its engage and release control.
+-- The navigation page's ANCHOR tab, beside MAIN and ADVANCED.
+function UI:anchorView(f,s)
+    local anchor=s.anchorControl or {};local point=anchor.point or {}
+    -- Current position comes from the vessel snapshot, which core sends only while it is fresh.
+    local v=s.vessel or {}
+    local here=live(s) and v.valid~=false and not v.positionUnavailable and type(v.position)=='table' and v.position or {}
+    local distance=anchor.distance
+    if not finite(distance) and finite(point.x) and finite(point.z) and finite(here.x) and finite(here.z) then
+        distance=math.sqrt((here.x-point.x)^2+(here.z-point.z)^2)
+    end
+    f:center(5,50,330,anchor.active and 'POSITION HOLD ACTIVE' or 'POSITION HOLD OFF',anchor.active and 'purple' or 'gray')
+    f:text(5,67,'ANCHOR POINT','cyan');f:text(178,67,'CURRENT POSITION','cyan')
+    f:text(5,79,'X '..number(point.x,1)..' Z '..number(point.z,1),'white',1,157)
+    f:text(178,79,'X '..number(here.x,1)..' Z '..number(here.z,1),'white',1,157)
+    f:text(5,99,'DISTANCE B','cyan');f:text(178,99,'SPEED B/S','cyan')
+    f:text(5,111,number(distance,1),'white',1,157);f:text(178,111,number(anchor.horizontalSpeed,1),'white',1,157)
+    self:button(f,5,137,330,24,anchor.active and 'RELEASE ANCHOR' or 'ENGAGE ANCHOR',
+        {type=anchor.active and 'anchor_cancel' or 'anchor_engage'},s,anchor.active or anchor.available)
+end
+-- Summary: Draw the full-width START ROUTE or GO TO button, naming why it is unavailable when touched.
+-- Arguments: frame, top y, label, the engage action, snapshot, whether the page has
+-- something to engage (ready) and the reason when it has not (blocked: no waypoints, no
+-- saved destinations, a MOVE preview open). Core locks come from allowed() and take
+-- precedence over the page reason, since clearing the page reason would not help while
+-- they hold. An unavailable button keeps a hit region carrying its reason; UI:touch
+-- records a touch on it, and for UNAVAILABLE_NOTICE_SECONDS afterwards the button shows
+-- the reason in yellow in place of its label. The notice clears early once the button
+-- becomes available, and on leaving the page.
+function UI:engageButton(f,y,label,action,s,ready,blocked)
+    local permitted,locked=allowed(s,action)
+    local enabled=ready and permitted and true or false
+    local reason=(not permitted and locked) or (not ready and blocked) or 'UNAVAILABLE'
+    local notice=self.unavailableNotice
+    local showing=notice and notice.label==label and not enabled and os.clock()-notice.at<UI.UNAVAILABLE_NOTICE_SECONDS
+    if notice and notice.label==label and not showing then self.unavailableNotice=nil end
+    f:button(5,y,330,15,showing and '' or label,action,enabled)
+    if showing then f:center(5,y+4,330,notice.text:sub(1,54),'yellow') end
+    if not enabled then f.regions[#f.regions].unavailable={label=label,text=reason} end
 end
 -- Summary: Render destination setup and the independent saved/ordered lists.
 -- Reads draft, library and playlist data into independent local lists and binds validated editing actions.
 function UI:navigation(f,s)
     local ap=s.autopilot or {}
     if ap.active then self:autopilot(f,s);return end
-    local draft=ap.destination or {};local advanced=self.navSection=='ADVANCED'
-    f:button(101,24,66,15,'MAIN',localAction('nav_section',{view='MAIN'}),true,not advanced)
-    f:button(175,24,66,15,'ADVANCED',localAction('nav_section',{view='ADVANCED'}),true,advanced);f:line(3,44,338,44)
+    local draft=ap.destination or {};local section=self.navSection or 'MAIN';local advanced=section=='ADVANCED'
+    for i,name in ipairs({'MAIN','ADVANCED','ANCHOR'}) do
+        f:button(64+(i-1)*74,24,66,15,name,localAction('nav_section',{view=name}),true,section==name)
+    end
+    f:line(3,44,338,44)
+    if section=='ANCHOR' then self:anchorView(f,s);return end
     if not advanced then
         f:text(5,50,'DESTINATION','cyan')
         for _,d in ipairs({{5,65,'X','x'},{184,65,'Z','z'},{5,110,'ALTITUDE','altitude'},{184,110,'SPEED B/S','cruiseSpeed'}}) do
@@ -397,52 +465,98 @@ function UI:navigation(f,s)
     local entries=(route and not picking) and ap.playlist or (ap.library or {}).entries or {}
     entries=entries or {}
     local selected=(route and not picking) and self.selectedWaypoint or self.selectedDestination
+    -- MOVE previews a waypoint's new position locally until CONFIRM; a route that
+    -- changes underneath (count or the moving waypoint) ends the preview.
+    -- nil outside the route list (not false), so `moving~=nil` below means a preview is open.
+    local moving=(route and not picking and self.moving) or nil
+    if moving and (#entries~=moving.count or (entries[moving.from] or {}).name~=moving.name) then self.moving=nil;moving=nil end
+    if moving then
+        local shown={};for i,item in ipairs(entries) do shown[i]=item end
+        table.insert(shown,moving.to,table.remove(shown,moving.from))
+        entries=shown;selected=moving.to
+        local offset=self.listOffset or 0
+        if moving.to<=offset then self.listOffset=moving.to-1 elseif moving.to>offset+3 then self.listOffset=moving.to-3 end
+    end
+    -- The route list ends in a + slot that appends a waypoint at her position.
+    local adding=route and not picking and not moving
+    local slots=#entries+(adding and 1 or 0)
+    local pending=adding and self.newWaypoint
+    if pending and #entries>=pending.index then
+        selected=pending.index;self.newWaypoint=nil
+        self.listOffset=math.max(0,slots-3)
+    elseif pending and os.clock()-pending.at>10 then self.newWaypoint=nil end
     selected=math.max(1,math.min(selected or 1,#entries));local entry=entries[selected]
-    if route and not picking then self.selectedWaypoint=selected else self.selectedDestination=selected end
-    self.listOffset=math.max(0,math.min(self.listOffset or 0,math.max(0,#entries-3)))
+    -- A MOVE preview keeps the saved selection, so CANCEL returns to it.
+    if not moving then
+        if route and not picking then self.selectedWaypoint=selected else self.selectedDestination=selected end
+    end
+    self.listOffset=math.max(0,math.min(self.listOffset or 0,math.max(0,slots-3)))
     f:text(5,71,picking and 'ADD FROM SAVED' or route and 'WAYPOINT ROUTE' or 'SAVED DESTINATIONS','cyan')
     f:line(158,86,158,155)
+    -- Three rows; a longer list, or MOVE, narrows them for up/down arrows beside it.
+    -- The arrows scroll one row, or while moving shift the yellow waypoint.
+    local scrolls=slots>3 or moving~=nil;local rowW=scrolls and 124 or 145
     for i=1,3 do
-        local index=(self.listOffset or 0)+i;local item=entries[index]
-        if item then f:button(5,88+(i-1)*22,145,19,((route and not picking) and index..' ' or '')..(item.name or '--'),
-            localAction('highlight',{index=index,route=route and not picking}),true,false)
-            if index==selected then f:rect(5,88+(i-1)*22,145,19,'cyan',true) end
+        local index=(self.listOffset or 0)+i;local item=entries[index];local rowY=88+(i-1)*22
+        if item then
+            local label=((route and not picking) and index..' ' or '')..(item.name or '--')
+            f:button(5,rowY,rowW,19,label,not moving and localAction('highlight',{index=index,route=route and not picking}) or nil,true,false)
+            if moving and index==selected then
+                f:rect(5,rowY,rowW,19,'yellow',true);f:center(5,rowY+6,rowW,label,'yellow')
+            elseif index==selected then f:rect(5,rowY,rowW,19,'cyan',true) end
+        elseif adding and index==#entries+1 then
+            -- Saved as a linked destination; without a writable destination disk the
+            -- pilot confirms adding it to the route only.
+            local plusAction=(ap.library or {}).writable and {type='ap_route_new'} or localAction('waypoint_review')
+            self:button(f,5,rowY,rowW,19,'+',plusAction,s,#entries<64)
         end
     end
-    if #entries>3 then
-        f:button(5,152,70,9,'PREV',localAction('list_page',{delta=-3}),true)
-        f:button(80,152,70,9,'NEXT',localAction('list_page',{delta=3,count=#entries}),true)
+    if scrolls then
+        local offset=self.listOffset or 0
+        for i,delta in ipairs({-1,1}) do
+            local y=88+(i-1)*33;local enabled,action
+            if moving then enabled=entries[moving.to+delta]~=nil;action=localAction('move_step',{delta=delta})
+            else enabled=delta<0 and offset>0 or delta>0 and offset<slots-3;action=localAction('list_page',{delta=delta,count=slots}) end
+            f:button(133,y,20,30,'',action,enabled)
+            local tone=enabled and 'white' or 'gray';local cy=y+15
+            f:line(138,delta<0 and cy+3 or cy-2,143,delta<0 and cy-2 or cy+3,tone)
+            f:line(143,delta<0 and cy-2 or cy+3,148,delta<0 and cy+3 or cy-2,tone)
+        end
     end
     if entry then
         f:text(168,88,'SELECTED '..(route and not picking and 'WAYPOINT' or 'DESTINATION'),'cyan',1,168)
         local commitType=route and not picking and 'ap_route_edit' or 'destination_edit'
-        f:button(168,99,168,13,'',localAction('edit',{key='name',label='NAME',value=entry.name,commit={type=commitType,index=selected,key='name'}}),live(s) and not picking)
+        f:button(168,99,168,13,'',localAction('edit',{key='name',label='NAME',value=entry.name,commit={type=commitType,index=selected,key='name'}}),live(s) and not picking and not moving)
         f:text(172,102,entry.name or '--','yellow',1,160)
         for i,key in ipairs({'x','z','altitude','cruiseSpeed'}) do
             local val=entry[key] or draft[key];local y=113+(i-1)*11
             f:text(168,y,({x='X',z='Z',altitude='ALT',cruiseSpeed='SPEED'})[key],'cyan')
-            f:button(216,y-2,119,11,'',localAction('edit',{key=key,label=key,value=val,commit={type=commitType,index=selected,key=key}}),live(s) and not picking)
+            f:button(216,y-2,119,11,'',localAction('edit',{key=key,label=key,value=val,commit={type=commitType,index=selected,key=key}}),live(s) and not picking and not moving)
             f:text(222,y,number(val,1),'yellow',1,110)
         end
     end
     if picking then
         f:button(5,175,159,15,'CANCEL',localAction('end_pick'),true)
         self:button(f,178,175,157,15,'ADD WAYPOINT',{type='ap_route_add',destinationIndex=selected},s,entry~=nil)
+    elseif moving then
+        -- CONFIRM sends the previewed position as one move; CANCEL restores the order.
+        if moving.to~=moving.from then self:button(f,5,162,138,15,'CONFIRM',{type='ap_route_move',index=moving.from,to=moving.to},s,true)
+        else f:button(5,162,138,15,'CONFIRM',localAction('move_end'),true) end
+        f:button(150,162,52,15,'EDIT',nil,false)
+        f:button(209,162,66,15,'REMOVE',nil,false)
+        f:button(282,162,53,15,'CANCEL',localAction('move_end'),true)
+        self:engageButton(f,179,'START ROUTE',localAction('unavailable'),s,false,'CONFIRM OR CANCEL THE MOVE')
     elseif route then
         f:button(5,162,138,15,'ADD FROM SAVED',localAction('pick'),true)
         f:button(150,162,52,15,'EDIT',localAction('edit_selected',{route=true}),entry~=nil)
         self:button(f,209,162,66,15,'REMOVE',{type='ap_route_remove',index=selected},s,entry~=nil)
-        for i,delta in ipairs({-1,1}) do
-            local x=282+(i-1)*29
-            self:button(f,x,162,24,15,'',{type='ap_route_move',index=selected,direction=delta},s,entries[selected+delta]~=nil)
-            f:line(x+7,delta<0 and 171 or 166,x+12,delta<0 and 166 or 171,'white');f:line(x+12,delta<0 and 166 or 171,x+17,delta<0 and 171 or 166,'white')
-        end
-        self:button(f,5,179,330,15,'START ROUTE',{type='ap_route_engage'},s,#entries>0)
+        f:button(282,162,53,15,'MOVE',localAction('move_start'),entry~=nil and #entries>1)
+        self:engageButton(f,179,'START ROUTE',{type='ap_route_engage'},s,#entries>0,'ROUTE HAS NO WAYPOINTS')
     else
         self:button(f,5,162,104,15,'ADD',{type='destination_save'},s,(ap.library or {}).writable and draft.x~=nil and draft.z~=nil)
         f:button(116,162,104,15,'EDIT',localAction('edit_selected'),entry~=nil)
         self:button(f,227,162,108,15,'REMOVE',{type='destination_delete',index=selected},s,entry~=nil and (ap.library or {}).writable)
-        self:button(f,5,179,330,15,'GO TO',{type='ap_saved_engage',index=selected},s,entry~=nil)
+        self:engageButton(f,179,'GO TO',{type='ap_saved_engage',index=selected},s,entry~=nil,'NO SAVED DESTINATIONS')
     end
 end
 
@@ -455,12 +569,12 @@ local settingsGroups={
         {'ALTITUDE SELECTOR','INPUT ALTITUDE'},{'STRAFE SETTINGS','STRAFE SETTINGS'},{'GENERAL LIMITS','GENERAL LIMITS'}},
     PID={{'ALTITUDE PID / LIMITS','ALT PID'},{'VERTICAL SPEED PID','VS PID'},
         {'ACTUATOR / HOVER / TRIM','LIMITS'},{'STARTUP SHAPING','STARTUP'},{'TRIM PID','TRIM PID'},{'BOUNDED TESTS','TUNING'}},
-    NAV={{'DIGITAL ANCHOR','ANCHOR'},{'ANCHOR SETTINGS','NAV ANCHOR'},{'AUTOPILOT SETTINGS','NAV AUTOPILOT'}},
+    NAV={{'ANCHOR SETTINGS','NAV ANCHOR'},{'AUTOPILOT SETTINGS','NAV AUTOPILOT'}},
     ['PROP PID']={{'SPEED PID','PROP SPEED PID'},{'ACCELERATION PID','PROP ACCEL PID'},{'HEADING PID','PROP YAW PID'}},
 }
 local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENERAL',PROPULSION='GENERAL',MAINTENANCE='GENERAL',
     ISSUES='GENERAL',DEBUG='GENERAL',SYSTEMS='GENERAL',['PROP PID']='PROPULSION',['PROP LIMITS']='PROPULSION',
-    ['GENERAL LIMITS']='TARGET',ANCHOR='NAV',['TRIM PID']='PID',['SEL HEADING']='TARGET',['SEL THROTTLE']='TARGET',['INPUT ALTITUDE']='TARGET',['STRAFE SETTINGS']='TARGET',
+    ['GENERAL LIMITS']='TARGET',['TRIM PID']='PID',['SEL HEADING']='TARGET',['SEL THROTTLE']='TARGET',['INPUT ALTITUDE']='TARGET',['STRAFE SETTINGS']='TARGET',
     ['ALT PID']='PID',['VS PID']='PID',LIMITS='PID',STARTUP='PID',TUNING='PID',['NAV ANCHOR']='NAV',['NAV AUTOPILOT']='NAV',
     ['PROP SPEED PID']='PROP PID',['PROP ACCEL PID']='PROP PID',['PROP YAW PID']='PROP PID'}
 -- Summary: Paint existing settings as grouped buttons or paged bounded values.
@@ -483,13 +597,6 @@ function UI:settings(f,s)
         for i=1,8 do f:text(5,51+(i-1)*15,faults[(self.settingsOffset or 0)+i] or (i==1 and 'STATUS CLEAR' or ''),#faults>0 and 'yellow' or 'green',1,330) end
         self.settingsPageSize=8
         if #faults>8 then f:button(178,175,157,15,'NEXT',localAction('settings_page',{count=#faults}),true) end
-    elseif sub=='ANCHOR' then
-        local anchor=s.anchorControl or {}
-        f:center(5,57,330,anchor.active and 'POSITION HOLD ACTIVE' or 'POSITION HOLD OFF',anchor.active and 'purple' or 'gray')
-        f:center(5,82,330,'X '..number((anchor.point or {}).x,1)..' Z '..number((anchor.point or {}).z,1),'white')
-        f:center(5,105,330,'SPEED '..number(anchor.horizontalSpeed,1)..' B/S','white')
-        self:button(f,5,137,330,24,anchor.active and 'RELEASE ANCHOR' or 'ENGAGE ANCHOR',
-            {type=anchor.active and 'anchor_cancel' or 'anchor_engage'},s,anchor.active or anchor.available)
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)
@@ -603,7 +710,7 @@ function UI:review(f,s,now)
     local review=self.reviewKind;local stop=s.systemsStopReview;local maintenance=(s.maintenance or {}).review;local tuning=(s.tuning or {}).review
     if self.killReview and now-self.killReview>UI.KILL_REVIEW_SECONDS then self.killReview=nil end
     if not self.killReview and not review and not stop and not maintenance and not tuning then return false end
-    f.regions={};f:rect(5,48,332,137,'black');f:rect(5,48,332,137,'gray',true)
+    f.regions={};f:rect(5,48,332,148,'black');f:rect(5,48,332,148,'gray',true)
     local title,lines,confirm,cancel,danger
     if self.killReview then
         title='CONFIRM EMERGENCY LIFT KILL';danger=true
@@ -622,6 +729,12 @@ function UI:review(f,s,now)
     elseif tuning then
         title='CONFIRM BOUNDED PID TEST';lines={{'MODE '..tostring(tuning.mode),'white'},{'DIRECTION '..tostring(tuning.direction),'white'}}
         confirm={type='tuning_confirm',token=tuning.token};cancel={type='tuning_cancel'}
+    elseif review=='waypoint' then
+        title='WAYPOINT NOT SAVED AS DESTINATION'
+        lines={{tostring(((s.autopilot or {}).library or {}).reason or 'DESTINATION DISK UNAVAILABLE'),'yellow'},
+            {'The new waypoint is added to this route only.','white'},
+            {'It will not appear in saved destinations.','white'}}
+        confirm={type='ap_route_new',routeOnly=true};cancel=localAction('close_review')
     else
         title='RESET LEVELING';lines={{'LEARNED ROLL '..number((s.trimControl or {}).coarseSteamTrimRoll,2,true),'white'},
             {'LEARNED PITCH '..number((s.trimControl or {}).coarseSteamTrimPitch,2,true),'white'}}
@@ -638,7 +751,13 @@ end
 function UI:draw(snapshot)
     local s=type(snapshot)=='table' and snapshot or {};self.page=s.page or self.page
     if not ({FLIGHT=true,NAV=true,SHIP=true,SETTINGS=true})[self.page] then self.page='FLIGHT' end
-    local now=os.clock();local f=P.new();self:header(f,s)
+    local now=os.clock()
+    -- Successful local saves are transient; errors keep their existing visibility.
+    if self.settingsNotice=="DISPLAY PREFERENCE SAVED" and self.settingsNoticeUntil and now>=self.settingsNoticeUntil then
+        self.settingsNotice=nil
+        self.settingsNoticeUntil=nil
+    end
+    local f=P.new();self:header(f,s)
     if self.page=='NAV' and (s.autopilot or {}).active then self.editor=nil end
     if self.editor then self:keyboard(f,s)
     elseif disassembled(s) and self.page~='SETTINGS' then
@@ -679,12 +798,21 @@ end
 function UI:activate(a,s)
     local kind=a.localAction
     if kind=='page' then
-        self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil
+        -- Leaving a page drops its open edit and any waypoint MOVE preview.
+        self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil;self.moving=nil
+        self.unavailableNotice=nil
         return {type='page',page=a.page}
     elseif kind=='systems' then self.systemsMenu=not self.systemsMenu
     elseif kind=='ship' then self.shipView=a.view
-    elseif kind=='nav_section' then self.navSection=a.view;self.listOffset=0
-    elseif kind=='nav_mode' then self.navMode=a.mode;self.listOffset=0;self.addFromSaved=nil
+    elseif kind=='nav_section' then self.navSection=a.view;self.listOffset=0;self.moving=nil
+    elseif kind=='nav_mode' then self.navMode=a.mode;self.listOffset=0;self.addFromSaved=nil;self.moving=nil
+    elseif kind=='move_start' then
+        local playlist=(s.autopilot or {}).playlist or {};local index=self.selectedWaypoint
+        if playlist[index] and #playlist>1 then self.moving={from=index,to=index,count=#playlist,name=playlist[index].name} end
+    elseif kind=='move_step' then
+        local m=self.moving
+        if m then m.to=math.max(1,math.min(m.count,m.to+a.delta)) end
+    elseif kind=='move_end' then self.moving=nil
     elseif kind=='settings' then self.settingsView=a.view;self.settingsOffset=0
     elseif kind=='settings_page' then local offset=(self.settingsOffset or 0)+(self.settingsPageSize or 6);self.settingsOffset=offset>=a.count and 0 or offset
     elseif kind=='highlight' then if a.route then self.selectedWaypoint=a.index else self.selectedDestination=a.index end
@@ -701,12 +829,15 @@ function UI:activate(a,s)
     elseif kind=='key' then return self:editorKey(a.key)
     elseif kind=='kill_review' then if allowed(s,{type='emergency_kill_lift'}) then self.killReview=os.clock();self.systemsMenu=nil end
     elseif kind=='level_review' then self.reviewKind='level';self.systemsMenu=nil
+    elseif kind=='waypoint_review' then if allowed(s,{type='ap_route_new'}) then self.reviewKind='waypoint';self.systemsMenu=nil end
     elseif kind=='close_review' then self.reviewKind=nil;self.killReview=nil
     elseif not kind then
         if not allowed(s,a) then self.actionNotice='ACTION UNAVAILABLE';return nil end
         self.systemsMenu=nil;self.killReview=nil;self.reviewKind=nil
         if a.type=='ap_route_add' then self.addFromSaved=nil;self.listOffset=0 end
-        if a.type=='ap_route_move' then self.selectedWaypoint=a.index+a.direction end
+        -- Select the new waypoint once the core's updated route arrives.
+        if a.type=='ap_route_new' then self.newWaypoint={index=#((s.autopilot or {}).playlist or {})+1,at=os.clock()} end
+        if a.type=='ap_route_move' then self.selectedWaypoint=a.to or a.index+a.direction;self.moving=nil end
         self.actionNotice=nil
         return copy(a)
     end
@@ -722,7 +853,12 @@ function UI:touch(x,y,s)
     for i=#self.regions,1,-1 do
         local r=self.regions[i]
         if px>=r.x and px<r.x+r.w and py>=r.y and py<r.y+r.h then
-            if not r.enabled then self.actionNotice='ACTION UNAVAILABLE';return nil end
+            if not r.enabled then
+                self.actionNotice='ACTION UNAVAILABLE'
+                -- START ROUTE / GO TO show their reason on the button (UI:engageButton).
+                if r.unavailable then self.unavailableNotice={label=r.unavailable.label,text=r.unavailable.text,at=os.clock()} end
+                return nil
+            end
             local action=self:activate(r.action,s or {})
             if action and not action.localAction and action.type~='page' and action.type~='display_setting' and not allowed(s or {},action) then return nil end
             return action

@@ -1,4 +1,5 @@
 local Mathx = require("avionics.mathx")
+local Media = require("avionics.media")
 -- Section: Destination library | Mounted-media validation, listing and accepted edits.
 -- Portable destination library. Never owns flight intent or arbitrary paths.
 local Library={}
@@ -30,20 +31,11 @@ function Library.new(deps)
     return setmetatable({fs=deps.fs or fs,json=deps.json or textutils,peripheral=deps.peripheral or peripheral,
         disk=deps.disk or disk,entries={},available=false},{__index=Library})
 end
--- Summary: Resolve the removable-media path used by the destination library.
+-- Summary: Select destination media independently of debug and installer disks.
+-- Returns the unique matching purpose disk, or a single unassigned disk for a
+-- new library. Multiple matching choices remain an explicit selection error.
 function Library:mount()
-    local p=self.peripheral;local d=self.disk
-    if not p or type(p.getNames)~="function" or not d or type(d.getMountPath)~="function" then return nil,"DESTINATION DISK DRIVE UNAVAILABLE" end
-    local found
-    for _,name in ipairs(p.getNames()) do
-        local ok,mount=pcall(d.getMountPath,name)
-        if ok and type(mount)=="string" then
-            if found then return nil,"MULTIPLE DISKS; LEAVE ONE DESTINATION DISK INSERTED" end
-            found={name=name,path=mount,id=type(d.getID)=="function" and d.getID(name) or nil}
-        end
-    end
-    if not found then return nil,"INSERT A DESTINATION DISK" end
-    return found
+    return Media.select(self,"destinations")
 end
 -- Summary: Read and validate a saved destination file from mounted media.
 function Library:read(path)
@@ -72,6 +64,11 @@ function Library:scan()
         local ok,result,why=pcall(self.read,self,self.path..".bak")
         if not ok or not result then self.reason=why or tostring(result);return false,self.reason end
         value=result
+    end
+    -- Existing validated content establishes the disk purpose. Merely browsing
+    -- a blank disk must not claim it before a recording can use it.
+    if self.fs.exists(self.path) or self.fs.exists(self.path..".bak") then
+        Media.autoLabel(self,mount,"destinations")
     end
     self.document=copy(value);self.entries=copy(value.destinations);self.available=true
     self.writable=not self.fs.isReadOnly(mount.path)
@@ -122,6 +119,7 @@ function Library:change(operation,index,entry)
         if self.fs.exists(backup) then self.fs.delete(backup) end
     end)
     if not ok then self:refresh();return false,"DESTINATION SAVE FAILED: "..tostring(issue) end
+    Media.autoLabel(self,expected,"destinations")
     self.entries=nextEntries;return true,"DESTINATION LIBRARY SAVED"
 end
 function Library:snapshot(now)

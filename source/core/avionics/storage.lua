@@ -335,8 +335,8 @@ function Storage.validateConfig(config)
         if thrust.enabled then
             if thrust.limits_verified~=true or thrust.mapping_verified~=true or
                 not finite(thrust.command_ttl_seconds) then return false,"enabled thrust requires verified limits/mapping and a command TTL" end
-            if not finite(thrust.direct_max_request) then
-                return false,"enabled thrust requires direct_max_request; RPM limits do not set controller maxLevel"
+            if not Registry.primaryDriveLimit(thrust) then
+                return false,"enabled thrust requires primary_max_rpm; RPM limits do not set controller maxLevel"
             end
         end
         if thrust.direct_rpm_verified and not thrust.primary_rpm_limits then
@@ -542,13 +542,11 @@ end
 function Storage.loadConfig(path, dependencies)
     local config, reason = Storage.readJson(path or "avionics/config.json", dependencies)
     if not config then return nil, reason end
+    config,reason=require("avionics.app_identity").normalize(config)
+    if not config then return nil,reason end
     local ok, invalid = Storage.validateConfig(config)
     if not ok then return nil, "invalid core configuration: " .. tostring(invalid) end
-    if config.thrust then
-        config.thrust.primary_max_rpm=config.thrust.primary_max_rpm or
-            math.max(1,math.floor((config.thrust.direct_max_request or .25)*256+.5))
-        config.thrust.direct_max_request=config.thrust.primary_max_rpm/256
-    end
+    Registry.normalizePrimaryLimit(config.thrust, 64)
     local control=config.altitude_control
     if control then
         if control.startup_max_vertical_speed==nil then
@@ -788,6 +786,8 @@ end
 function Storage.saveConfigChanges(path,memory,changes,dependencies)
     local disk,reason=Storage.readJson(path,dependencies)
     if not disk then return false,"CONFIG FILE UNREADABLE; NOT SAVED: "..tostring(reason) end
+    disk,reason=require("avionics.app_identity").normalize(disk)
+    if not disk then return false,"CONFIG IDENTITY INVALID; NOT SAVED: "..tostring(reason) end
     local valid,invalid=Storage.validateConfig(disk)
     if not valid then
         return false,"CONFIG FILE ON DISK IS INVALID ("..tostring(invalid).."); FIX IT BEFORE SAVING SETTINGS"
@@ -818,6 +818,7 @@ function Storage.saveConfigChanges(path,memory,changes,dependencies)
     end
     local ok,why=Storage.validateConfig(disk)
     if not ok then return false,why end
+    Registry.normalizePrimaryLimit(disk.thrust, 64)
     local written,writeReason=Storage.writeJson(path,disk,dependencies)
     if not written then return false,writeReason end
     return true,nil,differed

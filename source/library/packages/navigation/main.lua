@@ -138,14 +138,14 @@ local priority={emergency_kill_lift=true,systems_stop=true,systems_stop_confirm=
 local shortLife={emergency_kill_lift=true,disarm_lift_kill=true,restart_systems=true,
     start_systems=true,recover_systems=true,level_reset=true,systems_stop=true,systems_stop_confirm=true,
     maintenance_confirm=true,maintenance_override=true,tuning_confirm=true,altitude_engage=true,
-    anchor_engage=true,ap_engage=true,ap_saved_engage=true,ap_route_engage=true,propulsion_enable=true,ap_current=true,destination_save=true}
+    anchor_engage=true,ap_engage=true,ap_saved_engage=true,ap_route_engage=true,propulsion_enable=true,ap_current=true,ap_route_new=true,destination_save=true}
 local function coalesceKey(action)
     if action.type=="setting_update" and type(action.key)=="string" then return "setting:"..action.key end
     if action.type=="cockpit_mode" and type(action.axis)=="string" then return "mode:"..action.axis end
     if action.type=="destination_select" then return "destination_select" end
 end
-function Requests.new(coreID,protocol,boot,timeout)
-    return setmetatable({coreID=coreID,protocol=protocol,boot=boot,timeout=timeout,
+function Requests.new(coreId,protocol,boot,timeout)
+    return setmetatable({coreId=coreId,protocol=protocol,boot=boot,timeout=timeout,
         queue={},records={},order={},sequence=0,limit=8},Requests)
 end
 function Requests:remember(entry)
@@ -213,13 +213,13 @@ function Requests:step(receiver,now,epoch,send)
     e.status="PENDING";e.attempts=e.attempts+1
     e.reason=e.attempts>1 and "WAITING FOR CORE; RETRYING" or "WAITING FOR CORE"
     e.nextSend=now+math.min(5,2^(e.attempts-1))
-    local ok,sent=pcall(send,self.coreID,{v=1,kind="bridge_request",session=e.session,boot=e.boot,
+    local ok,sent=pcall(send,self.coreId,{v=1,kind="bridge_request",session=e.session,boot=e.boot,
         seq=e.seq,expiresAt=e.expiresAt,action=e.action},self.protocol)
     if not ok or sent~=true then e.reason="WAITING FOR CORE LINK" end
 end
 function Requests:ack(sender,message,protocol,receiver,now)
     local e=type(message)=="table" and self.records[message.seq] or nil
-    if not bridgeAckMatches(sender,protocol,message,self.coreID,self.protocol,receiver,e,self.timeout,now) then return false end
+    if not bridgeAckMatches(sender,protocol,message,self.coreId,self.protocol,receiver,e,self.timeout,now) then return false end
     e.status=message.accepted==true and "ACCEPTED" or "REJECTED";e.reason=message.reason
     if self.active==e then self.active=nil end
     return true
@@ -246,11 +246,11 @@ local config,issue=Storage.loadConfig("/avionics/config.json")
 if not config then error(issue,0) end
 local install=config.install
 local function validID(value) return type(value)=="number" and value>=0 and value==math.floor(value) and value<math.huge end
-if config.role~="navigator" or not validID(config.core_id) or os.getComputerID()~=config.computer_id or os.getComputerLabel()~=config.label then
+if config.role~="navigator" or not validID(config.app_core_id) or os.getComputerID()~=config.computerId or os.getComputerLabel()~=config.label then
     error("Navigator identity does not match its installed registry entry",0)
 end
 if type(install)~="table" or install.packageId~="amaryllis.navigator" or install.role~="navigator" or
-    install.computerID~=os.getComputerID() or not validID(install.coreID) or install.coreID~=config.core_id or
+    install.installer_computer_id~=os.getComputerID() or not validID(install.installer_core_id) or install.installer_core_id~=config.app_core_id or
     type(install.version)~="number" or install.version<2 or install.version~=math.floor(install.version) then
     error("Navigator install receipt is invalid",0)
 end
@@ -260,12 +260,12 @@ local settings,notice=Storage.loadSettings("/avionics/data/settings.json")
 if not settings then error(notice,0) end
 if notice then print(notice) end
 local page=settings.display_page
-local receiver=Receiver.new(config.core_id,config.status_timeout_seconds,config.status_max_entries)
+local receiver=Receiver.new(config.app_core_id,config.status_timeout_seconds,config.status_max_entries)
 local receiveIssue
 -- Summary: Reconcile the current role identity with a trusted registry announcement.
 local function syncRegistry()
     local registry=os.__amaryllisFleetRegistry
-    local entry=type(registry)=="table" and registry.coreID==config.core_id and
+    local entry=type(registry)=="table" and registry.coreID==config.app_core_id and
         type(registry.computers)=="table" and registry.computers[config.role] or nil
     if type(entry)=="table" and entry.id==os.getComputerID() and entry.label==config.label and
         os.getComputerLabel()==config.label then
@@ -275,10 +275,10 @@ end
 local renderer,monitorName,lastIssue
 -- Role health reports travel over onboard rednet, independently of diagnostics.
 local heartbeatSeq,nextHeartbeat=0,0
-local heartbeatBoot=tostring(config.computer_id).."-"..string.format("%.0f",os.epoch and os.epoch("utc") or os.clock()*1000)
-local requests=Requests.new(config.core_id,config.protocol,heartbeatBoot,config.status_timeout_seconds)
+local heartbeatBoot=tostring(config.computerId).."-"..string.format("%.0f",os.epoch and os.epoch("utc") or os.clock()*1000)
+local requests=Requests.new(config.app_core_id,config.protocol,heartbeatBoot,config.status_timeout_seconds)
 local function requestEpoch() return os.epoch("utc")/1000 end
-local restartContext={coreId=config.core_id,targetLabel=os.getComputerLabel(),nodeBoot=heartbeatBoot,
+local restartContext={coreId=config.app_core_id,targetLabel=os.getComputerLabel(),nodeBoot=heartbeatBoot,
     getSession=function()
         if receiver.at and os.clock()>=receiver.at and os.clock()-receiver.at<=config.status_timeout_seconds then return receiver.session end
         return nil
@@ -335,11 +335,17 @@ local function dispatch(action)
         local ok,reason=Storage.saveSettings(candidate,"/avionics/data/settings.json")
         if ok then settings=candidate;page=settings.display_page
         elseif action.type=="page" then page=action.page end
-        if renderer then renderer.settingsNotice=ok and "DISPLAY PREFERENCE SAVED" or ("NOT SAVED: "..tostring(reason)) end
+        if renderer then
+            renderer.settingsNotice=ok and "DISPLAY PREFERENCE SAVED" or ("NOT SAVED: "..tostring(reason))
+            renderer.settingsNoticeUntil=ok and (os.clock()+30) or nil
+        end
         if not ok then print("Bridge preferences: "..tostring(reason)) end
     else
         local ok,reason=requests:enqueue(action,receiver,os.clock(),requestEpoch())
-        if renderer then renderer.settingsNotice=not ok and reason or nil end
+        if renderer then
+            renderer.settingsNotice=not ok and reason or nil
+            renderer.settingsNoticeUntil=nil
+        end
         requests:step(receiver,os.clock(),requestEpoch(),rednet.send)
     end
 end
@@ -355,7 +361,7 @@ while true do
     if event=="terminate" then if renderer and renderer.close then renderer:close() end;return
     elseif event=="rednet_message" then
         restartContext.session=restartContext.getSession()
-        if Console.acceptRegistry(a,b,c,config.role,os.getComputerID(),config.core_id) then
+        if Console.acceptRegistry(a,b,c,config.role,os.getComputerID(),config.app_core_id) then
             syncRegistry()
         elseif handleRestart(a,b,c,restartContext,rednet.send,os.reboot) then
             -- Accepted restart requests reboot after their acknowledgement.
@@ -382,7 +388,7 @@ while true do
         draw(); timer=os.startTimer(0.2)
         if receiver.session and os.clock()>=nextHeartbeat then
             heartbeatSeq=math.min(heartbeatSeq+1,2147483647)
-            pcall(rednet.send,config.core_id,{v=1,kind="subsystem_status",session=receiver.session,
+            pcall(rednet.send,config.app_core_id,{v=1,kind="subsystem_status",session=receiver.session,
                 boot=heartbeatBoot,seq=heartbeatSeq,label=config.label,role="bridge",
                 coreDataFresh=not receiver:snapshot(os.clock(),page).displayStale,
                 monitorAttached=renderer~=nil},config.protocol)

@@ -18,7 +18,7 @@ local function loadConfig()
     if not ok or type(value) ~= "table" then
         error("Could not decode /avionics/config.json: " .. tostring(value), 0)
     end
-    return value
+    return assert(require("avionics.app_identity").normalize(value))
 end
 
 local config = loadConfig()
@@ -46,13 +46,13 @@ local function validID(value)
     return type(value) == "number" and value >= 0 and value == math.floor(value)
         and value < math.huge
 end
-if not allowedRoles[config.role] or not validID(config.coreId) then
+if not allowedRoles[config.role] or not validID(config.app_core_id) then
     error("Heading config must use a registered heading role and valid core ID", 0)
 end
 
 if type(install) ~= "table" or install.packageId ~= "amaryllis.heading." .. tostring(config.display == "center" and "main" or config.display)
-    or install.role ~= config.role or install.computerID ~= os.getComputerID() or not validID(install.coreID)
-    or install.coreID ~= config.coreId or type(install.version) ~= "number" or install.version < 2
+    or install.role ~= config.role or install.installer_computer_id ~= os.getComputerID() or not validID(install.installer_core_id)
+    or install.installer_core_id ~= config.app_core_id or type(install.version) ~= "number" or install.version < 2
     or install.version ~= math.floor(install.version) then
     error("Heading install receipt is invalid", 0)
 end
@@ -68,7 +68,7 @@ local registryIdentity
 -- Summary: Reconcile the current role identity with a trusted registry announcement.
 local function syncRegistry()
     local registry=os.__amaryllisFleetRegistry
-    local entry=type(registry)=="table" and registry.coreID==config.coreId and
+    local entry=type(registry)=="table" and registry.coreID==config.app_core_id and
         type(registry.computers)=="table" and registry.computers[config.role] or nil
     local key
     if type(entry)=="table" and entry.id==os.getComputerID() and entry.label==install.label and
@@ -91,7 +91,8 @@ local roleForDisplay = { center = "heading-main", right = "heading-right", left 
 if roleForDisplay[config.display] ~= config.role then
     error("Display role does not match its package role", 0)
 end
-if config.computerLabel ~= install.label or install.label ~= os.getComputerLabel() then
+local currentLabel=os.getComputerLabel()
+if config.label ~= install.label or install.label ~= currentLabel then
     error("Configured computer label does not match the active registry receipt", 0)
 end
 if config.protocol ~= "amaryllis.v1" then error("Unsupported status protocol", 0) end
@@ -106,10 +107,6 @@ end
 local textScale = config.textScale or 0.5
 if not finite(textScale) or textScale < 0.5 or textScale > 5 or (textScale * 2) % 1 ~= 0 then
     error("Monitor textScale must be a half-step from 0.5 through 5", 0)
-end
-local currentLabel = os.getComputerLabel and os.getComputerLabel()
-if config.computerLabel and currentLabel ~= config.computerLabel then
-    error("Computer label does not match config.json", 0)
 end
 
 local function safeRestartToken(value)
@@ -189,6 +186,11 @@ end
 -- Summary: Replace characters outside printable ASCII and the allowed glyphs with "?".
 local function safeText(value)
     return table.concat(GLYPH.cells(value))
+end
+-- Shared AP title; core's displayState (FINAL on final approach) keeps every
+-- status display in agreement. Older cores send only state.
+local function apTitle(ap)
+    return "AP - "..safeText(ap.displayState or ap.state or "ACTIVE")
 end
 -- Summary: Return the number of monitor cells the text occupies.
 function GLYPH.width(text)
@@ -643,7 +645,7 @@ local function drawHorizontalHeading(snapshot,width,height)
     local selected=ap or (snapshot.effectiveModes or snapshot.modes or {}).heading=="SEL"
     local current=not recovering and sensorValid(vessel,"heading") and angle(vessel.heading) or nil
     local target=selected and angle(ap and ap.requestedHeading or targets.heading) or nil
-    local title=ap and ("AP - "..safeText(ap.state or "ACTIVE")) or (selected and "SEL HDG" or "")
+    local title=ap and apTitle(ap) or (selected and "SEL HDG" or "")
     put(surface,1,1,string.sub(title,1,width),recovering and "yellow" or "cyan")
     local name=ap and safeText(ap.destinationName or "DESTINATION") or "AMARYLLIS"
     local available=width-#title-2
@@ -1148,7 +1150,7 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
     local speedLeft = speedColumn and math.floor(width * 0.80) or width
     local left, right = margin, split - 10 * small
     local middle = math.floor((left + right) / 2)
-    local title = ap and ("AP - " .. safeText(ap.state or "ACTIVE")) or
+    local title = ap and apTitle(ap) or
         (modes.heading == "SEL" and "SEL HDG" or "")
     Pixel.text(image, margin, 2 * small, title, recovering and 4 or 9, small, nil, split - 2 * margin)
     Pixel.rect(image, margin, 11 * small, width - 2 * margin, 1, 7)
@@ -1298,7 +1300,7 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
         -- AP owns the complete header while active; clear the individual mode
         -- labels after column placement and retain the continuous divider.
         Pixel.rect(image, 0, 0, width, 11 * small, 15)
-        Pixel.text(image, width / 2, 2 * small, "AP - " .. safeText(ap.state or "ACTIVE"),
+        Pixel.text(image, width / 2, 2 * small, apTitle(ap),
             commandIndex, small, "center", width - 2 * margin)
     end
     -- Open only the heading section's lower divider for route deviation.
@@ -1659,7 +1661,7 @@ local function sanitizeSnapshot(state)
         for _,key in ipairs({"distance","crossTrack","cruiseSpeed","requestedSpeed","requestedHeading"}) do
             result.autopilot[key]=cleanNumber(ap[key])
         end
-        for _,key in ipairs({"state","reason"}) do
+        for _,key in ipairs({"state","displayState","reason"}) do
             if type(ap[key])=="string" then result.autopilot[key]=string.sub(safeText(ap[key]),1,160) end
         end
         local route=type(ap.route)=="table" and ap.route or {}
@@ -1783,7 +1785,7 @@ end
 
 -- Summary: Validate and cache a fresh status packet from the configured core.
 local function acceptStatus(sender, message)
-    if sender ~= config.coreId or type(message) ~= "table" or
+    if sender ~= config.app_core_id or type(message) ~= "table" or
         message.v ~= 1 or message.kind ~= "display_status" or
         type(message.state) ~= "table" then
         return false
@@ -1866,7 +1868,7 @@ local function run()
     local heartbeatSeq,nextHeartbeat=0,0
     local heartbeatBoot=tostring(config.computerId).."-"..
         string.format("%.0f",os.epoch and os.epoch("utc") or os.clock()*1000)
-    local restartContext={coreId=config.coreId,targetLabel=currentLabel,nodeBoot=heartbeatBoot,
+    local restartContext={coreId=config.app_core_id,targetLabel=currentLabel,nodeBoot=heartbeatBoot,
         getSession=function()
             local _,fresh=displaySnapshot(os.clock())
             if fresh then return activeSession end
@@ -1877,8 +1879,8 @@ local function run()
         if event == "rednet_message" then
             local sender, message, receivedProtocol = first, second, third
             restartContext.session=restartContext.getSession()
-            if sender==config.coreId and receivedProtocol=="amaryllis.v1" and type(message)=="table" and message.kind=="fleet_registry" then
-                Console.acceptRegistry(sender,message,receivedProtocol,config.role,os.getComputerID(),config.coreId)
+            if sender==config.app_core_id and receivedProtocol=="amaryllis.v1" and type(message)=="table" and message.kind=="fleet_registry" then
+                Console.acceptRegistry(sender,message,receivedProtocol,config.role,os.getComputerID(),config.app_core_id)
                 syncRegistry()
             elseif handleRestart(sender,message,receivedProtocol,restartContext,rednet.send,os.reboot) then
                 -- The acknowledgement is sent before the accepted request reboots.
@@ -1897,8 +1899,8 @@ local function run()
             -- sensor validity. Core uses its own receipt time for expiry.
             if activeSession and os.clock()>=nextHeartbeat then
                 heartbeatSeq=math.min(heartbeatSeq+1,2147483647)
-                pcall(rednet.send,config.coreId,{v=1,kind="subsystem_status",session=activeSession,
-                    boot=heartbeatBoot,seq=heartbeatSeq,label=config.computerLabel,role="heading",
+                pcall(rednet.send,config.app_core_id,{v=1,kind="subsystem_status",session=activeSession,
+                    boot=heartbeatBoot,seq=heartbeatSeq,label=config.label,role="heading",
                     coreDataFresh=fresh,monitorAttached=renderer~=nil},protocol)
                 nextHeartbeat=os.clock()+1
             end

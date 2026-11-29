@@ -6,10 +6,11 @@
     "/avionics/ui.lua",
     "/avionics/common/console.lua",
     "/avionics/diagnostics.lua",
-    "/avionics/pixels.lua"
+    "/avionics/pixels.lua",
+    "/avionics/app_identity.lua"
   ],
   "packageId": "amaryllis.navigator",
   "role": "navigator",
   "schemaVersion": 1,
-  "version": 13
+  "version": 14
 }

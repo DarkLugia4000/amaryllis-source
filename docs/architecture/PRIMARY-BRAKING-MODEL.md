@@ -112,13 +112,65 @@ does not prove that the physical setting remained unchanged. Counters and the
 last write trace are retained across profiles; compare their recorded epochs
 and profile identity with the current evaluation before attributing them.
 
-## Future measured shaft model
+## Measured propulsion chain
 
-TODO: Add timestamped primary shaft RPM to recordings. Replace the output
-triangle and fixed tail allowance with identified shaft decay and thrust
-response. Keep observed controller output, measured shaft state, and estimated
-physical thrust distinct. Do not substitute raw RPM directly for normalized
-output without identifying its speed/thrust relationship.
+Recorder build v158 records the main bearings as the primary computers read
+them (per side: getSpeed, getThrust summed over valid bearings, bearing count,
+status age and sequence). The chain (`source/core/avionics/propulsion_model.lua`)
+was fitted on 2026-11-28: thrust gain and lags from the one v158 run with bearing
+readings (`0-1795875910958`: a ramp and stops from 9.9 and 20.4 b/s), hull response
+and release rate also from runs `0-1795709962162` (v145) and `0-1795874433509`
+(v152). Run locations, the fit and the replay are in
+[PROPULSION-FIT.md](../diagnostics/PROPULSION-FIT.md), reproduced by
+`tools/propulsion_fit.py`.
+
+| Link | Fitted behaviour |
+| --- | --- |
+| Output to prop speed | immediate, about 256 × output |
+| Output to bearing thrust | first-order lag toward 1.22e6 × output: 1.5 s rising, 2.5 s falling |
+| Thrust to hull | acceleration 5.04e-6 × thrust − speed / 4.8 s |
+| Endpoint release | output falls at about 0.08 per second |
+
+Replaying the recorded output through the chain reproduces the six recorded stops
+with speed RMS 0.11–1.02 b/s up to 20 b/s (2.17 b/s at 29 b/s) and thrust within
+6–10%.
+The props themselves follow output at once; the lag the earlier output
+triangle and tail allowance covered is the bearings' thrust response.
+
+The recorded stops back up because reverse output is still applied when the
+brake releases: 0.28 b/s from 9.5 b/s, 0.93 from 9.9, 1.37–1.66 from 20 b/s.
+
+## Measured-thrust release
+
+When the bearing thrust sign is verified and the reading is at most 1.5 s old,
+the selected-zero brake decides its release from measured thrust and the
+output forecast above is not used. Each tick it projects the latest thrust
+reading forward by its age, then forecasts the end speed if output were
+released now: output winds to zero at 0.08/s, thrust follows with its lag, and
+drag acts, until output is zero and thrust is below 2e4. Once that end speed in
+the original travel direction is at most 0.3 b/s, it releases (the same coast
+latch and rearm threshold as above). The configured stop band still applies.
+
+The thrust sign is verified from the primaries' readings: three readings at
+|output| ≥ 0.15 whose thrust agrees in sign with output verify it, and three
+opposing readings withdraw it. Without a verified sign, or with a stale or
+missing reading, the output forecast stays in charge. `speedControl` reports
+`brakeModel` (THRUST or OUTPUT) and `brakeForecastEndBps`; recorder build v159
+adds them as `brake_model`, `brake_forecast_end_bps` and
+`prop_thrust_sign_verified`.
+
+Emulated against the chain (`tools/propulsion_fit.py --brake`), from the recorded
+stop speeds:
+
+| Stop from | Output forecast: distance, backup | Measured thrust: distance, backup |
+| ---: | ---: | ---: |
+| 10 b/s | 65 blocks, 0.55 b/s | 75 blocks, none |
+| 15 b/s | 115 blocks, 1.26 b/s | 138 blocks, none |
+| 20 b/s | 189 blocks, 0.93 b/s | 201 blocks, 0.11 b/s |
+| 29 b/s | 333 blocks, 2.03 b/s | 359 blocks, 0.05 b/s |
+
+She stops 10–26 blocks later and stays stopped. These are emulated results on
+a fitted model; a recorded stop on v159 confirms them.
 
 ## Validation scope
 

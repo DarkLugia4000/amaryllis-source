@@ -13,11 +13,11 @@ local Sources=require("avionics.vessel_sources")
 local Sampling=require("avionics.sampling")
 local Wire=require("avionics.state_wire")
 local StateUpdate=require("avionics.state_update")
-local cfg=assert(Storage.readJson("/avionics/config.json"))
-assert(cfg.role=="state" and cfg.computerID==os.getComputerID() and type(cfg.coreID)=="number","STATE INSTALL IDENTITY INVALID")
+local cfg=assert(require("avionics.app_identity").normalize(assert(Storage.readJson("/avionics/config.json"))))
+assert(cfg.role=="state" and cfg.computerId==os.getComputerID() and type(cfg.app_core_id)=="number","STATE INSTALL IDENTITY INVALID")
 assert(os.getComputerLabel()==cfg.label,"STATE LABEL DOES NOT MATCH INSTALL")
 local owner=tostring(os.epoch("utc")).."-"..math.random(1,2147483647)
-local boot=tostring(cfg.computerID).."-"..owner
+local boot=tostring(cfg.computerId).."-"..owner
 local reader,session,configTag,side,modem,pressureY
 local lastCoreAt
 local retired,retiredOrder={},{}
@@ -27,7 +27,7 @@ local frameError
 local scanRequested=true
 local workers={owner=owner,jobs={}}
 os.__amaryllisStateWorkers=workers
-os.__amaryllisIdentity={role="state",computerID=cfg.computerID,label=cfg.label,coreID=cfg.coreID,verified=true}
+os.__amaryllisIdentity={role="state",computerID=cfg.computerId,label=cfg.label,coreID=cfg.app_core_id,verified=true}
 local function now() return os.epoch("utc")/1000 end
 local timingOK,Timing=pcall(require,"avionics.cockpit_timing")
 local cockpitTiming
@@ -86,7 +86,7 @@ local function cockpitLines(r,at,width,height,selected)
     local used=r and r.inputs or {}
     local latest=r and (r.lastInputAttempt or r.inputs) or {}
     local progress=r and r.sampling and r.sampling.cockpit or {}
-    local rows={"COCKPIT READINGS / ama-state #"..cfg.computerID,
+    local rows={"COCKPIT READINGS / ama-state #"..cfg.computerId,
         clean(progress.phase or "WAITING FOR CORE").." | Used age "..(used.valid and age(used.at) or "--"),
         "Read age "..age(latest.at).." | Duration "..
             (type(latest.sampleDurationSeconds)=="number" and string.format("%.2fs",latest.sampleDurationSeconds) or "--"),
@@ -144,7 +144,7 @@ end
 local function findLink()
     local _,wired=Wire.localModems(peripheral)
     side,modem=nil,nil
-    local selected=Wire.chooseWired(wired,cfg.coreID)
+    local selected=Wire.chooseWired(wired,cfg.app_core_id)
     if selected then
         side,modem=selected.side,selected.modem
         local ok=pcall(modem.open,Wire.STATE_CHANNEL)
@@ -154,7 +154,7 @@ end
 -- Summary: Validate the wired core context and update the state reader configuration, node roster and pressure request.
 local function context(packet)
     if type(packet)~="table" or packet.protocol~=Wire.PROTOCOL or packet.kind~="state_context" or
-        packet.sender~=cfg.coreID or packet.target~=cfg.computerID or type(packet.session)~="string" or
+        packet.sender~=cfg.app_core_id or packet.target~=cfg.computerId or type(packet.session)~="string" or
         #packet.session<1 or #packet.session>128 or retired[packet.session] or type(packet.configTag)~="string" then return false end
     local ok,config=pcall(Wire.copy,packet.config)
     if not ok or type(config)~="table" then return false end
@@ -167,13 +167,13 @@ local function context(packet)
     end
     if not reader or configTag~=packet.configTag then
         reader=newReader(config);configTag=packet.configTag;scanRequested=true
-        print("State sensor configuration accepted from core #"..cfg.coreID)
+        print("State sensor configuration accepted from core #"..cfg.app_core_id)
     end
     local copied,nodes=pcall(Wire.copy,packet.nodes)
     if copied and type(nodes)=="table" then reader.nodes=nodes end
     if type(packet.pressureY)=="number" and packet.pressureY==packet.pressureY and math.abs(packet.pressureY)<20000000 then pressureY=packet.pressureY end
     lastCoreAt=os.clock()
-    os.__amaryllisCoreLink={coreID=cfg.coreID,session=session,receivedAt=lastCoreAt,timeout=10,transport="wired"}
+    os.__amaryllisCoreLink={coreID=cfg.app_core_id,session=session,receivedAt=lastCoreAt,timeout=10,transport="wired"}
     return true
 end
 -- Summary: Publish timestamped state frames and accept current core configuration.
@@ -206,13 +206,13 @@ local function network()
                 if modem and session then
                     sentAt=now()
                     local ok=pcall(modem.transmit,Wire.CORE_CHANNEL,Wire.STATE_CHANNEL,
-                        {protocol=Wire.PROTOCOL,kind="state_frame",sender=cfg.computerID,target=cfg.coreID,
+                        {protocol=Wire.PROTOCOL,kind="state_frame",sender=cfg.computerId,target=cfg.app_core_id,
                             session=session,boot=boot,seq=frameSeq,sentAt=sentAt,data=payload})
                     if not ok then modem=nil end
                 end
                 os.__amaryllisRuntime={running=true,publishedAt=os.clock(),sampling=reader.sampling,
                     networkState=networkState,faultSummary=not reachable and "CORE UNREACHABLE" or nil,
-                    snapshot={role="state",coreID=cfg.coreID,frameSeq=frameSeq,frameSentAt=sentAt,linked=modem~=nil and session~=nil,
+                    snapshot={role="state",coreID=cfg.app_core_id,frameSeq=frameSeq,frameSentAt=sentAt,linked=modem~=nil and session~=nil,
                         readers=reader.sampling,vessel=reader.vessel,inputs=reader.inputs,assembly=reader.assemblyTrack}}
             end
         end
@@ -268,7 +268,7 @@ local function sampleCockpit(r)
         input=Wire.inputFrame(sample)
         if traceRow then traceRow.seq=inputSeq end
         local ok=pcall(link.transmit,Wire.CORE_CHANNEL,Wire.STATE_CHANNEL,
-            {protocol=Wire.PROTOCOL,kind="cockpit_frame",sender=cfg.computerID,target=cfg.coreID,
+            {protocol=Wire.PROTOCOL,kind="cockpit_frame",sender=cfg.computerId,target=cfg.app_core_id,
                 session=session,boot=boot,seq=inputSeq,sentAt=sentAt,input=input})
         if cockpitTiming then pcall(cockpitTiming.sent,cockpitTiming,traceRow,sentAt,now(),ok) end
         if not ok and modem==link then modem=nil end
@@ -290,7 +290,7 @@ if shell and shell.openTab and multishell then
 end
 if rawget(_G,"__AMARYLLIS_STATE_TEST") then return {newReader=newReader,context=context,workers=workers,
     readOnlyPeripheral=readOnlyPeripheral,cockpitLines=cockpitLines,sampleCockpit=sampleCockpit} end
-print("ama-state #"..cfg.computerID.." read-only sensor module; waiting for wired core #"..cfg.coreID)
+print("ama-state #"..cfg.computerId.." read-only sensor module; waiting for wired core #"..cfg.app_core_id)
 if shell and shell.openTab and multishell then
     for _,name in ipairs({"cockpit","vessel","fallback","assembly","assembler","pressure","discovery"}) do
         local ok,tab=pcall(shell.openTab,"/avionics/state_reader.lua","worker",name,owner)

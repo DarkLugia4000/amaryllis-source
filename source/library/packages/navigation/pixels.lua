@@ -48,6 +48,9 @@ P.font={
     ["("]="00010/00100/01000/01000/01000/00100/00010",
     [")"]="01000/00100/00010/00010/00010/00100/01000",
 }
+P.font[',']='00000/00000/00000/00000/00110/00100/01000'
+P.font['^']='00100/01010/10001/00000/00000/00000/00000'
+P.font['_']='00000/00000/00000/00000/00000/00000/11111'
 P.font['|']='00100/00100/00100/00100/00100/00100/00100'
 P.font[';']='00000/00110/00110/00000/00110/00100/01000'
 P.font['%']='11001/11010/00100/01000/10110/00110/00000'
@@ -123,9 +126,10 @@ function P:envelope(x,y,w,h)
 end
 -- Summary: Draw a selectable action and retain its exact logical hit rectangle.
 function P:button(x,y,w,h,label,action,enabled,selected,danger)
- local color=danger and 'red' or selected and 'cyan' or 'gray'
+ -- Selected: dark gray on a white fill; danger: white on red; otherwise a gray outline.
+ local color=danger and 'red' or selected and 'white' or 'gray'
  self:rect(x,y,w,h,color,not selected and not danger)
- self:center(x,y+math.floor((h-7)/2),w,label,enabled==false and 'gray' or selected and 'black' or 'white')
+ self:center(x,y+math.floor((h-7)/2),w,label,(enabled==false or selected) and 'gray' or 'white')
  if action then self.regions[#self.regions+1]={x=x,y=y,w=w,h=h,action=action,enabled=enabled~=false} end
 end
 -- Summary: Paint the vessel's six-petal purple emblem on the disassembled page.
@@ -157,19 +161,23 @@ function P:flower(x,y)
  self:rect(x+23,y+23,2,2,4)
 end
 -- Summary: Paint chevron phase outlines and fill the current autopilot phase.
--- Reads the current phase, paints five chevrons and highlights its matching index.
-function P:phases(state)
- local selected=({ACQ=1,CAPTURE=2,CRUISE=3,DECEL=4,ARRIVED=5,ARRIVAL=5})[state]
- for i,label in ipairs({'ACQUIRE','CAPTURE','CRUISE','DECEL','ARRIVAL'}) do
-  local x=4+(i-1)*67;local active=i==selected
+-- Reads the current phase, paints four chevrons and highlights its matching index.
+-- Four route phases: ALIGN, ACCEL/CRUISE, DECEL/FINAL, ARRIVAL. The third reads FINAL
+-- during course guidance's final approach. The legacy model's ACQ and CAPTURE
+-- (navigation.autopilot.guidance_model 1) show as ALIGN.
+function P:phases(state,final)
+ local selected=({ALIGN=1,ACQ=1,CAPTURE=1,ACCEL=2,CRUISE=2,DECEL=3,ARRIVED=4,ARRIVAL=4})[state]
+ local third=final==true and state=='DECEL' and 'FINAL' or 'DECEL'
+ for i,label in ipairs({'ALIGN',state=='ACCEL' and 'ACCEL' or 'CRUISE',third,'ARRIVAL'}) do
+  local x=4+(i-1)*84;local active=i==selected
   if active then
    for yy=0,17 do
-    local inset=math.abs(yy-8);self:line(x+8-inset,24+yy,x+65-inset,24+yy,'purple')
+    local inset=math.abs(yy-8);self:line(x+8-inset,24+yy,x+82-inset,24+yy,'purple')
    end
   end
-  local points={{x,24},{x+59,24},{x+65,33},{x+59,41},{x,41},{x+6,33},{x,24}}
+  local points={{x,24},{x+76,24},{x+82,33},{x+76,41},{x,41},{x+6,33},{x,24}}
   for k=1,#points-1 do self:line(points[k][1],points[k][2],points[k+1][1],points[k+1][2],active and 'purple' or 'gray') end
-  self:center(x,29,66,label,active and 'black' or 'white')
+  self:center(x,29,83,label,active and 'black' or 'white')
  end
 end
 -- Summary: Scale a logical frame to monitor pixels and emit changed byte rows.

@@ -6,6 +6,7 @@
 - [State computer and cockpit telemetry](architecture/STATE_MODULE.md)
 - [Vessel sensor fallback](architecture/SENSOR_FALLBACK.md)
 - [Shared runtime values](architecture/RUNTIME-GLOBALS.md)
+- [Course route guidance](architecture/ROUTE-GUIDANCE.md)
 
 ## Installation
 

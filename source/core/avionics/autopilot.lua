@@ -7,6 +7,7 @@ local Library=require("avionics.destinations")
 local AP={}
 local NavigationSettings=require("avionics.navigation_settings")
 local Controls=require("avionics.controls")
+local RouteGuidance=require("avionics.route_guidance")
 local finite = Mathx.finite
 local function copy(v) if type(v)~="table" then return v end;local r={};for k,x in pairs(v) do r[k]=copy(x) end;return r end
 local clamp = Mathx.clamp
@@ -82,34 +83,17 @@ function AP:validPlaylist(entries)
     end
     return count==#entries
 end
--- Summary: Edit the saved playlist without changing an active route copy.
--- Add copies a saved destination, move swaps adjacent entries, and edit validates
--- a complete destination. Persistence succeeds before the new list is published.
-function AP:editPlaylist(io,controls,action)
-    local entries=copy(self.playlist)
-    local index=action.index
-    if action.type=="ap_route_add" then
-        self.library:refresh()
-        local saved=self.library.entries[action.destinationIndex]
-        if not saved or #entries>=64 then return false,"SELECT A SAVED DESTINATION / ROUTE FULL" end
-        local entry=copy(saved)
-        entry.cruiseSpeed=entry.cruiseSpeed or self.draft.cruiseSpeed
-        entry.altitude=entry.altitude or self.draft.altitude or controls.targets.altitude
-        entries[#entries+1]=entry
-    else
-        if not finite(index) or index%1~=0 or not entries[index] then return false,"SELECT A WAYPOINT" end
-        if action.type=="ap_route_remove" then table.remove(entries,index)
-        elseif action.type=="ap_route_move" then
-            if action.direction~=-1 and action.direction~=1 then return false,"INVALID WAYPOINT MOVE" end
-            local target=index+action.direction
-            if not entries[target] then return false,"WAYPOINT ORDER LIMIT" end
-            entries[index],entries[target]=entries[target],entries[index]
-        elseif action.type=="ap_route_edit" then
-            if not ({name=true,x=true,z=true,altitude=true,cruiseSpeed=true})[action.key] then return false,"UNKNOWN WAYPOINT FIELD" end
-            entries[index][action.key]=action.value
-            if action.key=="name" and action.value=="" then entries[index].name=nil end
-        else return false,"UNKNOWN WAYPOINT ACTION" end
-    end
+-- Linked waypoints (linked=true) mirror the saved destination of the same name:
+-- added with + or from saved destinations, edited together in both directions.
+local function savedIndex(library,name)
+    if type(name)~="string" then return nil end
+    for i,entry in ipairs(library.entries or {}) do if entry.name:lower()==name:lower() then return i end end
+end
+local function savedFields(entry)
+    return {name=entry.name,x=entry.x,z=entry.z,altitude=entry.altitude,cruiseSpeed=entry.cruiseSpeed}
+end
+-- Summary: Write a playlist to navigation storage and publish it.
+function AP:savePlaylist(entries)
     if not self:validPlaylist(entries) then return false,"WAYPOINT VALUES INVALID" end
     if self.storage then
         local ok,why=self.storage.writeJson("/avionics/data/navigation.json",{schemaVersion=1,destination=self.draft,playlist=entries},self.deps)
@@ -117,6 +101,108 @@ function AP:editPlaylist(io,controls,action)
     end
     self.playlist=entries
     return true,"ROUTE UPDATED"
+end
+-- Summary: Apply a saved-destination change to the waypoints linked to it.
+-- A rename carries the link; a delete (entry nil) leaves the waypoints in the
+-- route, unlinked. Returns the playlist save result.
+function AP:syncLinked(oldName,entry)
+    local entries=copy(self.playlist);local changed=false
+    for _,waypoint in ipairs(entries) do
+        if waypoint.linked and type(waypoint.name)=="string" and type(oldName)=="string" and waypoint.name:lower()==oldName:lower() then
+            if entry then for key,value in pairs(savedFields(entry)) do waypoint[key]=value end else waypoint.linked=nil end
+            changed=true
+        end
+    end
+    if not changed then return true end
+    return self:savePlaylist(entries)
+end
+-- Summary: Edit the saved playlist without changing an active route copy.
+-- New appends a waypoint at the vessel's validated position, saved as a linked
+-- destination (routeOnly, after the navigator's confirmation, skips the save).
+-- Add copies a saved destination, linked. Move shifts one waypoint to a new position. Edit
+-- validates a complete destination and updates a linked one's saved entry; the
+-- library is written first and restored if the playlist save fails.
+function AP:editPlaylist(io,controls,action,now)
+    local entries=copy(self.playlist)
+    local index=action.index
+    if action.type=="ap_route_new" then
+        if #entries>=64 then return false,"ROUTE FULL" end
+        local sample,why=Anchor.new(self.config):telemetry(io,now)
+        if not sample then return false,why end
+        local entry={x=sample.position.x,z=sample.position.z,
+            altitude=self.draft.altitude or controls.targets.altitude,cruiseSpeed=self.draft.cruiseSpeed}
+        if action.routeOnly==true then
+            entry.name="WP "..(#entries+1)
+        else
+            self.library:refresh()
+            if not self.library.writable then return false,(self.library.reason or "DESTINATION DISK UNAVAILABLE")..": CONFIRM TO ADD TO ROUTE ONLY" end
+            local n=#entries+1
+            while savedIndex(self.library,"WP "..n) do n=n+1 end
+            entry.name="WP "..n
+            if not self:validDraft(entry) then return false,"WAYPOINT VALUES INVALID" end
+            local saved,reason=self.library:change("save",nil,savedFields(entry))
+            if not saved then return false,reason end
+            entry.linked=true
+        end
+        entries[#entries+1]=entry
+        local ok,why=self:savePlaylist(entries)
+        if not ok and entry.linked then
+            local i=savedIndex(self.library,entry.name);if i then self.library:change("delete",i) end
+        end
+        return ok,ok and (entry.linked and "WAYPOINT ADDED AND SAVED" or "WAYPOINT ADDED (ROUTE ONLY)") or why
+    elseif action.type=="ap_route_add" then
+        self.library:refresh()
+        local saved=self.library.entries[action.destinationIndex]
+        if not saved or #entries>=64 then return false,"SELECT A SAVED DESTINATION / ROUTE FULL" end
+        local entry=copy(saved)
+        entry.cruiseSpeed=entry.cruiseSpeed or self.draft.cruiseSpeed
+        entry.altitude=entry.altitude or self.draft.altitude or controls.targets.altitude
+        entry.linked=true
+        entries[#entries+1]=entry
+    else
+        if not finite(index) or index%1~=0 or not entries[index] then return false,"SELECT A WAYPOINT" end
+        if action.type=="ap_route_remove" then table.remove(entries,index)
+        elseif action.type=="ap_route_move" then
+            -- to: the waypoint's new position (the navigator's MOVE); direction: one step.
+            local target=action.to
+            if target==nil then
+                if action.direction~=-1 and action.direction~=1 then return false,"INVALID WAYPOINT MOVE" end
+                target=index+action.direction
+            end
+            if not finite(target) or target%1~=0 or not entries[target] then return false,"WAYPOINT ORDER LIMIT" end
+            table.insert(entries,target,table.remove(entries,index))
+        elseif action.type=="ap_route_edit" then
+            if not ({name=true,x=true,z=true,altitude=true,cruiseSpeed=true})[action.key] then return false,"UNKNOWN WAYPOINT FIELD" end
+            local oldName=entries[index].name
+            entries[index][action.key]=action.value
+            if action.key=="name" and action.value=="" then entries[index].name=nil end
+            if entries[index].linked then
+                self.library:refresh()
+                if not self.library.writable then return false,"SAVED DESTINATION NOT UPDATED: "..tostring(self.library.reason or "DESTINATION DISK UNAVAILABLE") end
+                local i=savedIndex(self.library,oldName)
+                if not i then entries[index].linked=nil  -- its saved destination is gone: route-only from now on
+                else
+                    if entries[index].name==nil then return false,"A LINKED WAYPOINT NEEDS A NAME" end
+                    if not self:validPlaylist(entries) then return false,"WAYPOINT VALUES INVALID" end
+                    local previous=copy(self.library.entries[i])
+                    local saved,reason=self.library:change("edit",i,savedFields(entries[index]))
+                    if not saved then return false,reason end
+                    -- Other waypoints linked to the same destination follow it.
+                    for j,waypoint in ipairs(entries) do
+                        if j~=index and waypoint.linked and type(waypoint.name)=="string" and waypoint.name:lower()==oldName:lower() then
+                            for key,value in pairs(savedFields(entries[index])) do waypoint[key]=value end
+                        end
+                    end
+                    local ok,why=self:savePlaylist(entries)
+                    if not ok then
+                        local j=savedIndex(self.library,entries[index].name);if j then self.library:change("edit",j,previous) end
+                    end
+                    return ok,ok and "WAYPOINT AND SAVED DESTINATION UPDATED" or why
+                end
+            end
+        else return false,"UNKNOWN WAYPOINT ACTION" end
+    end
+    return self:savePlaylist(entries)
 end
 -- Summary: Apply a permitted destination edit or saved-destination selection.
 function AP:edit(io,controls,action,now)
@@ -202,6 +288,7 @@ function AP:cancel(io,controls,reason,brake)
     if self.remoteOwner then self.route=nil end
     self.remoteOwner=nil
     local active=self.active;self.active=false;self.state="OFF";self.since=nil;self.reason=reason
+    self.course=nil
     self.primaryIdle=false
     self.captureSettledSeconds=0
     self:resetDriftTrend()
@@ -218,7 +305,7 @@ function AP:cancel(io,controls,reason,brake)
             io.thrust:resetManualAccelerationLoop()
         end
     end
-    if active then log(self,reason or "DISENGAGED; SELECTED MODES RETAINED") end
+    if active then log(self,reason or "AP DISENGAGED") end
 end
 -- Summary: Sequence number of the latest POSSIBLE IMPACT from the motion monitor, 0 when none.
 function AP.impactSeq(io)
@@ -294,7 +381,8 @@ function AP:guidanceControls(controls)
     proxy.routeLateralAuthority=true
     proxy.routeSpeedAuthority=true
     proxy.apPrimaryIdle=self.primaryIdle==true
-    proxy.apAcquisition=self.state=="ACQ"
+    proxy.apAcquisition=self.state=="ACQ" or self.state=="ALIGN"
+    proxy.headingLead=self.course~=nil
     return proxy
 end
 -- Summary: Slew route-normal correction and project it onto the vessel's lateral axis.
@@ -378,6 +466,10 @@ function AP:update(io,now,controls)
             end
         end
     end
+    local tuning=NavigationSettings.values(self.config,"autopilot")
+    -- Course guidance (model 2) replaces everything below this point.
+    if tuning.guidance_model==2 then return RouteGuidance.update(self,io,now,controls,v,tuning,AP) end
+    self.course=nil
     if self.since or self.state=="RECOVERING" then
         log(self,"TELEMETRY RECOVERED; REACQUIRING RETAINED ROUTE")
         self:resetGuidance("ACQ")
@@ -399,7 +491,6 @@ function AP:update(io,now,controls)
     local nx,nz=-tz,tx
     self.crossTrack=(v.position.x-self.start.x)*nx+(v.position.z-self.start.z)*nz
     self.crossSpeed=v.linearVelocity.x*nx+v.linearVelocity.z*nz
-    local tuning=NavigationSettings.values(self.config,"autopilot")
     self.routeHeading=bearing(tx,tz)
     self.headingBias=clamp(self.headingBias or 0,-tuning.drift_heading_limit,tuning.drift_heading_limit)
     self.headingTarget=(self.routeHeading+self.headingBias)%360
@@ -564,6 +655,26 @@ function AP:restore(state)
     self:resetGuidance("RECOVERING")
     return true
 end
+-- Summary: Report anchor-owned final approach separately from settled arrival.
+-- Reads the anchor's live state and destination point. Course guidance releases
+-- authority at ARRIVAL; report ARRIVED only after that destination anchor has
+-- settled. Releasing or moving the anchor ends the pending approach report.
+function AP:reportedState(io)
+    if self.state~="ARRIVAL" then return self.state end
+    local anchor=io and io.positionAnchor
+    local entry=self.route and self.route.entries and self.route.entries[self.route.index or 1]
+    local point=anchor and anchor.point
+    if not anchor or not anchor.active or not entry or not point or
+        point.x~=entry.x or point.z~=entry.z then return "OFF" end
+    return anchor.state=="ANCHORED" and "ARRIVED" or "ARRIVAL"
+end
+-- Every AP status display (navigator, heading displays, remote AP) shows this, so
+-- they always agree: FINAL replaces DECEL during course guidance's final approach.
+function AP:displayState(io)
+    local state=self:reportedState(io)
+    if state=="DECEL" and self.active==true and self.course and self.course.final==true then return "FINAL" end
+    return state
+end
 -- Summary: Build current route progress, destination and engagement availability.
 function AP:snapshot(io,controls,now)
     local ready,why=self:ready(io,controls,now)
@@ -574,7 +685,7 @@ function AP:snapshot(io,controls,now)
         local last=self.updatedAt or self.engagedAt
         if finite(last) and now-last>3 then
             reason="AUTOPILOT NOT UPDATING: "..tostring(io.propulsionWorkerError or "PROPULSION WORKER STALLED")
-        elseif not reason and self.state=="ACQ" and finite(self.acqSince) and now-self.acqSince>20 then
+        elseif not reason and (self.state=="ACQ" or self.state=="ALIGN") and finite(self.acqSince) and now-self.acqSince>20 then
             local heading=io.thrust and io.thrust.headingControl
             if heading and heading.available~=true and heading.reason then
                 reason="HEADING CONTROL: "..tostring(heading.reason)
@@ -590,14 +701,16 @@ function AP:snapshot(io,controls,now)
     end
     local draft=copy(self.draft);draft.altitude=draft.altitude or controls.targets.altitude
     draft.label=AP.label(draft)
-    return {active=self.active,state=self.state,reason=reason,available=ready and not self.active,
+    return {active=self.active,state=self:reportedState(io),displayState=self:displayState(io),reason=reason,available=ready and not self.active,
         engageReason=why,destination=draft,playlist=copy(self.playlist),route=copy(self.route),distance=self.distance,
         cruiseSpeed=self.cruiseSpeed,requestedSpeed=self.speedTarget,requestedHeading=self.headingTarget,
         crossTrack=self.crossTrack,crossSpeed=self.crossSpeed,sidewaysDemand=self.sideways,
         routeHeading=self.routeHeading,headingBias=self.headingBias or 0,primaryIdle=self.primaryIdle==true,
         captureSettledSeconds=self.captureSettledSeconds or 0,
         captureSettleSeconds=NavigationSettings.values(self.config,"autopilot").capture_settle_seconds,
+        guidance=RouteGuidance.snapshot(self),approachSpeedLimit=self.approachLimit,stoppingDistance=self.stoppingDistance,
         library=self.library:snapshot(now)}
 end
 AP.bearing=bearing
+AP.log=log
 return AP

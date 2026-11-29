@@ -321,7 +321,7 @@ def collect(core, include_learning=True, log=lambda s: None):
     for path, data in list(payload.items()):
         if path.startswith("/packages/") and path.endswith("/config.json"):
             value = decode(data, path)
-            require(isinstance(value, dict) and not any(k in value for k in ("install", "coreId", "computerId", "computer_id")),
+            require(isinstance(value, dict) and not any(k in value for k in ("install", "app_core_id", "coreId", "coreID", "core_id", "computerId", "computerID", "computer_id", "computerLabel", "computer_label", "fleet_role")),
                     f"Package config contains installation-specific identity: {path}")
     for required in ("/avionics/main.lua", "/avionics/flight.lua", "/avionics/pid.lua", "/avionics/config.json", "/installer/server.lua"):
         require(required in payload, f"Missing core program file: {required}")
@@ -329,7 +329,7 @@ def collect(core, include_learning=True, log=lambda s: None):
     require(config.get("schema_version") == 1 and config.get("role") == "core" and
             isinstance(config.get("altitude_control"), dict) and isinstance(config.get("thrust"), dict) and
             isinstance(config.get("commissioning"), dict), "Unsupported or incomplete core configuration.")
-    for key in ("computer_id", "bridge_id", "node_ids", "display_ids", "role_ids"):
+    for key in ("computerId", "computerID", "computer_id", "app_core_id", "coreId", "coreID", "core_id", "label", "computerLabel", "computer_label", "fleet_role", "bridge_id", "node_ids", "display_ids", "role_ids"):
         config.pop(key, None)
     config["thrust"]["enabled"] = False
     config["hardware"] = {"discover": True, "main_monitor": "", "link_bridge": ""}

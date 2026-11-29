@@ -63,6 +63,8 @@ not by itself establish which tasks are running.
 | [avionics/storage.lua](../../source/core/avionics/storage.lua) | Configuration/settings validation and JSON persistence, including verified writes and backup handling. |
 | [avionics/telemetry_recovery.lua](../../source/core/avionics/telemetry_recovery.lua) | Classifies telemetry interruptions, validates vessel/provider identity and applied target maps, and coordinates retained-lift control recovery. |
 | [avionics/thrust.lua](../../source/core/avionics/thrust.lua) | Central propulsion controller: controller discovery and authority, speed/heading/manual-acceleration loops, lateral/yaw mixing, direction interlocks, command renewal and learned speed feedforward. |
+| [avionics/propulsion_model.lua](../../source/core/avionics/propulsion_model.lua) | Measured main-propulsion chain (output, bearing thrust lag, hull acceleration and drag) and the release end-speed forecast used by selected-zero braking. |
+| [avionics/route_guidance.lua](../../source/core/avionics/route_guidance.lua) | Course guidance model 2: alignment, look-ahead pursuit, fly-through turn arcs, approach glide and lateral trim. |
 | [avionics/vessel_sources.lua](../../source/core/avionics/vessel_sources.lua) | Samples and calibrates fallback sensors, selects fresh sources for individual vessel fields and composes the resulting vessel telemetry. |
 
 ## Saved operating data and backups (16 files)

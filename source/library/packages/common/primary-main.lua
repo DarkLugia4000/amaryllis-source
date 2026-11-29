@@ -140,7 +140,7 @@ local function makeState(config, role, boot)
     local drives = roleKind(role) == "controller" and Thrust.ROLE_DRIVES[role] or {}
     return {
         config = config, role = role, endpointKind = roleKind(role), drives = drives,
-        nodeBoot = boot, session = nil, coreId = nil, authorizedCoreId = config.coreId, lastSessionAt = nil,
+        nodeBoot = boot, session = nil, coreId = nil, authorizedCoreId = config.app_core_id, lastSessionAt = nil,
         retiredCoreSessions = {}, retiredCoreSessionOrder = {},
         lastReceivedSeq = -1, lastAppliedSeq = -1, ackSeq = -1, ackAccepted = false,
         desiredTargets = zeroMap(drives), requestedTargets = zeroMap(drives),
@@ -488,7 +488,7 @@ local function readConfig()
     local raw = handle.readAll(); handle.close()
     local ok, value = pcall(textutils.unserializeJSON, raw)
     if not ok or type(value) ~= "table" then return nil, "CONFIG JSON IS INVALID" end
-    return value
+    return require("avionics.app_identity").normalize(value)
 end
 
 -- Summary: Create this boot's node token from the current clock and a per-computer random value.
@@ -845,9 +845,9 @@ local function validInstalledIdentity(config, role)
     if not expected or type(install) ~= "table" or install.protocol ~= "amaryllis.install.v1"
         or install.role ~= expected.role or config.role ~= expected.role
         or install.packageId ~= expected.packageId or not integer(install.version, 2, 2147483647)
-        or not integer(install.coreID, 0, 65535) or config.coreId ~= install.coreID
+        or not integer(install.installer_core_id, 0, 65535) or config.app_core_id ~= install.installer_core_id
         or not boundedText(install.coreSession, 128)
-        or install.computerID ~= computerID or config.computerId ~= computerID or install.label ~= config.label
+        or install.installer_computer_id ~= computerID or config.computerId ~= computerID or install.label ~= config.label
         or config.telemetryRole ~= role or config.protocol ~= Thrust.PROTOCOL then
         return false, "INSTALLED ROLE OR COMPUTER IDENTITY MISMATCH"
     end
@@ -865,7 +865,7 @@ local function runtime()
     if not identityValid then configValid, validationReason = false, identityReason end
     local boot = bootToken()
     local state = makeState(config, role, boot)
-    state.authorizedCoreId = identityValid and config.coreId or nil
+    state.authorizedCoreId = identityValid and config.app_core_id or nil
     state.configValid, state.configReason = configValid, validationReason
     if not configValid then state.reason = validationReason end
     local opened, networkError = connectRednet()

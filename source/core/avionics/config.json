@@ -154,35 +154,6 @@
     "reconnect_timeout_seconds": 20,
     "restart_altitude_limit": 163
   },
-  "navigation": {
-    "anchor": {
-      "maximum_speed": 0.5,
-      "output_slew": 0.25,
-      "position_gain": 0.15,
-      "position_tolerance": 0.5,
-      "settle_seconds": 2,
-      "speed_tolerance": 0.2,
-      "brake_stop_bps": 2,
-      "brake_rearm_bps": 3,
-      "velocity_ki": 0.003,
-      "velocity_kp": 0.05
-    },
-    "autopilot": {
-      "arrival_radius": 12,
-      "capture_position_tolerance": 2.5,
-      "capture_speed_tolerance": 0.4,
-      "capture_settle_seconds": 3,
-      "drift_heading_rate": 0.1,
-      "drift_heading_limit": 2,
-      "drift_observation_seconds": 8,
-      "drift_minimum_speed": 1,
-      "cross_gain": 0.5,
-      "maximum_cross_speed": 1.5,
-      "output_slew": 0.5,
-      "speed_ramp": 0.5,
-      "velocity_gain": 0.8
-    }
-  },
   "network": {
     "broadcast_interval_seconds": 0.5,
     "commission_ack_seconds": 4,
@@ -218,7 +189,6 @@
   "thrust": {
     "command_ttl_seconds": 1,
     "zero_brake_stop_bps": 2,
-    "direct_max_request": 1,
     "enabled": false,
     "front_back_strafe_percent": 100,
     "heading_control": {

@@ -58,7 +58,6 @@ Registry.entries = {
     {section="altitude_control",path="vertical_speed_pid.ki",kind="number",min=0,max=100,bound="schema",required=true,unit="output per input-second",effect="vertical speed pid ki",evidence="configured value"},
     {section="altitude_control",path="vertical_speed_pid.kp",kind="number",min=0,max=100,bound="schema",required=true,unit="output per input",effect="vertical speed pid kp",evidence="configured value"},
     {section="thrust",path="command_ttl_seconds",kind="number",min=0.1,max=3,bound="schema",note="Config validation allows up to network.node_stale_seconds; propulsion refuses commands above 3 s",fallbacks={1},unit="seconds",effect="Primary/lateral command lease duration",evidence="configured value"},
-    {section="thrust",path="direct_max_request",kind="number",min=0,max=1,minExclusive=true,bound="schema",fallbacks={0.25},unit="fraction of drive range",effect="Primary drive-request scale",evidence="configured value"},
     {section="thrust",path="drag_time_constant_seconds",kind="number",min=1,max=60,bound="runtime",fallbacks={5.5},unit="seconds",effect="Horizontal drag time constant used for speed prediction and anchor braking",evidence="measured estimate (recorded coast-down)"},
     {section="thrust",path="enabled",kind="boolean",bound="schema",required=true,effect="Enable core propulsion commands",evidence="configured value"},
     {section="thrust",path="front_back_strafe_percent",kind="number",min=50,max=150,bound="runtime",fallbacks={100},unit="percent",effect="Front lateral output during strafe, as a percentage of the back groups",evidence="configured value"},
@@ -166,6 +165,35 @@ function Registry.number(node, id)
     if entry.max ~= nil then value = math.min(entry.max, value) end
     if entry.min ~= nil then value = math.max(entry.min, value) end
     return value
+end
+
+-- Section: Primary drive scale | One RPM setting and legacy configuration migration.
+-- Summary: Compute the normalized drive cap from the authoritative RPM limit.
+-- Accepts the legacy fraction only when RPM is absent, using the existing nearest-RPM
+-- conversion (1..256). Returns nil for an invalid or missing limit; leaves the input unchanged.
+function Registry.primaryDriveLimit(thrust)
+    if type(thrust) ~= "table" then return nil end
+    local rpm = thrust.primary_max_rpm
+    if rpm == nil then
+        local legacy = thrust.direct_max_request
+        if not finite(legacy) or legacy <= 0 or legacy > 1 then return nil end
+        rpm = math.max(1, math.floor(legacy * 256 + 0.5))
+    end
+    if not finite(rpm) or rpm % 1 ~= 0 or rpm < 1 or rpm > 256 then return nil end
+    return rpm / 256
+end
+
+-- Summary: Replace the legacy stored fraction with its RPM setting after validation.
+-- Mutates only thrust.primary_max_rpm/direct_max_request. Existing RPM wins, matching
+-- earlier load behavior; defaultRpm applies only when both fields are absent.
+function Registry.normalizePrimaryLimit(thrust, defaultRpm)
+    if type(thrust) ~= "table" then return end
+    local limit = Registry.primaryDriveLimit(thrust)
+    if limit then thrust.primary_max_rpm = limit * 256
+    elseif thrust.primary_max_rpm == nil and thrust.direct_max_request == nil then
+        thrust.primary_max_rpm = defaultRpm
+    end
+    thrust.direct_max_request = nil
 end
 
 return Registry

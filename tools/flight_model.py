@@ -4,7 +4,6 @@ from functools import lru_cache
 import bisect
 import csv
 import hashlib
-import json
 import math
 from pathlib import Path
 import statistics
@@ -145,3 +144,150 @@ def calibrate(recording):
           'status':'inspected default; active-world override unverified'}},
         'limitations':['No rotational or lateral dynamics','Provider allocation and endpoint ramps are outside this aggregate plant',
          'Source transitions require separate fits','Fits do not establish physical-flight acceptance']}
+
+
+@dataclass
+class PlanarPlant:
+    """Horizontal Amaryllis motion for route-guidance scenarios.
+
+    Yaw follows a first-order response to yaw demand after a transport delay:
+    2 s delay, 6 s time constant, 1.05 deg/s per unit demand (fit to the
+    2026-11-28 ALIGN recording, RMS error 0.028 deg/s over a 100 s turn).
+    Forward motion uses the propulsion chain measured from main-bearing readings
+    (source/core/avionics/propulsion_model.lua): thrust lags 1.22e6 x output by
+    1.5 s rising and 2.5 s falling; hull acceleration is 5.04e-6 x thrust - v/4.8 s.
+    Output follows core's selected-speed loop limits: rising 0.25/s, released at
+    0.08/s by the endpoints. A zero target reverses after the output reaches zero
+    and a 1 s gearshift, braking at 0.06 per b/s above the 2 b/s stop band (as
+    core's defaults); there is no reverse for a nonzero target, as core has no
+    reverse_brake_margin_bps configured. Sideways thrust acts after `side_delay`
+    seconds and moves the vessel at up to 1.4 b/s, matching recorded manual
+    strafe. An optional steady
+    sideways disturbance (`drift`, b/s) models asymmetric thrust.
+    These are aggregate approximations for guidance tests, not physical models.
+    """
+    x: float=0.0
+    z: float=0.0
+    heading: float=90.0
+    speed: float=0.0
+    yaw_rate: float=0.0
+    side_speed: float=0.0
+    yaw_gain: float=1.05
+    yaw_delay: float=2.0
+    yaw_tau: float=6.0
+    output: float=None
+    thrust: float=None
+    thrust_per_output: float=1.22e6
+    thrust_rise: float=1.5
+    thrust_decay: float=2.5
+    accel_per_thrust: float=5.04e-6
+    drag_tau: float=4.8
+    output_rise: float=0.25
+    output_release: float=0.08
+    gearshift: float=1.0
+    brake_gain: float=0.06
+    stop_band: float=2.0
+    side_delay: float=6.0
+    side_maximum: float=1.4
+    side_tau: float=0.7
+    drift: float=0.0
+    time: float=0.0
+
+    def __post_init__(self):
+        self.yaw_history=[];self.side_history=[]
+        if self.output is None:self.output=self.speed/(self.accel_per_thrust*self.thrust_per_output*self.drag_tau)
+        if self.thrust is None:self.thrust=self.thrust_per_output*self.output
+        self.shifting=0.0
+
+    def _forward(self,target,h):
+        steady=1/(self.accel_per_thrust*self.thrust_per_output*self.drag_tau)
+        if target<=0.01:
+            goal=-min(1.0,self.brake_gain*max(0.0,self.speed-self.stop_band))
+        else:
+            goal=max(0.0,target*steady+0.05*(target-self.speed))
+        u=self.output
+        if (goal<0 and u>=0) or (goal>0 and u<0):
+            if u>0:self.output=max(0.0,u-self.output_release*h)
+            elif u<0:self.output=min(0.0,u+self.output_release*h)
+            elif goal!=0:
+                self.shifting+=h
+                if self.shifting>=self.gearshift:self.output=math.copysign(1e-6,goal);self.shifting=0.0
+        else:
+            rate=self.output_rise if abs(goal)>abs(u) else self.output_release
+            self.output=u+max(-rate*h,min(rate*h,goal-u))
+        goal_thrust=self.thrust_per_output*self.output
+        falling=abs(goal_thrust)<abs(self.thrust) or goal_thrust*self.thrust<0
+        tau=self.thrust_decay if falling else self.thrust_rise
+        self.thrust=goal_thrust+(self.thrust-goal_thrust)*math.exp(-h/tau)
+        self.speed+=(self.accel_per_thrust*self.thrust-self.speed/self.drag_tau)*h
+
+    def _delayed(self,history,delay):
+        eligible=self.time-delay
+        while len(history)>1 and history[1][0]<=eligible:history.pop(0)
+        return history[0][1] if history and history[0][0]<=eligible else 0.0
+
+    def step(self,yaw_demand,speed_target,side_demand,dt):
+        """Advance by dt seconds with 0.05-second substeps; demands are held for the step."""
+        if not math.isfinite(dt) or dt<=0:raise ValueError('positive finite timestep required')
+        self.yaw_history.append((self.time,max(-1,min(1,yaw_demand))))
+        self.side_history.append((self.time,max(-1,min(1,side_demand))))
+        n=max(1,math.ceil(dt/.05));h=dt/n
+        for _ in range(n):
+            u=self._delayed(self.yaw_history,self.yaw_delay)
+            goal=self.yaw_gain*u
+            self.yaw_rate=goal+(self.yaw_rate-goal)*math.exp(-h/self.yaw_tau)
+            self.heading=(self.heading+self.yaw_rate*h)%360
+            self._forward(speed_target,h)
+            s=self._delayed(self.side_history,self.side_delay)
+            magnitude=max(0.0,(abs(s)-.2)/.6);goal=self.side_maximum*min(1.0,magnitude)*(1 if s>0 else -1)
+            self.side_speed=goal+(self.side_speed-goal)*math.exp(-h/self.side_tau)
+            r=math.radians(self.heading)
+            fx,fz=math.sin(r),-math.cos(r);rx,rz=math.cos(r),math.sin(r)
+            sideways=self.side_speed+self.drift
+            self.x+=(fx*self.speed+rx*sideways)*h;self.z+=(fz*self.speed+rz*sideways)*h
+            self.time+=h
+        return self
+
+    def velocity(self):
+        r=math.radians(self.heading)
+        sideways=self.side_speed+self.drift
+        return (math.sin(r)*self.speed+math.cos(r)*sideways,-math.cos(r)*self.speed+math.sin(r)*sideways)
+
+
+@dataclass
+class HeadingLoop:
+    """Core's selected-heading cascade (thrust.lua) with shipped heading_control settings.
+
+    Commanded yaw rate is 0.5 deg/s per degree of error (4 s of measured rate is
+    subtracted during AP acquisition), the rate PID uses twice kp, and the output
+    is slew-limited at 0.25 per second.
+    """
+    rate_per_degree: float=0.5
+    maximum_rate: float=10.0
+    rate_filter: float=0.5
+    kp: float=0.05
+    ki: float=0.005
+    integral_limit: float=20.0
+    slew: float=0.25
+    measured: float=None
+    last_heading: float=None
+    integral: float=0.0
+    output: float=0.0
+
+    def step(self,target,heading,dt,acquisition=False):
+        if self.last_heading is None:
+            self.last_heading=heading;return self.output
+        raw=((heading-self.last_heading+180)%360-180)/dt;self.last_heading=heading
+        alpha=dt/(self.rate_filter+dt)
+        self.measured=raw if self.measured is None else self.measured+alpha*(raw-self.measured)
+        error=(target-heading+180)%360-180
+        steering=error-self.measured*4 if acquisition else error
+        rate=max(-self.maximum_rate,min(self.maximum_rate,steering*self.rate_per_degree))
+        rate_error=rate-self.measured
+        if acquisition and self.integral*rate_error<0:self.integral=0
+        candidate=max(-self.integral_limit,min(self.integral_limit,self.integral+rate_error*dt))
+        raw_out=2*self.kp*rate_error+self.ki*candidate
+        if not ((raw_out>=1 and rate_error>0) or (raw_out<=-1 and rate_error<0)):self.integral=candidate
+        bounded=max(-1,min(1,raw_out));step=self.slew*dt
+        self.output=max(self.output-step,min(self.output+step,bounded))
+        return self.output

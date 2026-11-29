@@ -1,0 +1,489 @@
+local Mathx = require("avionics.mathx")
+-- Section: Course guidance | Look-ahead steering, scheduled speed and waypoint turns.
+-- Route guidance model 2 (navigation.autopilot.guidance_model). The autopilot
+-- module keeps engagement, safety checks, suspension and checkpoints; this module
+-- turns each fresh vessel sample into a heading and speed request.
+--
+--   ALIGN  primaries idle; turn toward the look-ahead heading until settled, then
+--          redraw the leg line from the current position.
+--   TRACK  steer at a point on the leg line a speed-scaled distance ahead; the
+--          speed request is the lowest of cruise, the braking forecast, the next
+--          waypoint's turn speed and a tracking-quality limit. Reported state is
+--          ACCEL, CRUISE or DECEL from that request.
+--   Final waypoint: hand over to the digital anchor, as the legacy model does.
+--
+-- Amaryllis turns at about 1 deg/s at full yaw demand (recorded fit: 2 s delay,
+-- 6 s time constant, 1.05 deg/s per unit demand). Lateral drives respond after
+-- several seconds and are left idle; heading carries position correction.
+local finite,clamp=Mathx.finite,Mathx.clamp
+local Anchor=require("avionics.anchor")
+local Controls=require("avionics.controls")
+local R={}
+local VELOCITY_SAMPLES=5
+local VELOCITY_FILTER_SECONDS=1.5
+local HEADING_ERROR_FILTER_SECONDS=2
+-- A fly-through turn starts this many seconds of travel (at the turn speed) before
+-- its arc's tangent point. Her heading answers a new command about 8 s late
+-- (2 s delay plus a 6 s time constant, fitted to the 2026-11-28 ALIGN recording),
+-- so a turn triggered at the tangent point spends a short arc just getting the
+-- turn started: a 20 degree turn at 20 b/s met the new leg 6 degrees short and
+-- swung 12.5 blocks wide. Simulated over 4, 5, 6, 7, 8 and 10 s, 5 s halves the
+-- offset of 10-20 degree turns and leaves 45-90 degree turns unchanged; from
+-- 8 s the large turns start too early and cut inside.
+local TURN_ANTICIPATION_SECONDS=5
+R.TURN_ANTICIPATION_SECONDS=TURN_ANTICIPATION_SECONDS
+-- Recorded manual strafe: about 1.4 b/s sideways at full lateral demand.
+local LATERAL_SPEED=1.4
+-- Final approach: integral of sideways speed error, demand per b/s per s. It carries the
+-- lateral command through any response threshold; 0.6 overshot in simulation.
+local FINAL_INTEGRAL_GAIN=.15
+
+local function wrap(angle) return (angle+180)%360-180 end
+-- Summary: Median of a short numeric list.
+local function median(values)
+    local sorted={};for i,v in ipairs(values) do sorted[i]=v end
+    table.sort(sorted)
+    local n=#sorted
+    if n%2==1 then return sorted[(n+1)/2] end
+    return (sorted[n/2]+sorted[n/2+1])/2
+end
+
+-- Summary: Filter horizontal velocity: median of recent distinct samples, then exponential smoothing.
+-- A median over five samples removes one- and two-sample spikes such as the
+-- -1.5 b/s readings recorded at rest; smoothing (1.5 s) removes quantization steps.
+function R.filterVelocity(s,v)
+    local lv=v.linearVelocity
+    if not (lv and finite(lv.x) and finite(lv.z) and finite(v.at)) then return s.vx,s.vz end
+    local list=s.velocitySamples or {};s.velocitySamples=list
+    local last=list[#list]
+    if last and v.at==last.at then return s.vx,s.vz end
+    if last and (v.at<last.at or v.at-last.at>3) then
+        -- A new sample timeline must not retain a future-dated velocity filter.
+        for i=#list,1,-1 do list[i]=nil end
+        s.vx=nil;s.vz=nil;s.velocityAt=nil
+    end
+    list[#list+1]={at=v.at,x=lv.x,z=lv.z}
+    while #list>VELOCITY_SAMPLES do table.remove(list,1) end
+    local xs,zs={},{}
+    for i,sample in ipairs(list) do xs[i]=sample.x;zs[i]=sample.z end
+    local mx,mz=median(xs),median(zs)
+    if not finite(s.vx) or not s.velocityAt then s.vx,s.vz=mx,mz
+    else
+        local a=1-math.exp(-clamp(v.at-s.velocityAt,0,3)/VELOCITY_FILTER_SECONDS)
+        s.vx=s.vx+a*(mx-s.vx);s.vz=s.vz+a*(mz-s.vz)
+    end
+    s.velocityAt=v.at
+    return s.vx,s.vz
+end
+
+-- Summary: Leg geometry from the leg start to the current entry.
+-- Returns unit direction, length, remaining along-track distance, travelled
+-- along-track distance and signed cross-track offset (positive to the right).
+local function leg(start,entry,p)
+    local tx,tz=entry.x-start.x,entry.z-start.z
+    local length=math.sqrt(tx*tx+tz*tz)
+    if length>.01 then tx=tx/length;tz=tz/length
+    else
+        tx,tz=entry.x-p.x,entry.z-p.z
+        local d=math.sqrt(tx*tx+tz*tz)
+        if d>.01 then tx=tx/d;tz=tz/d else tx=1;tz=0 end
+        length=0
+    end
+    local nx,nz=-tz,tx
+    local travelled=(p.x-start.x)*tx+(p.z-start.z)*tz
+    return {tx=tx,tz=tz,nx=nx,nz=nz,length=length,travelled=travelled,
+        along=(entry.x-p.x)*tx+(entry.z-p.z)*tz,cross=(p.x-start.x)*nx+(p.z-start.z)*nz}
+end
+
+-- Summary: Look-ahead steering heading for the current leg, bounded around the leg bearing.
+-- The aim point lies on the leg line max(min, seconds * speed) blocks ahead of
+-- the vessel's projection, capped at the maximum, and never beyond the leg end.
+function R.pursuit(bearing,start,entry,p,speed,tuning)
+    local g=leg(start,entry,p)
+    local lookahead=clamp(tuning.lookahead_seconds*math.max(0,speed),tuning.lookahead_min_blocks,tuning.lookahead_max_blocks)
+    -- Aim at the waypoint once it is within the look-ahead, but never closer than the
+    -- minimum look-ahead to the steering position: near the end, aiming at a point a few
+    -- blocks away turns small offsets into full intercept angles. The aim then follows
+    -- the leg line past the waypoint; arrival is still decided by distance.
+    local s=g.along<=lookahead and math.max(g.length,g.travelled+tuning.lookahead_min_blocks) or g.travelled+lookahead
+    local qx,qz=start.x+g.tx*s,start.z+g.tz*s
+    local legBearing=bearing(g.tx,g.tz)
+    local dx,dz=qx-p.x,qz-p.z
+    local aim=(dx*dx+dz*dz)>1e-6 and bearing(dx,dz) or legBearing
+    local deviation=clamp(wrap(aim-legBearing),-tuning.intercept_limit_deg,tuning.intercept_limit_deg)
+    return (legBearing+deviation)%360,lookahead,g,legBearing
+end
+
+-- Summary: Plan the turn at an intermediate waypoint: fly through at a limited speed or stop and pivot.
+-- Turn radius is speed / turn rate; the turn starts radius * tan(angle / 2) before
+-- the waypoint. The lead may use at most half of either leg. Turns above the pivot
+-- angle, or whose fly-through speed would fall below crawl speed, stop and pivot.
+function R.turnPlan(start,entry,nextEntry,cruise,tuning)
+    local ax,az=entry.x-start.x,entry.z-start.z
+    local bx,bz=nextEntry.x-entry.x,nextEntry.z-entry.z
+    local la,lb=math.sqrt(ax*ax+az*az),math.sqrt(bx*bx+bz*bz)
+    if la<.01 or lb<.01 then return {angle=0,pivot=true,speed=0,maximumLead=0} end
+    local cosine=clamp((ax*bx+az*bz)/(la*lb),-1,1)
+    local angle=math.deg(math.acos(cosine))
+    local rate=math.rad(tuning.turn_rate_deg_s)
+    local maximumLead=.5*math.min(la,lb)
+    local speed=math.min(cruise,nextEntry.cruiseSpeed or cruise)
+    local half=math.tan(math.rad(angle)/2)
+    if half>1e-6 then speed=math.min(speed,rate*maximumLead/half) end
+    local pivot=angle>tuning.pivot_angle_deg or speed<tuning.crawl_speed
+    return {angle=angle,pivot=pivot,speed=pivot and 0 or speed,maximumLead=maximumLead,half=half,rate=rate,
+        sign=(ax*bz-az*bx)>=0 and 1 or -1}
+end
+-- Summary: Distance before the waypoint at which a fly-through turn begins for the given speed.
+function R.turnLead(plan,speed)
+    if plan.pivot or plan.half<=1e-6 then return 0 end
+    return math.min(plan.maximumLead,math.max(0,speed)/plan.rate*plan.half)
+end
+
+-- Summary: Highest speed from which the glide reaches the exit speed within the given distance.
+-- Solves v = sqrt(exit^2 + 2a(d - v*t)) for v, where a is glide_deceleration and t the
+-- response allowance (glide_response_seconds of travel before the deceleration takes hold).
+function R.glideLimit(distance,exitSpeed,tuning)
+    local a,t=tuning.glide_deceleration,tuning.glide_response_seconds
+    local reach=math.max(0,distance)
+    local value=-a*t+math.sqrt((a*t)^2+exitSpeed*exitSpeed+2*a*reach)
+    return math.max(0,value)
+end
+-- Summary: Distance the glide needs from a speed down to the exit speed, including the response allowance.
+function R.glideDistance(speed,exitSpeed,tuning)
+    local v=math.max(0,speed)
+    if v<=exitSpeed then return 0 end
+    return (v*v-exitSpeed*exitSpeed)/(2*tuning.glide_deceleration)+v*tuning.glide_response_seconds
+end
+
+-- Summary: Build the turn arc tangent to both legs at a fly-through waypoint.
+-- Radius is turn speed / turn rate; the arc starts the turn lead before the
+-- waypoint on the old leg and ends the same distance after it on the new leg.
+function R.turnArc(start,entry,nextEntry,plan)
+    local ux,uz=entry.x-start.x,entry.z-start.z;local lu=math.sqrt(ux*ux+uz*uz)
+    local wx,wz=nextEntry.x-entry.x,nextEntry.z-entry.z;local lw=math.sqrt(wx*wx+wz*wz)
+    if lu<.01 or lw<.01 or plan.half<=1e-6 then return nil end
+    ux,uz,wx,wz=ux/lu,uz/lu,wx/lw,wz/lw
+    local lead=R.turnLead(plan,plan.speed)
+    local radius=lead/plan.half
+    local t1x,t1z=entry.x-ux*lead,entry.z-uz*lead
+    local cx,cz=t1x-uz*radius*plan.sign,t1z+ux*radius*plan.sign
+    return {cx=cx,cz=cz,radius=radius,sign=plan.sign,angle=math.rad(plan.angle),
+        r0x=t1x-cx,r0z=t1z-cz,t2x=entry.x+wx*lead,t2z=entry.z+wz*lead,wx=wx,wz=wz,ux=ux,uz=uz}
+end
+-- Summary: Point on the arc at swept angle theta (radians, in the turn direction).
+local function arcPoint(arc,theta)
+    local a=arc.sign*theta;local c,s=math.cos(a),math.sin(a)
+    return arc.cx+arc.r0x*c-arc.r0z*s,arc.cz+arc.r0x*s+arc.r0z*c
+end
+-- Summary: Look-ahead steering along the turn arc and on into the next leg.
+-- Returns the aim heading and the swept angle of the vessel's projection on the arc.
+function R.arcPursuit(bearing,arc,p,lookahead,tuning)
+    local px,pz=p.x-arc.cx,p.z-arc.cz
+    local theta=math.atan2 and math.atan2(arc.r0x*pz-arc.r0z*px,arc.r0x*px+arc.r0z*pz) or math.atan(arc.r0x*pz-arc.r0z*px,arc.r0x*px+arc.r0z*pz)
+    theta=math.max(0,theta*arc.sign)
+    local aim=theta+lookahead/arc.radius
+    local qx,qz
+    if aim<=arc.angle then qx,qz=arcPoint(arc,aim)
+    else
+        local beyond=(aim-arc.angle)*arc.radius
+        qx,qz=arc.t2x+arc.wx*beyond,arc.t2z+arc.wz*beyond
+    end
+    local tx,tz=math.cos(arc.sign*math.min(theta,arc.angle)),math.sin(arc.sign*math.min(theta,arc.angle))
+    local dirx,dirz=arc.ux*tx-arc.uz*tz,arc.ux*tz+arc.uz*tx
+    local tangent=bearing(dirx,dirz)
+    local dx,dz=qx-p.x,qz-p.z
+    local heading=(dx*dx+dz*dz)>1e-6 and bearing(dx,dz) or tangent
+    local deviation=clamp(wrap(heading-tangent),-tuning.intercept_limit_deg,tuning.intercept_limit_deg)
+    return (tangent+deviation)%360,theta
+end
+
+-- Summary: Start ALIGN with the primaries idle; the leg line is redrawn when it settles.
+function R.startAlign(ap,s,now)
+    s.mode="ALIGN";s.alignSince=nil;s.alignLooseSince=nil;s.alignStartedAt=now;s.trim=0;s.turnUntil=nil;s.arc=nil;s.final=nil;s.finalIntegral=nil
+    ap.state="ALIGN";ap.primaryIdle=true;ap.speedTarget=0;ap.sideways=0;ap.crossDemand=0
+    ap.acqSince=now;ap.acqDetail=nil
+end
+
+-- Summary: Fresh per-route state for the course model.
+local function fresh(ap,now)
+    local s={engagedAt=ap.engagedAt,model=2}
+    ap.course=s;R.startAlign(ap,s,now)
+    return s
+end
+
+-- Summary: Advance course guidance from a validated, fresh-enough vessel sample.
+-- Arguments: autopilot, io, clock, live controls, telemetry sample, autopilot settings, AP module.
+-- Returns guidance controls (the autopilot's proxy) or nil and a suspension reason.
+function R.update(ap,io,now,controls,v,tuning,AP)
+    local s=ap.course
+    local recovering=ap.since~=nil or ap.state=="RECOVERING"
+    if not s or s.engagedAt~=ap.engagedAt or ap.state=="ACQ" then
+        s=fresh(ap,now)
+    elseif recovering then
+        -- A short suspension keeps tracking; the speed request restarts from measured speed.
+        local short=ap.since and now-ap.since<=tuning.resume_seconds and s.mode=="TRACK"
+        AP.log(ap,short and "TELEMETRY RECOVERED; TRACKING RESUMED" or "TELEMETRY RECOVERED; REALIGNING RETAINED ROUTE")
+        if short then ap.speedTarget=math.min(ap.speedTarget or 0,math.max(0,v.forwardSpeed or 0))
+        else R.startAlign(ap,s,now) end
+        io.thrust:resetSpeedLoop()
+    end
+    if ap.state=="RECOVERING" then R.startAlign(ap,s,now) end
+    ap.since=nil;ap.reason=nil;ap.recoveryAttempts=0
+
+    local route=ap.route
+    local entry=route.entries[route.index]
+    local ceiling=Controls.altitudeCeiling(ap.config.altitude_control)
+    if finite(entry.altitude) then controls.targets.altitude=math.min(entry.altitude,ceiling or entry.altitude) end
+    local p=v.position
+    local vx,vz=R.filterVelocity(s,v)
+    vx,vz=vx or v.linearVelocity.x,vz or v.linearVelocity.z
+
+    -- Fresh-sample bookkeeping shared by ALIGN settling and the speed ramp.
+    local previousAt=s.guidanceAt
+    local newSample=previousAt==nil or v.at>previousAt
+    local gap=previousAt~=nil and (v.at<previousAt or v.at-previousAt>3)
+    local dt=newSample and previousAt and not gap and v.at-previousAt or 0
+    if newSample or gap then s.guidanceAt=v.at end
+    if gap then
+        s.turnAt=nil;s.turnHeading=nil
+        s.alignSince=nil;s.alignLooseSince=nil;s.headingErrorFiltered=nil
+    end
+    local headingAt=((((v.sources or {}).fields or {}).heading or {}).at) or v.at
+    local newHeading=s.turnAt==nil or headingAt>s.turnAt
+    if newHeading then
+        local elapsed=s.turnAt and headingAt-s.turnAt
+        s.yawRate=elapsed and elapsed>0 and elapsed<=3 and math.abs(wrap(v.heading-s.turnHeading))/elapsed or nil
+        s.turnAt=headingAt;s.turnHeading=v.heading
+    end
+
+    -- Waypoint transitions and arrival.
+    local g=leg(ap.start,entry,p)
+    local closing=vx*g.tx+vz*g.tz
+    local nextEntry=route.entries[route.index+1]
+    local plan=nextEntry and R.turnPlan(ap.start,entry,nextEntry,ap.cruiseSpeed,tuning)
+    s.turnPlan=plan
+    local speedNow=math.max(0,v.forwardSpeed or 0)
+    local lead=plan and R.turnLead(plan,math.max(speedNow,plan.speed)) or 0
+    s.turnLead=lead
+    local distance=math.sqrt((entry.x-p.x)^2+(entry.z-p.z)^2)
+    ap.distance=distance
+    -- The planned along-track station starts the turn; waiting for a narrow
+    -- inbound corridor would start the arc late. A wider bounded entry region
+    -- admits normal residual offset. Larger offsets join the outbound leg under
+    -- normal tracking-speed limits instead of attempting the missed nominal arc.
+    local arcEntry=math.max(3*tuning.arrival_radius,tuning.quality_offset_limit_blocks)
+    -- The anticipation distance uses her closing speed, but no more than the turn
+    -- speed, so a vessel still braking toward a slow turn does not start it early by
+    -- the extra speed it is about to shed.
+    local anticipation=math.min(math.max(0,closing),plan and plan.speed or 0)*TURN_ANTICIPATION_SECONDS
+    if plan and not plan.pivot and s.mode=="TRACK" and
+        (g.along-anticipation<=math.max(lead,tuning.arrival_radius) or g.along<=0) then
+        -- Fly through: the next leg runs from this waypoint; tracking continues.
+        local arc=math.abs(g.cross)<=arcEntry and R.turnArc(ap.start,entry,nextEntry,plan) or nil
+        route.index=route.index+1
+        ap.start={x=entry.x,z=entry.z};ap.cruiseSpeed=nextEntry.cruiseSpeed
+        -- She is now deliberately off the new leg's line, flying the turn arc. Tracking
+        -- quality does not limit speed until the arc is flown (angle / turn rate, plus a margin).
+        -- Steering follows the turn arc until the vessel has swept it.
+        s.turnUntil=arc and now+plan.angle/tuning.turn_rate_deg_s+30 or nil
+        s.arc=arc
+        -- The arc's radius is sized for the planned turn speed; the speed limit holds
+        -- it there while the arc is flown. Without this the new leg's cruise limit
+        -- took over at the waypoint switch and she accelerated on the arc: on a
+        -- 600-block leg an arc built for 5.4 b/s was flown at 18 b/s and she swung
+        -- 124 blocks wide.
+        s.arcSpeed=arc and plan.speed or nil
+        local action=arc and ("TURNING "..string.format("%.0f",plan.angle).." DEG FOR ") or "JOINING OUTBOUND LEG TO "
+        AP.log(ap,"WAYPOINT "..tostring(entry.name).."; "..action..tostring(nextEntry.name))
+        return R.update(ap,io,now,controls,v,tuning,AP)
+    end
+    -- The anchor has no distance cap. Once the final destination plane is
+    -- passed, let it brake and translate to the destination without a turn-back.
+    -- Intermediate stop/pivot waypoints retain their proximity requirement.
+    -- The glide ends at final approach speed on the radius, so no closing-speed widening is needed.
+    local finalPassed=not nextEntry and g.along<=0 and g.length>0
+    if finalPassed or distance<=tuning.arrival_radius then
+        if nextEntry then
+            -- Sharp turn: stop at the waypoint, pivot, then fly the next leg.
+            route.index=route.index+1
+            ap.cruiseSpeed=nextEntry.cruiseSpeed
+            ap.start={x=p.x,z=p.z}
+            AP.log(ap,"WAYPOINT "..tostring(entry.name).."; ALIGNING FOR "..tostring(nextEntry.name))
+            R.startAlign(ap,s,now)
+            io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
+            return R.update(ap,io,now,controls,v,tuning,AP)
+        end
+        io.positionAnchor=io.positionAnchor or Anchor.new(ap.config)
+        if not io.positionAnchor.active then
+            local ok,issue=io.positionAnchor:engage(io,now,entry)
+            if not ok then return ap:suspend(now,issue) end
+        end
+        ap.active=false;ap.state="ARRIVAL";ap.reason=nil;ap.primaryIdle=false
+        -- Preserve present attitude for the anchor's translation. The old aim
+        -- heading may point back at the route after an overshoot.
+        ap.headingTarget=v.heading
+        AP.log(ap,"ANCHOR APPROACH: "..tostring(entry.name).."; ANCHOR ENGAGED AT DESTINATION")
+        ap:handHeadingToPilot(io,controls)
+        return controls
+    end
+
+    -- Steering.
+    -- Look-ahead follows the planned (cruise) speed, so a speed reduction does not tighten steering.
+    local planned=math.max(speedNow,ap.cruiseSpeed or 0)
+    -- Steer from the position predicted predict_seconds ahead along current velocity:
+    -- her heading responds about 8 s late, and steering from where she is now under-damps.
+    local ahead={x=p.x+vx*tuning.predict_seconds,z=p.z+vz*tuning.predict_seconds}
+    local heading,lookahead,_,legBearing=R.pursuit(AP.bearing,ap.start,entry,ahead,planned,tuning)
+    -- Final approach: gliding to a stop at the destination (or a pivot waypoint) and
+    -- slower than final_hold_speed. Heading holds the leg direction and the lateral
+    -- drives close the offset; at these speeds heading moves her sideways too slowly.
+    local stopsHere=not plan or plan.pivot
+    if s.mode=="TRACK" and stopsHere and not s.final and speedNow<tuning.final_hold_speed and
+        g.along<=R.glideDistance(tuning.final_hold_speed,tuning.final_approach_speed,tuning)+tuning.arrival_radius then
+        s.final=true
+        AP.log(ap,"FINAL APPROACH: HEADING HELD, LATERAL CORRECTION")
+    end
+    if s.final then heading=legBearing end
+    if s.arc and s.mode=="TRACK" then
+        local arcHeading,theta=R.arcPursuit(AP.bearing,s.arc,ahead,lookahead,tuning)
+        if theta<s.arc.angle then heading=arcHeading else s.arc=nil end
+    end
+    ap.routeHeading=legBearing;ap.headingTarget=heading;ap.headingBias=0
+    ap.crossTrack=g.cross;ap.crossSpeed=vx*g.nx+vz*g.nz
+    -- Lateral trim: a slow integral against steady sideways drift. Recorded flights
+    -- show none, so it normally stays near zero; heading carries position correction.
+    -- Sideways speed below 0.05 b/s is ignored, so velocity noise does not wind it up.
+    -- The offset term (one sixtieth per second) removes the offset a heading crab leaves.
+    -- Trim pauses while a planned arc is flown, and through the timer's settling margin
+    -- after it only while she stays inside the tracking-quality limits. Resuming the
+    -- integral the moment the arc ends winds it up on the transient sideways motion of
+    -- settling out of the turn (about three times the post-turn offset in simulation);
+    -- a gross deviation beyond the limits resumes it at once.
+    local settling=s.turnUntil and now<s.turnUntil and (s.arc or
+        (math.abs(g.cross)<=tuning.quality_offset_limit_blocks and (s.headingErrorFiltered or 0)<=tuning.quality_heading_limit_deg))
+    if s.mode=="TRACK" and dt>0 and not s.final and not settling then
+        local drift=math.abs(ap.crossSpeed)>.05 and ap.crossSpeed or 0
+        s.trim=clamp((s.trim or 0)-tuning.lateral_trim_gain*(drift+g.cross/60)*dt,-1,1)
+    end
+    ap.crossDemand=s.trim or 0
+    if s.final then
+        -- Lateral drives move her at about LATERAL_SPEED b/s per unit demand after a
+        -- 5-12 s delay, so the offset closes slowly: a sideways speed of offset /
+        -- final_lateral_seconds, at most final_lateral_speed, ignoring the last 0.3 blocks.
+        -- Core gives yaw first claim on the lateral drives; the held heading keeps yaw
+        -- demand small, which leaves them free for translation.
+        local offset=math.abs(g.cross)>.3 and g.cross or 0
+        local wanted=-clamp(offset/tuning.final_lateral_seconds,-tuning.final_lateral_speed,tuning.final_lateral_speed)
+        if dt>0 then s.finalIntegral=clamp((s.finalIntegral or 0)+FINAL_INTEGRAL_GAIN*(wanted-ap.crossSpeed)*clamp(dt,0,3),-.8,.8) end
+        ap.crossDemand=clamp((s.trim or 0)+(s.finalIntegral or 0)+wanted/LATERAL_SPEED,-1,1)
+    end
+    local fd=v.forwardDirection or {};local flen=math.sqrt((fd.x or 0)^2+(fd.z or 0)^2)
+    ap.sideways=flen>1e-6 and ap.crossDemand*(g.nx*(-fd.z)+g.nz*fd.x)/flen or 0
+    s.lookahead=lookahead;s.closing=closing
+    local headingError=wrap(heading-v.heading)
+    if newHeading or not finite(s.headingErrorFiltered) then
+        local a=finite(s.headingErrorFiltered) and 1-math.exp(-clamp(dt,0,3)/HEADING_ERROR_FILTER_SECONDS) or 1
+        s.headingErrorFiltered=(s.headingErrorFiltered or 0)+a*(math.abs(headingError)-(s.headingErrorFiltered or 0))
+    end
+
+    if s.mode=="TRACK" and math.abs(headingError)>tuning.realign_heading_deg and speedNow<2 then
+        AP.log(ap,"HEADING "..string.format("%.0f",headingError).." DEG OFF THE ROUTE; REALIGNING")
+        R.startAlign(ap,s,now)
+    end
+
+    if s.mode=="ALIGN" then
+        ap.primaryIdle=true;ap.speedTarget=0
+        local yaw=s.yawRate
+        if newSample and newHeading then
+            if finite(yaw) and math.abs(headingError)<=tuning.align_tolerance_deg and yaw<=.6 then
+                s.alignSince=s.alignSince or headingAt
+            else s.alignSince=nil end
+            if finite(yaw) and math.abs(headingError)<=2*tuning.align_tolerance_deg and yaw<=1 then
+                s.alignLooseSince=s.alignLooseSince or headingAt
+            else s.alignLooseSince=nil end
+        end
+        local settled=(s.alignSince and headingAt-s.alignSince>=tuning.capture_settle_seconds) or
+            (s.alignLooseSince and headingAt-s.alignLooseSince>=10)
+        if not settled then
+            ap.acqDetail=string.format("ALIGNING: %.1f DEG OFF, YAW %s DEG/S",headingError,
+                finite(yaw) and string.format("%.2f",yaw) or "--")
+            return ap:guidanceControls(controls)
+        end
+        -- Aligned: the leg line starts here, so drift during the slow turn is not an offset.
+        ap.start={x=p.x,z=p.z}
+        s.mode="TRACK";ap.state="ACCEL";ap.acqSince=nil;ap.acqDetail=nil
+        s.headingErrorFiltered=math.abs(headingError);ap.lastAt=v.at
+        io.thrust:resetSpeedLoop()
+        heading,lookahead,g,legBearing=R.pursuit(AP.bearing,ap.start,entry,p,planned,tuning)
+        ap.routeHeading=legBearing;ap.headingTarget=heading;ap.crossTrack=g.cross
+        return ap:guidanceControls(controls)
+    end
+
+    -- Speed schedule: the lowest of cruise, braking forecast, turn speed and tracking quality.
+    local cruise=ap.cruiseSpeed
+    local limit,source=cruise,"CRUISE"
+    local sampleAge=math.max(0,now-v.at)
+    -- Glide: a fixed deceleration down to the final approach speed at the arrival
+    -- radius, or to the turn speed where a fly-through turn begins.
+    local gate,exitSpeed,gateSource
+    if not plan or plan.pivot then
+        gate,exitSpeed,gateSource=g.along-tuning.arrival_radius,math.min(cruise,tuning.final_approach_speed),"ARRIVAL"
+    else
+        -- The turn now starts TURN_ANTICIPATION_SECONDS of travel at the turn speed
+        -- before the arc, so the glide aims there.
+        gate,exitSpeed,gateSource=g.along-R.turnLead(plan,plan.speed)-plan.speed*TURN_ANTICIPATION_SECONDS,plan.speed,"TURN"
+    end
+    ap.approachLimit=math.min(cruise,R.glideLimit(gate-math.max(0,closing)*clamp(sampleAge,0,3),exitSpeed,tuning))
+    -- The glide's response allowance commands below its exit speed over the last
+    -- exitSpeed * glide_response_seconds blocks. That lead is what brings her actual
+    -- speed down to a lower turn speed on time, but once she is already at the turn
+    -- speed it only slowed her: every full-speed turn was entered about 3 b/s below
+    -- the selected speed (72-89% of it). Within 0.5 b/s of the turn speed the turn
+    -- glide does not command below it.
+    if gateSource=="TURN" and speedNow<=exitSpeed+.5 then
+        ap.approachLimit=math.max(ap.approachLimit,math.min(cruise,exitSpeed))
+    end
+    ap.stoppingDistance=R.glideDistance(speedNow,exitSpeed,tuning)
+    if ap.approachLimit<limit then limit,source=ap.approachLimit,gateSource end
+    -- Hold the planned turn speed while the arc is flown (see s.arcSpeed).
+    if s.arc and s.arcSpeed and s.arcSpeed<limit then limit,source=s.arcSpeed,"TURN" end
+    local function quality(value,good,bad) return 1-clamp((value-good)/math.max(1e-6,bad-good),0,1) end
+    local q=math.min(quality(s.headingErrorFiltered or 0,tuning.quality_heading_deg,tuning.quality_heading_limit_deg),
+        quality(math.abs(g.cross),tuning.quality_offset_blocks,tuning.quality_offset_limit_blocks))
+    local crawl=math.min(cruise,tuning.crawl_speed)
+    -- The turn exemption applies only while a planned arc is active (the timer caps it).
+    -- Once the arc is swept, or on an outbound rejoin with no arc, tracking quality
+    -- limits speed normally, however much time the timer has left.
+    if s.arc and s.turnUntil and now<s.turnUntil then q=1 end
+    local qualityLimit=crawl+(cruise-crawl)*q
+    if qualityLimit<limit then limit,source=qualityLimit,"TRACKING" end
+    s.speedLimit=limit;s.speedLimitSource=source;s.quality=q
+
+    local previous=ap.speedTarget or 0
+    local rampDt=newSample and ap.lastAt and not gap and clamp(v.at-ap.lastAt,0,3) or 0
+    if limit<previous then ap.speedTarget=limit
+    else
+        ap.speedTarget=math.min(limit,math.max(previous,math.min(previous+tuning.speed_ramp*rampDt,speedNow+tuning.speed_lead)))
+    end
+    if newSample then ap.lastAt=v.at end
+    ap.primaryIdle=ap.primaryIdle==true and ap.speedTarget==0
+    if ap.speedTarget<previous-1e-6 or ((source=="ARRIVAL" or source=="TURN") and limit<cruise-.01 and ap.speedTarget>=limit-.05) then
+        ap.state="DECEL"
+    elseif ap.speedTarget<cruise-.01 then ap.state="ACCEL"
+    else ap.state="CRUISE" end
+    return ap:guidanceControls(controls)
+end
+
+-- Summary: Diagnostic view of course guidance for snapshots and recordings.
+function R.snapshot(ap)
+    local s=ap.course
+    if not s then return nil end
+    local plan=s.turnPlan
+    return {model=2,mode=s.final and "FINAL" or s.mode,lookahead=s.lookahead,speedLimit=s.speedLimit,speedLimitSource=s.speedLimitSource,
+        quality=s.quality,headingErrorFiltered=s.headingErrorFiltered,velocityX=s.vx,velocityZ=s.vz,
+        turnAngle=plan and plan.angle or nil,turnSpeed=plan and plan.speed or nil,turnPivot=plan and plan.pivot or nil,
+        turnLead=s.turnLead,lateralTrim=s.trim}
+end
+
+return R

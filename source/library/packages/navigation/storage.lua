@@ -43,9 +43,11 @@ end
 
 -- Summary: Validate required configuration objects, frequency pairs and numeric bounds.
 function Storage.validateConfig(config)
+    local normalized,reason=require("avionics.app_identity").normalize(config)
+    if not normalized then return false,reason end
     if not object(config) or config.schema_version ~= 1 or config.role ~= "navigator" or
-        not finite(config.computer_id) or config.computer_id < 0 or config.computer_id ~= math.floor(config.computer_id) or
-        not finite(config.core_id) or config.core_id < 0 or config.core_id ~= math.floor(config.core_id) or
+        not finite(config.computerId) or config.computerId < 0 or config.computerId ~= math.floor(config.computerId) or
+        not finite(config.app_core_id) or config.app_core_id < 0 or config.app_core_id ~= math.floor(config.app_core_id) or
         config.protocol ~= "amaryllis.v1" then return false, "navigator identity/core binding is invalid" end
     if not finite(config.status_timeout_seconds) or config.status_timeout_seconds <= 0 or config.status_timeout_seconds > 60 then
         return false, "bridge status timeout must be greater than zero and at most 60 seconds"

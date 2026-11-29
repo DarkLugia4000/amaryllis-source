@@ -162,7 +162,6 @@
         "minimum": -0.1,
         "maximum": 0.1
       },
-      "direct_max_request": 1,
       "status_stale_seconds": 10,
       "speed_output_slew_per_second": 0.25,
       "primary_max_rpm": 256,

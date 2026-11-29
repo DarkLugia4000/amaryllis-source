@@ -5,6 +5,248 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Course guidance fly-through turns: the turn starts 5 s of travel (at the
+  turn speed) before its arc, since her heading answers about 8 s late; the
+  turn glide no longer commands below the turn speed once she is at it; and
+  the planned turn speed is held while the arc is flown (the new leg's cruise
+  limit had taken over at the waypoint switch). Simulated peak offset after
+  the turn: 20 degrees at 20 b/s 12.5 -> 5.5 blocks, 10 degrees 14.9 -> 8.8;
+  45-90 degree turns unchanged (3.6-3.8 at 20 b/s); full-speed turns entered
+  at 95-100% of the selected speed (was 72-89%); short-leg turns 45 degrees at
+  20 b/s on 600-block legs 12.6 -> 5.7. Straight legs unchanged. Three
+  regression tests, each failing on the previous code.
+
+- Selected speed: when the output saturates in the error's direction, the
+  speed trim may bleed windup toward the boundary but no longer crosses to the
+  sign opposite the error. The back-calculation set it to -100 right after a
+  step to 19.47 b/s (recording 0-1795915737620), so she plateaued 3-5 b/s short
+  for over a minute, and settled 1-1.5 b/s high after decelerations. Simulated
+  on the measured propulsion chain with the recorded selections: within
+  0.5 b/s of 19.47 in 12 s (previously not within 76 s), of 8.70 in 14.5 s
+  (21 s), of 4.03 in 10 s (27.5 s); small changes unchanged, no added
+  overshoot. Regression test flies four large changes through the chain.
+
+- Navigator: the saved-destination list (and ADD FROM SAVED) shows the scroll
+  arrows only when it is longer than three rows. Since MOVE was added they were
+  always shown there, narrowing the rows.
+
+- Navigator: touching START ROUTE or GO TO while it is unavailable shows the
+  reason on the button, in yellow, for 3 s: a core lock (WAITING FOR FRESH CORE
+  STATUS, the fleet's reason or FLEET NOT READY, KILL LIFT ARMED) or the page's
+  own (ROUTE HAS NO WAYPOINTS, CONFIRM OR CANCEL THE MOVE, NO SAVED
+  DESTINATIONS). The navigator's action gate returns the lock reason with its
+  refusal.
+
+- Course guidance: the tracking-quality turn exemption again requires an active
+  arc; the turn timer only caps it. Previously the timer alone kept quality at 1
+  after the arc was swept, so a 100-block deviation kept the full selected speed.
+  Lateral trim pauses through the timer after the arc only while she is within
+  the quality limits (60 blocks, 45 degrees); resuming it as the arc ends tripled
+  post-turn offsets in simulation. Regression test: arc swept, 100-block offset,
+  timer running (fails on the previous code).
+- Owner guide section 9 describes the current navigator (NAVIGATION MAIN /
+  ADVANCED / ANCHOR, ENGAGE AP, waypoint route, + and MOVE) and course-guidance
+  phases (ALIGN, ACCEL / CRUISE, DECEL, FINAL, ARRIVAL); the debug path is
+  SETTINGS > DEBUG.
+- Propulsion model evidence: `tools/propulsion_fit.py` fits the chain from
+  debug recordings and replays every selected-zero stop; `--brake` reproduces
+  the braking comparison. Report: `docs/diagnostics/PROPULSION-FIT.md`, naming
+  runs 0-1795875910958 (v158, the only one with bearing thrust),
+  0-1795709962162 (v145) and 0-1795874433509 (v152). This corrects the earlier
+  entry's "fitted from v158 recordings": thrust gain and lags rest on one v158
+  run; speed and release data use all three. Replay speed RMS is 0.11-1.02 b/s
+  up to 20 b/s (2.17 at 29 b/s), where the model's comments had said 0.1-0.7.
+
+- Navigator ANCHOR tab: shows the current position beside the anchor point,
+  plus distance from the point and speed. Distance is core's anchor distance
+  when it reports one, otherwise computed from the two positions; current
+  position shows -- while the vessel position is stale or unavailable.
+
+- Navigator: the digital anchor (position hold, ENGAGE / RELEASE ANCHOR) moved
+  from Settings > NAV / ANCHOR > DIGITAL ANCHOR to a third Navigation tab,
+  ANCHOR, beside MAIN and ADVANCED. Anchor and autopilot settings stay under
+  Settings > NAV / ANCHOR.
+
+- The three core IDs each computer records are named by layer: boot config
+  `/config.json` `boot_core_id` (was `core_id`), install receipt
+  `install.installer_core_id` and `install.installer_computer_id` (were
+  `coreID` / `computerID`), running app `app_core_id` (was `coreId`). They stay
+  independent cross-checks. `app_identity` (Lua, its generated copy in
+  `setup.lua`, and Python) migrates the app and receipt names on every config
+  load, rejecting disagreeing values; boot-config readers (`installer.lua`,
+  `auxiliary-startup.lua`, both consoles) accept `boot_core_id`, then `core_id`,
+  then `server_id`, all of which must agree. Installers, setup and the desktop
+  updater write only the new names; the updater renames all three on each
+  auxiliary computer. `status.json` and status packets are unchanged. Tests: an
+  old-format ship updates to the new names; conflicting receipt and boot names
+  are rejected; Lua and Python migrators agree.
+
+- Redundancy sweep (no callers anywhere in source, assets or tests):
+  - `thrust.lua`: `Thrust:routeApproachLimit` (replaced by the course model's
+    glide) and `Thrust.primaryStoppingDistance` (used only by it).
+  - `chamber-hardware.lua`: `Hardware.requiredProviderMethods`.
+    `endpoint-hardware.lua`: `Hardware.isFinite`.
+  - `autopilot.lua` snapshot: `finalApproach`, superseded by `displayState`; the
+    route simulation logs `displayState` instead.
+  - Anchor setting `velocity_ki` (navigation settings and `config.json`): the
+    anchor's integral term was removed earlier and nothing read it. It no longer
+    appears in the navigator's anchor settings; a saved value on a ship is left
+    in place and unused.
+  - `source_notes.py`: 69 summaries for functions that no longer exist (mostly
+    the retired text-mode navigator); the remaining 992 are unchanged.
+  - Python: unused imports (`json` in `tools/flight_model.py`, `statistics` in
+    `tools/recordings.py`, `hashlib` in `tests/test_displays.py`), an unused
+    variable in `tests/test_installer.py`, and the unused `HEALTHY` constant in
+    `tests/test_displays.py`.
+- Navigation settings have one source: `navigation_settings.lua`. `config.json`
+  no longer ships a `navigation` section (22 values, 16 of them identical to the
+  code defaults). The six code defaults that differed now match the values that
+  shipped and flew: anchor `position_gain` 0.15, `maximum_speed` 0.5,
+  `velocity_kp` 0.05; autopilot `cross_gain` 0.5, `velocity_gain` 0.8,
+  `output_slew` 0.5. Defaults applied to the new `config.json` reproduce all 22
+  previously shipped values. The desktop updater and the web update both keep a
+  ship's saved settings and only fill missing ones, so existing ships keep
+  theirs. Test fixtures now fill the defaults through `navigation_settings`
+  instead of writing into a shipped section.
+
+- Navigator waypoint route: a + slot after the last waypoint adds a waypoint at
+  the vessel's current position (`WP n`, draft altitude and speed), saves it as
+  a saved destination and selects it for editing. Without a writable
+  destination disk a confirmation warns that it is added to the route only.
+  Waypoints added with + or from saved destinations stay linked to their saved
+  destination: edits to either update the other, and deleting the destination
+  leaves the waypoint in the route, unlinked. Up/down arrows beside the list
+  scroll it; MOVE (replacing the reorder arrows) highlights the selected
+  waypoint in yellow so the arrows shift it, previewed until CONFIRM. Selected tabs and buttons are dark gray on white, and the
+  page name is centered in the header.
+
+- Course guidance holds heading on final approach: on a leg ending in a stop,
+  below `final_hold_speed` (6 b/s) and within about 83 blocks, the heading
+  target is the leg direction and the lateral drives close the offset (offset /
+  20 s, at most 0.5 b/s, with an integral on sideways speed). The steering aim
+  never comes closer than the minimum look-ahead (40 blocks) and follows the
+  line past the waypoint. In the 2026-11-28 25 b/s run the 10 s prediction
+  reached the destination at 78 blocks out, the aim pinned at the 30 degree
+  limit and the full yaw demand pushed her 6 blocks off the line; replayed, the
+  new aim stays within 1.5 degrees. `ap_guidance_mode` records FINAL. Every AP
+  status display (navigator chevron and header, heading displays, remote AP)
+  shows the new `displayState`, which reads FINAL instead of DECEL on final
+  approach, so they always agree; the reported state stays DECEL.
+
+- Selected-zero braking releases from measured main-bearing thrust once its
+  sign is verified (three agreeing readings at 0.15+ output) and the reading
+  is at most 1.5 s old: it releases when releasing now ends at 0.3 b/s or less,
+  using the propulsion chain fitted from v158 recordings (new
+  `avionics/propulsion_model.lua`: thrust lag 1.5 s rising / 2.5 s falling,
+  acceleration 5.04e-6 per thrust unit, drag v/4.8). Without fresh verified
+  thrust it uses the output forecast as before. Emulated stops from 10-29 b/s
+  back up 0.11 b/s at most, against 0.55-2.03 b/s with the output forecast,
+  and run 10-26 blocks longer. The planar test plant uses the same chain; the
+  glide's 8 s allowance now reaches the radius at about 0.25 b/s (6 s gives
+  1 b/s with a 20-56 block shorter glide). Recorder build v159 adds
+  `brake_model`, `brake_forecast_end_bps` and `prop_thrust_sign_verified`.
+
+- Debug recordings (build v158) add the main propeller bearings as the primary
+  computers read them: per side the first valid getSpeed value, getThrust summed
+  over valid bearings, the valid bearing count, and the status age and sequence.
+  Values stay in Create Propulsion's raw units. They measure the main props'
+  spin-down lag directly for the selected-zero release and glide tuning.
+
+- Course guidance approaches with a fixed-deceleration glide (default
+  0.75 b/s², half the 1.5 b/s² measured in seven selected-zero stops from
+  26-29 b/s) down to a 1 b/s final approach speed at the arrival radius, and
+  with the same glide to the turn speed before fly-through turns. It replaces
+  the coast-down forecast, which depended on the fitted shaft rundown and output
+  readbacks. Arrival no longer widens the radius by closing speed. The tracking
+  and trim suspension after a turn arc again lasts the planned arc plus 30 s;
+  ending it with the arc doubled post-turn offsets at 20-28 b/s in simulation.
+  The glide response allowance is 8 s: stops recorded from 4.8, 9.5 and
+  20.3 b/s show forward output released at about 0.10/s through a 6 s shaft
+  lag, with reverse thrust only for a zero target. The planar test plant now
+  models that (32/74/212 blocks against 38/64/222 recorded) and reaches the
+  radius at 1.1-1.2 b/s. Recorder build v157.
+
+- Course guidance hands final overshoots to the destination anchor without a
+  turn-back and reports ARRIVAL until that anchor settles. Fly-through turns
+  start at their scheduled station with a wider arc entry region; larger offsets
+  join the outbound leg under normal tracking limits instead of waiting to enter
+  a late nominal arc. Recorder build is v156-anchor-approach.
+
+- Course guidance now requires waypoint proximity before arrival/turn transitions,
+  preventing off-route plane crossings from completing or skipping a leg. Reset
+  velocity filtering and alignment settling across backwards timestamps and long
+  sample gaps. Recorder build is v155-course-guards.
+
+- Added course route guidance (navigation.autopilot.guidance_model 2, now the
+  default; set 1 for the previous model). ALIGN turns with primaries idle and
+  redraws the leg line where she settles. TRACK steers at a look-ahead point from
+  a 10 s predicted position and schedules speed from cruise, the braking
+  forecast, waypoint turn speed and tracking quality. Gentle waypoint turns are
+  flown as arcs (0.6 deg/s planned); turns above 90 degrees stop and pivot.
+  Short telemetry suspensions resume tracking. Velocity is median-filtered
+  against spikes; a slow lateral trim removes steady drift. Core's heading loop
+  keeps its four-second rate lead while course guidance tracks. Navigator phases
+  are ALIGN, ACCEL/CRUISE, DECEL and ARRIVAL. Recorder v154 adds guidance,
+  course-over-ground and sideways-speed columns. Design, settings, simulation
+  results and a flight test card: docs/architecture/ROUTE-GUIDANCE.md.
+
+- AP pauses acceleration for bounded drift, brakes on a qualified projected band
+  departure, and recaptures after failed correction or actual band loss. Brief
+  corrections retain earned acceleration credit; longer unsettled periods decay
+  it gradually. Recorder build is v152-qualified-recapture.
+
+- AP accepts a lateral hold band instead of continually centring small position
+  errors: enter at the configured lane, resume beyond 1.5 times its width. Keep
+  velocity damping and bounded drift compensation inside hold; only motion away
+  from the route qualifies outward growth. Recorder build is v151-lateral-hold-band.
+
+- Core automatically labels unlabelled waypoint and debug disks after successful
+  use, and labels existing validated waypoint libraries on discovery. Custom
+  labels and legacy shared disks retain their names; label failures preserve data.
+
+- Core selects waypoint and debug disks independently across multiple drives.
+  Existing content or reserved disk labels identify their purpose; ambiguous
+  media is refused and active recordings remain pinned to the original disk.
+
+- AP lateral centring now anticipates three seconds of sideways travel and sheds
+  stored inward drive when braking, reducing momentum-driven centreline overshoot.
+  Added mirrored force-driven approach tests with output slew and actuator lag.
+
+- AP capture now arrests cross-track drift before lateral centring. Acceleration
+  requires a settled track and builds gently while fresh samples remain stable;
+  outward drift pauses acceleration and persistent growth triggers controlled
+  deceleration and recapture. Added bounded lateral integral correction, retained
+  the destination braking ceiling, and appended tracking diagnostics to recordings.
+
+- Desktop updates retain a content-addressed package library on core, bound to the
+  installed catalog. Core prefers this verified local source over disk/web access,
+  so unpublished local builds remain distributable after temporary update media
+  closes. Reject changed package objects and catalogs. Existing damaged package
+  sources can be reconstructed from the installed bundles' recovery metadata.
+
+- Extracted shared endpoint configuration, remote peripheral routing and transmission
+  operations. Standalone thrust packages no longer carry the unused lift adapter.
+  Shared thrust support owns common interlocks, readbacks, discovery, validation and
+  restart handling; role-specific rundown and control ticks remain separate.
+- Store the primary drive limit as `primary_max_rpm` and compute its drive fraction.
+  Legacy fraction-only configurations migrate before update defaults merge, preserving
+  their commissioned cap. Input timing settings and behavior remain unchanged.
+
+- Standardized application identity on `computerId`, `coreId`, `label` and `role`.
+  Fresh installs and both update paths remove legacy aliases; loaders accept
+  matching older spellings and reject conflicting values before migration.
+  Installation receipts and network contracts keep their existing field names.
+- Consolidated the four identical thrust entry programs into one shared source,
+  removed a repeated heading-label check, and audited related identity/schema
+  repetitions in `docs/development/IDENTITY-NAMING-AUDIT.md`.
+
+- AP approach speed now uses the measured drag/rundown stopping bound shared
+  with the primary-engine release model, replacing the fixed 0.08 b/s² curve.
+  The forecast reserves lingering forward thrust, response and telemetry-age
+  distance, and a 20% margin. Future reverse assistance receives no distance
+  credit. DECEL now follows a falling speed command rather than merely a
+  below-cruise approach ceiling; ACCEL remains visible during a short-leg run-up.
+
 - Replaced the navigator's character renderer with CC: Graphics pages for Flight,
   Navigation, Ship and Settings. Added envelope diagrams, shaft-driven propeller
   icons, shared status headers, centered Systems actions, pixel editors and the

@@ -62,9 +62,11 @@ class ProjectReleaseTests(unittest.TestCase):
                            "computerID": number, "coreID": 600, "label": label, "installID": "install-1",
                            "clientSession": "client-1", "serverSession": "server-1", "coreSession": "core-1"}
                 cfg = json.loads(files["/avionics/config.json"])
-                cfg.update(role=role, install=receipt)
+                cfg.update(role=role,install=receipt,computerID=number,computer_id=number,coreID=600,core_id=600,label=label,computerLabel=label,fleet_role=role)
                 files["/avionics/config.json"] = u.encode(cfg)
-                status = {field: receipt[key] for key, field in u.RECEIPT_FIELDS.items()}
+                # The seed ship predates the ID renames: its receipt still says coreID / computerID.
+                earlier = {"installer_core_id": "coreID", "installer_computer_id": "computerID"}
+                status = {field: receipt[earlier.get(key, key)] for key, field in u.RECEIPT_FIELDS.items()}
                 status.update(hasInstalled=True, recoveryRequired=False, state="installed")
                 files["/installer/status.json"] = u.encode(status)
             files["/amaryllis-install.json"] = u.encode({"releaseId": cls.release["releaseId"], "role": role,
@@ -106,19 +108,23 @@ class ProjectReleaseTests(unittest.TestCase):
         loader = (b.HOME / "assets/runtime-loader.lua").read_bytes()
         # Packaging bundles several sources into one file, so search decoded sources per role package.
         packages = {}
-        for path, data in groups["library"].items():
-            parts = path.strip("/").split("/")
-            if parts[1] == "common":
-                continue
-            unpacked = b.bundling.unpack(data, loader)
-            sources = unpacked[1].values() if unpacked else [data]
-            packages.setdefault("/".join(parts[:3]), []).extend(sources)
+        for folder in b.FOLDERS.values():
+            sources=[]
+            for path,data in groups['library'].items():
+                if not path.startswith('/packages/'+folder+'/'): continue
+                unpacked=b.bundling.unpack(data,loader)
+                sources.extend(unpacked[1].values() if unpacked else [data])
+            packages['packages/'+folder]=sources
         for canonical, members in mapping.items():
             # The canonical file itself is source only; role packages are the delivered copies.
-            expected = {"/".join(member.split("/")[:3]) for member in members if member.split("/")[1] != "common"}
+            expected={'packages/'+folder for folder in b.FOLDERS.values() if any(member.startswith('packages/'+folder+'/') for member in members)}
             found = {name for name, sources in packages.items() if any(probes[canonical] in s for s in sources)}
             with self.subTest(canonical=canonical):
                 self.assertEqual(found, expected)
+                if any(member.startswith('avionics/') for member in members):
+                    for group in ('core','state'):
+                        files=b.bundling.expand(groups[group],loader)
+                        self.assertTrue(any(probes[canonical] in value for value in files.values()),group)
 
     def test_build_matches_collected_program_payloads(self):
         """Verify the project command builds the checkout and its media matches the collected payloads."""
@@ -175,7 +181,20 @@ class ProjectReleaseTests(unittest.TestCase):
         cfg = json.loads((core / "avionics/config.json").read_bytes())
         self.assertEqual(cfg["ownerPID"], {"gain": 0.731})
         self.assertTrue(cfg["thrust"]["enabled"])
-        for cid in plan.roles:
+        for cid,role in plan.roles.items():
+            app=json.loads((computers/cid/'avionics/config.json').read_bytes())
+            expected=self.registry['computers'][role]
+            self.assertEqual({key:app[key] for key in ('computerId','app_core_id','label','role')},
+                             {'computerId':int(cid),'app_core_id':600,'label':expected['label'],'role':role})
+            self.assertFalse(set(app)&{'computerID','computer_id','coreId','coreID','core_id','computerLabel','computer_label','fleet_role'})
+            if role not in ('core','state'):
+                # The update renames the receipt's and the boot config's core IDs.
+                receipt=app['install']
+                self.assertEqual((receipt['installer_core_id'],receipt['installer_computer_id']),(600,int(cid)))
+                self.assertFalse(set(receipt)&{'coreID','computerID'})
+                boot=json.loads((computers/cid/'config.json').read_bytes())
+                self.assertEqual(boot['boot_core_id'],600)
+                self.assertNotIn('core_id',boot)
             self.assertFalse((computers / cid / "avionics/obsolete.lua").exists())
             for name in ("restart.json", "hover-offset.json"):
                 self.assertTrue((computers / cid / "avionics/data" / name).is_file())
@@ -186,6 +205,18 @@ class ProjectReleaseTests(unittest.TestCase):
         self.assertEqual(repeated.before, repeated.after)
         u.restore(backup)
         self.assertEqual(u.current(plan), plan.before)
+
+    def test_conflicting_legacy_identity_aborts_update_before_writes(self):
+        computers=self.work/'identity-conflict/computercraft/computer'
+        shutil.copytree(self.seed,computers)
+        target=computers/'602/avionics/config.json'
+        config=json.loads(target.read_bytes());config['core_id']=777
+        target.write_bytes(u.encode(config))
+        before={str(p.relative_to(computers)):p.read_bytes() for p in computers.rglob('*') if p.is_file()}
+        with self.assertRaisesRegex(u.UpdateError,'CONFLICTING APPLICATION IDENTITY'):
+            u.preview(computers/'600',self.media_parent)
+        after={str(p.relative_to(computers)):p.read_bytes() for p in computers.rglob('*') if p.is_file()}
+        self.assertEqual(before,after)
 
     def test_live_update_tolerates_files_running_computers_rewrite(self):
         """A running ship rewrites its status and data files between preview and apply; the update still succeeds."""
@@ -278,6 +309,14 @@ class ProjectReleaseTests(unittest.TestCase):
         plan = u.preview_project(target / "600", source, workspace=workspace)
         self.addCleanup(plan.close)
         stage = Path(plan._staging.name)
+        import hashlib
+        catalog_key = "600/installer/local-library/catalog.json"
+        self.assertEqual(plan.after[catalog_key], plan.after["600/installer/library.json"])
+        retained_catalog = json.loads(plan.after[catalog_key])
+        for entry in retained_catalog["files"]:
+            data = plan.after["600/installer/local-library/objects/" + entry["object"]]
+            self.assertEqual(hashlib.sha256(data).hexdigest(), entry["object"])
+            self.assertEqual(len(data), entry["bytes"])
         self.assertEqual(plan.project_root, source)
         self.assertIn(marker, plan.after["600/avionics/main.lua"])
         self.assertEqual(u.current(plan), plan.before)
@@ -382,7 +421,7 @@ class ProjectReleaseTests(unittest.TestCase):
             entries = [w for w in widgets if w.winfo_class() == "TEntry"]
             self.assertEqual(root.getvar(entries[0].cget("textvariable")), str(ROOT))
             buttons = {str(w.cget("text")): w for w in widgets if w.winfo_class() == "TButton"}
-            buttons["Update existing ship…"].invoke()
+            buttons["Update existing ship\u2026"].invoke()
             update.assert_called_once_with(root, project=str(ROOT))
             build.assert_not_called()
         try:
@@ -527,7 +566,7 @@ class WorldLockTests(unittest.TestCase):
         self.core = self.save / "computercraft/computer/0"
         self.core.mkdir(parents=True)
         self.lock = self.save / "session.lock"
-        self.lock.write_bytes("☃".encode("utf-8"))
+        self.lock.write_bytes("\u2603".encode("utf-8"))
 
     def hold(self):
         """Start a separate process that holds the world lock, as an open world does."""
@@ -733,9 +772,12 @@ fresh();S.systemsLease={expires=20};maintain();assert(PROBE_CALLS==0);retained()
     def propulsion_runtime(self):
         """Connect maintained core and endpoint protocols through a controllable simulated radio."""
         lua = LuaRuntime(unpack_returned_tuples=True)
+        from tests.test_builder import preload_endpoint_modules
+        preload_endpoint_modules(lua)
         lua.globals().CORE_SOURCE = self.source["payload"]["/avionics/thrust.lua"].decode()
         lua.globals().MATH_SOURCE = project.source_files()["avionics/mathx.lua"].decode()
         lua.globals().REGISTRY_SOURCE = project.source_files()["avionics/config_registry.lua"].decode()
+        lua.globals().PROPULSION_SOURCE = project.source_files()["avionics/propulsion_model.lua"].decode()
         lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
         endpoints = {}
         for corner in ("lb", "rb", "ls", "rs"):
@@ -750,8 +792,10 @@ NOW=10; DROP_COMMANDS=false; DROP_ALL=false; SENT={}; STATES={}; MODULES={}; IDS
 os.clock=function() return NOW end
 __THRUST_TEST=true
 require=function(name)
+    if package.preload[name] then return package.preload[name]() end
     if name=="avionics.mathx" then return assert(load(MATH_SOURCE))() end
     if name=="avionics.config_registry" then return assert(load(REGISTRY_SOURCE))() end
+    if name=="avionics.propulsion_model" then return assert(load(PROPULSION_SOURCE))() end
     assert(name=="hardware")
     return {thrust={expectedShift=function(value,minimum,maximum)
         return math.floor(minimum+(maximum-minimum)*value+.5)
@@ -768,7 +812,7 @@ end}
 for index,role in ipairs(Core.CONTROLLERS) do
     local definition=ENDPOINTS[role]
     local endpoint=assert(load(definition.source))()
-    definition.config.coreId=0
+    definition.config.app_core_id=0
     local state=endpoint.newState(definition.config,role,"boot-"..role)
     state.configValid=true;state.bindingReady=true;state.writerEnabled=true
     state.enabled=true;state.ready=true;state.direction=1
@@ -1008,8 +1052,8 @@ class SourceIntegrityTests(unittest.TestCase):
         cls.notes=project.builder_module().source_notes
         cls.files=project.source_files()
 
-    def test_all_eleven_families_and_nine_links(self):
-        self.assertEqual(self.notes.validate_package_families(self.files),11)
+    def test_all_fifteen_families_and_nine_links(self):
+        self.assertEqual(self.notes.validate_package_families(self.files),15)
         self.assertEqual(len(self.notes.PACKAGE_FAMILIES['chamber-link']),9)
 
     def test_cross_group_executable_drift_rejected(self):
@@ -1022,7 +1066,7 @@ class SourceIntegrityTests(unittest.TestCase):
     def test_comments_allowed_except_normalized_families(self):
         changed=dict(self.files);path=self.notes.PACKAGE_FAMILIES['heading-main'][0]
         changed[path]=b'-- additional purpose detail\n'+changed[path]
-        self.assertEqual(self.notes.validate_package_families(changed),11)
+        self.assertEqual(self.notes.validate_package_families(changed),15)
         for name in self.notes.BYTE_IDENTICAL_FAMILIES:
             changed=dict(self.files);path=self.notes.PACKAGE_FAMILIES[name][0]
             changed[path]=b'-- inconsistent header\n'+changed[path]

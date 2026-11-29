@@ -395,7 +395,7 @@ class KeyboardInstallerTests(unittest.TestCase):
         f.key('down').key('enter').yes()
         self.assertIn('Core installed',f.text())
         cfg=json.loads(f.files['/avionics/config.json'])
-        self.assertEqual(cfg['computer_id'],0);self.assertFalse(cfg['thrust']['enabled'])
+        self.assertEqual(cfg['computerId'],0);self.assertFalse(cfg['thrust']['enabled'])
         self.assertFalse(json.loads(f.files['/amaryllis-install.json'])['pending'])
         self.assertIn('/fleet.json',f.files)
 
@@ -737,11 +737,14 @@ ENVIRONMENT = r"""
 term.clearLine=function() local x,y=term.getCursorPos();term.setCursorPos(1,y);term.write(string.rep(" ",screen.width));term.setCursorPos(x,y) end
 CLOCK=0
 os.clock=function() return CLOCK end
-os.queueEvent=function() end
+local queuedEvents={}
+os.queueEvent=function(...) queuedEvents[#queuedEvents+1]=table.pack(...) end
 local pull=os.pullEvent
 os.pullEvent=function(filter)
     while true do
-        local event=table.pack(coroutine.yield("INPUT"))
+        local event
+        if #queuedEvents>0 then event=table.remove(queuedEvents,1)
+        else event=table.pack(coroutine.yield("INPUT")) end
         if event[1]=="terminate" then error("Terminated") end
         if not filter or event[1]==filter then return table.unpack(event,1,event.n) end
     end
@@ -796,7 +799,6 @@ class Computer:
             "serializeJSON": lambda value: json.dumps(python_value(value), sort_keys=True, separators=(",", ":"))})
         g.SERVE = self.serve
         g.NET_SEND = self.send
-        original_delete = g.fs.delete
         def delete(path):
             for name in [n for n in self.files if n == path or n.startswith(path.rstrip("/") + "/")]:
                 self.files.pop(name)
@@ -984,7 +986,8 @@ term.write=function(...) DRAWS.write=DRAWS.write+1;return write(...) end
         node.key("enter")
         self.assertTrue(node.lua.globals().REBOOTED)
         self.assertEqual(core.json("/installer/web/deployment.json")["computers"][first]["id"], 5)
-        self.assertEqual(node.json("/config.json")["core_id"], 0)
+        self.assertEqual(node.json("/config.json")["boot_core_id"], 0)
+        self.assertNotIn("core_id", node.json("/config.json"))
         self.assertEqual(node.json("/amaryllis-install.json")["role"], first)
         self.assertIn("/installer.lua", node.files)
         self.assertFalse(any(p.startswith("/amaryllis-web") for p in node.files))
@@ -1206,7 +1209,7 @@ class WebUpdateTests(unittest.TestCase):
         self.assertEqual(config["cockpit"]["fine_heading_degrees"], 3, "a stored setting is kept")
         self.assertTrue(config["thrust"]["enabled"], "the propulsion state is kept")
         self.assertEqual(config["altitude_control"]["altitude_ceiling"], 280, "a missing setting gets its default")
-        self.assertEqual(config["computer_id"], 0)
+        self.assertEqual(config["computerId"], 0)
         self.assertEqual(booted.json("/avionics/data/hover-offset.json")["bands"]["200"]["samples"], 9,
                          "learned calibration is kept")
         core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
@@ -1312,7 +1315,9 @@ class WebUpdateTests(unittest.TestCase):
         self.assertTrue(updated.lua.globals().REBOOTED, "the state reader restarts without a key")
         self.assertEqual(updated.json("/amaryllis-install.json")["releaseId"], RELEASE2["releaseId"])
         config = updated.json("/avionics/config.json")
-        self.assertEqual((config["computerID"], config["coreID"]), (before["computerID"], before["coreID"]))
+        # The update keeps the state reader's identity and writes it under app_core_id.
+        self.assertEqual((config["computerId"], config["app_core_id"]),
+                         (before["computerId"], before.get("app_core_id", before.get("coreId"))))
         entry = next(e for e in RELEASE2["state"] if e["path"] == "/avionics/main.lua")
         self.assertEqual(len(updated.files["/avionics/main.lua"]), entry["bytes"])
         self.assertNotIn("web-setup", updated.files["/startup.lua"])
@@ -1366,6 +1371,8 @@ class StateUpdateModuleTests(unittest.TestCase):
         g.HTTP = lua.table_from({"get": get})
         g.JSON = lua.table_from({"unserializeJSON": lambda raw: table(lua, json.loads(raw)),
                                  "serializeJSON": lambda value: json.dumps(python_value(value))})
+        g.IDENTITY_SOURCE=(ROOT/'source/library/packages/common/app-identity.lua').read_text(encoding='utf-8')
+        lua.execute("package.preload['avionics.app_identity']=assert(load(IDENTITY_SOURCE))")
         g.SOURCE = (ROOT / "source/core/avionics/state_update.lua").read_text(encoding="utf-8")
         g.PACKET = table(lua, packet)
         ack, restart = lua.execute(r"""
@@ -1379,7 +1386,8 @@ return ack,restart""")
         # the bundle's fs refuses to move or rewrite.
         b = project.builder_module()
         entry = b"return {StateUpdate=require('avionics.state_update'),fs=fs}"
-        sources = {"/avionics/state_update.lua": (ROOT / "source/core/avionics/state_update.lua").read_bytes(),
+        sources = {"/avionics/app_identity.lua": (ROOT / "source/library/packages/common/app-identity.lua").read_bytes(),
+                   "/avionics/state_update.lua": (ROOT / "source/core/avionics/state_update.lua").read_bytes(),
                    "/startup.lua": b"own startup", "/avionics/main.lua": entry}
         bundle = b.bundling.pack(sources, (b.HOME / "assets/runtime-loader.lua").read_bytes(),
                                  role="state-update-test", entry="/avionics/main.lua")
@@ -1447,6 +1455,37 @@ return ack,restart,refused""", bundle.decode("utf-8"))
 
 
 class CoreWebMediaTests(unittest.TestCase):
+    def test_local_library_serves_without_web_and_rejects_changed_objects(self):
+        raw_catalog = (WEB_MEDIA / "library.json").read_bytes().decode("utf-8")
+        catalog = json.loads(raw_catalog)
+        physical = {"/installer/library.json": raw_catalog,
+                    "/installer/local-library/catalog.json": raw_catalog,
+                    "/installer/web/source.json": json.dumps({"base": BASE})}
+        for entry in catalog["files"]:
+            physical["/installer/local-library/objects/" + entry["object"]] = (
+                WEB_MEDIA / "objects" / entry["object"]).read_bytes().decode("utf-8")
+        lua, files = native_runtime(physical)
+        lua.globals().SOURCE = (ROOT / "disk-builder/assets/core-media.lua").read_text(encoding="utf-8")
+        lua.globals().JSON = lua.table_from({"unserializeJSON": lambda value: table(lua, json.loads(value))})
+        media = lua.execute("""
+local Media=assert(load(SOURCE))()
+local unavailable={getNames=function()error('unexpected disk access')end}
+local noHTTP={get=function()error('unexpected HTTP access')end}
+local media=Media.new(fs,unavailable,{},JSON,function()end,noHTTP)
+assert(media:refresh())
+return media
+""")
+        for entry in catalog["files"]:
+            handle = media.fs.open(entry["path"], "r")
+            self.assertEqual(handle.readAll(), physical["/installer/local-library/objects/" + entry["object"]])
+            handle.close()
+        entry = catalog["files"][0]
+        files["/installer/local-library/objects/" + entry["object"]] += "changed"
+        rejected = media.fs.open(entry["path"], "r")
+        self.assertIsNone(rejected[0])
+        files["/installer/local-library/catalog.json"] = "changed"
+        self.assertFalse(media.refresh(media))
+
     def test_core_serves_packages_from_its_web_release(self):
         lua, files = native_runtime({
             "/installer/library.json": (WEB_MEDIA / "library.json").read_bytes().decode("utf-8"),
@@ -1581,7 +1620,7 @@ import unittest
 import project
 from tests import test_builder as support
 
-INSTALL = {"role": "navigator", "packageId": "amaryllis.navigator", "label": "ama-bridge", "coreID": 3, "installID": "i-6",
+INSTALL = {"role": "navigator", "packageId": "amaryllis.navigator", "label": "ama-bridge", "installer_core_id": 3, "installID": "i-6",
            "clientSession": "c", "serverSession": "s", "coreSession": "k", "version": 13, "manifestChecksum": "NEW"}
 STATUS = {"hasInstalled": True, "recoveryRequired": False, "state": "listening", "installedRole": "navigator",
           "installedPackageId": "amaryllis.navigator", "installedLabel": "ama-bridge", "installedComputerID": 6,
@@ -1666,7 +1705,7 @@ assert(Console.connectionState(NOW,'navigator')=='CORE UNREACHABLE')
 assert(accept())
 local runtime={running=true,hardwareAvailable=true,faults={'LOCAL FAULT'},snapshot={lift=123}}
 local capture={running=true,boot='node'}
-local install={role='navigator',coreID=3,label='bridge',packageId='p',version=1}
+local install={role='navigator',installer_core_id=3,label='bridge',packageId='p',version=1}
 NOW=110
 assert(Console.roleStatus(install,capture,runtime,1).networkState=='CONNECTED')
 NOW=110.01
@@ -1724,7 +1763,7 @@ os.startTimer=function() return 1 end
 os.pullEventRaw=function() return coroutine.yield() end
 local relay
 parallel={waitForAll=function(first) relay=coroutine.create(first) end}
-Link.parent({coreId=3,role='chamber_fl',quadrant='FL',relayChildRole='thrust-lb',label='chamber-fl'})
+Link.parent({app_core_id=3,role='chamber_fl',quadrant='FL',relayChildRole='thrust-lb',label='chamber-fl'})
 assert(coroutine.resume(relay))
 assert(coroutine.resume(relay,'timer',1))
 local child=os.__amaryllisRuntime.components.thrust

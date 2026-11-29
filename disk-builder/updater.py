@@ -1,5 +1,6 @@
 """Offline, transactional replacement of an existing registered Amaryllis fleet."""
 from __future__ import annotations
+import app_identity
 
 import argparse
 import copy
@@ -23,8 +24,8 @@ FOLDERS = {"navigator": "navigation", **{f"heading-{x}": f"heading/{x}" for x in
            **{f"thrust-{x}": f"thrust/{x}" for x in ("lb", "rb", "ls", "rs")}}
 ROLES = {"core", "state", *FOLDERS}
 RECEIPT_FIELDS = {"role": "installedRole", "packageId": "installedPackageId", "version": "installedVersion",
-                  "manifestChecksum": "installedManifestChecksum", "computerID": "installedComputerID",
-                  "coreID": "installedCoreID", "label": "installedLabel", "installID": "installedInstallID",
+                  "manifestChecksum": "installedManifestChecksum", "installer_computer_id": "installedComputerID",
+                  "installer_core_id": "installedCoreID", "label": "installedLabel", "installID": "installedInstallID",
                   "clientSession": "installedClientSession", "serverSession": "installedServerSession",
                   "coreSession": "installedCoreSession"}
 
@@ -234,7 +235,7 @@ def read_media(selection):
 
 def managed(path):
     """These are the installer's reserved program namespaces. Data stays writable."""
-    if path.startswith("packages/"):
+    if path.startswith(("packages/", "installer/local-library/")):
         return True
     if path.startswith("avionics/data/"):
         return False
@@ -251,12 +252,49 @@ def managed(path):
 
 
 # Check an installed receipt against the fleet role and core assignment.
+def canonical_config(config):
+    """Copy and migrate identity aliases and the legacy primary drive limit before planning writes."""
+    try:
+        result = app_identity.normalize(config)
+        thrust = result.get("thrust")
+        if isinstance(thrust, dict) and "direct_max_request" in thrust:
+            thrust = dict(thrust)
+            legacy = thrust.pop("direct_max_request")
+            if type(legacy) not in (int, float) or not 0 < legacy <= 1:
+                raise ValueError("Invalid legacy primary drive limit")
+            if "primary_max_rpm" not in thrust:
+                thrust["primary_max_rpm"] = max(1, int(legacy * 256 + 0.5))
+            result["thrust"] = thrust
+        return result
+    except ValueError as issue:
+        raise UpdateError(str(issue)) from issue
+
+
+def bound_config(config, role, computer_id, core_id, label):
+    """Bind canonical identity to the verified fleet; fill absent fields and reject disagreements."""
+    result=canonical_config(config)
+    for key,expected in {'computerId':computer_id,'app_core_id':core_id,'label':label,'role':role}.items():
+        need(key not in result or result[key]==expected,f'{role} application identity conflicts with its fleet: {key}')
+        result[key]=expected
+    return result
+
+
+def boot_config(trust, role):
+    """Rename the boot config's earlier core_id / server_id to boot_core_id; every name present must agree."""
+    trust = dict(trust)
+    found = [(key, trust.pop(key)) for key in ("boot_core_id", "core_id", "server_id") if key in trust]
+    need(all(value == found[0][1] for _, value in found), f"{role} bootstrap config has conflicting core IDs")
+    if found:
+        trust["boot_core_id"] = found[0][1]
+    return trust
+
+
 def valid_receipt(before, role, computer_id, core_id, label):
-    config = decode(before.get("avionics/config.json", b""), role + " config")
+    config = bound_config(decode(before.get("avionics/config.json", b""), role + " config"),role,computer_id,core_id,label)
     receipt = config.get("install", {})
     status = decode(before.get("installer/status.json", b""), role + " installer status")
     need(receipt.get("protocol") == "amaryllis.install.v1" and receipt.get("role") == role
-         and receipt.get("computerID") == computer_id and receipt.get("coreID") == core_id
+         and receipt.get("installer_computer_id") == computer_id and receipt.get("installer_core_id") == core_id
          and receipt.get("label") == label and type(receipt.get("version")) is int and receipt["version"] >= 2,
          f"{role} has an incomplete or conflicting installed receipt; repair its installation first")
     need(status.get("hasInstalled") is True and status.get("recoveryRequired") is False
@@ -386,14 +424,16 @@ def preview(selection, media_selection):
                 if path in replacements:
                     need(path[1:] in before, f"#{computer_id} is missing {path}")
                     defaults = decode(replacements[path], path)
-                    settings = merged(defaults, decode(before[path[1:]], path))
+                    stored = decode(before[path[1:]], path)
+                    if path == "/avionics/config.json":
+                        stored = canonical_config(stored)
+                    settings = merged(defaults, stored)
+                    if path == "/avionics/config.json":
+                        settings = bound_config(settings,role,computer_id,core_id,record["label"])
                     if path == "/installer/config.json":
                         for key in ("max_file_bytes", "max_total_bytes"):
                             settings[key] = max(settings[key], defaults[key])
                     replacements[path] = encode(settings)
-            if role == "core":
-                cfg = decode(replacements["/avionics/config.json"], "core config")
-                need(cfg.get("computer_id", core_id) == core_id, "Core config identity conflicts with fleet")
         else:
             config, receipt, status = valid_receipt(before, role, computer_id, core_id, record["label"])
             prefix = "/packages/" + FOLDERS[role] + "/"
@@ -408,7 +448,7 @@ def preview(selection, media_selection):
             checksum_rows = b"".join(p.encode() + b"\0" + str(len(replacements[p])).encode() + b"\0" +
                                      f"{zlib.adler32(replacements[p]):08X}".encode() + b"\n" for p in manifest["files"])
             receipt = dict(receipt, version=manifest["version"], manifestChecksum=f"{zlib.adler32(checksum_rows):08X}")
-            config = merged(decode(replacements["/avionics/config.json"], role), config)
+            config = bound_config(merged(decode(replacements["/avionics/config.json"], role), config),role,computer_id,core_id,record["label"])
             config["install"] = receipt
             replacements["/avionics/config.json"] = encode(config)
             for key, field in RECEIPT_FIELDS.items():
@@ -417,11 +457,18 @@ def preview(selection, media_selection):
                           activePackageVersion=receipt["version"], activePackageId=receipt["packageId"])
             # Retain real historical sessions. Live control still requires a fresh core binding.
             replacements["/installer/status.json"] = encode(status)
-            trust = decode(before.get("config.json", b""), role + " bootstrap config")
-            need(trust.get("core_id") == core_id and trust.get("target_role", "auto") in ("auto", role), f"#{computer_id} bootstrap trust conflicts")
+            trust = boot_config(decode(before.get("config.json", b""), role + " bootstrap config"), role)
+            need(trust.get("boot_core_id") == core_id and trust.get("target_role", "auto") in ("auto", role), f"#{computer_id} bootstrap trust conflicts")
             trust["maxFileBytes"] = max(trust.get("maxFileBytes", 0), 524288)
             trust["maxTotalBytes"] = max(trust.get("maxTotalBytes", 0), 1048576)
             replacements["/config.json"] = encode(trust)
+        if role == "core":
+            # Retain the exact package source after temporary build media is removed.
+            # Content-addressed objects deduplicate sibling packages; the catalog
+            # binds them to this installed build for the package reader.
+            replacements["/installer/local-library/catalog.json"] = groups["core"]["/installer/library.json"]
+            for entry in release["library"]:
+                replacements["/installer/local-library/objects/" + entry["object"]] = groups["library"][entry["path"]]
         for path, data in replacements.items():
             after[path[1:]] = data
         journal.update(releaseId=release["releaseId"])
@@ -666,7 +713,7 @@ def open_dialog(parent, source="", media="", project=""):
         def choose(v=variable):
             selected = filedialog.askdirectory(parent=window, initialdir=v.get() if Path(v.get()).is_dir() else str(HOME))
             if selected: v.set(selected)
-        ttk.Button(row, text="Browse…", command=choose).pack(side="right", padx=(8, 0))
+        ttk.Button(row, text="Browse\u2026", command=choose).pack(side="right", padx=(8, 0))
     ttk.Label(frame, text="The world can stay open: ComputerCraft picks up replaced files and running computers keep their "
                           "current program until they reboot. Settings the computers write while you work are never touched.",
               wraplength=850).pack(anchor="w", pady=6)
@@ -717,7 +764,7 @@ def open_dialog(parent, source="", media="", project=""):
         if messagebox.askyesno("Restore installation", "Restore the selected backup after checking for newer changes?", parent=window):
             run(lambda: ("restored", restore(selected)))
     buttons = [ttk.Button(row, text="Preview update", command=make_preview),
-               ttk.Button(row, text="Apply update", command=update), ttk.Button(row, text="Restore backup…", command=recover)]
+               ttk.Button(row, text="Apply update", command=update), ttk.Button(row, text="Restore backup\u2026", command=recover)]
     for button in buttons: button.pack(side="left", padx=(0, 8))
     # Consume update-worker events and refresh buttons, logs and results.
     def poll():

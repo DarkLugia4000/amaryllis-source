@@ -9,7 +9,7 @@ end
 local function clone(v) if type(v)~="table" then return v end;local o={};for k,x in pairs(v) do o[k]=clone(x) end;return o end
 function Link.peer(config,role)
     local r=os.__amaryllisFleetRegistry
-    if type(r)~="table" or r.coreID~=config.coreId or type(r.computers)~="table" then return nil end
+    if type(r)~="table" or r.coreID~=config.app_core_id or type(r.computers)~="table" then return nil end
     local selfEntry=r.computers[config.role];local peer=r.computers[role]
     if not selfEntry or selfEntry.id~=os.getComputerID() or selfEntry.label~=config.label or not peer then return nil end
     return peer.id,r.session
@@ -21,7 +21,7 @@ function Link.unwrap(config,sender,envelope,nowMs)
         envelope.role~=config.role or type(envelope.packet)~="table" then return nil end
     local peer,session=Link.peer(config,config.coordinatorRole)
     local p=envelope.packet
-    if sender~=peer or not peer or envelope.coreID~=config.coreId or p.session~=session then return nil end
+    if sender~=peer or not peer or envelope.coreID~=config.app_core_id or p.session~=session then return nil end
     if p.role~=config.role and p.kind~="system_restart" then return nil end
     p=clone(p)
     if p.kind=="thrust_command" then
@@ -87,12 +87,12 @@ function Link.parent(config)
         local event,sender,msg,protocol=os.pullEventRaw()
         local peer,session=Link.peer(config,config.relayChildRole)
         if event=="rednet_message" and protocol==Link.protocol and type(msg)=="table" and peer then
-            if sender==config.coreId and msg.session==session and
+            if sender==config.app_core_id and msg.session==session and
                 (msg.kind=="thrust_session" or msg.kind=="thrust_command" or msg.kind=="thrust_stop") and
                 msg.role==config.relayChildRole and msg.nodeBoot==boot then
                 if msg.kind~="thrust_command" or (finite(msg.issuedAtEpochMs) and finite(msg.ttlSeconds) and
                     epoch()<msg.issuedAtEpochMs+msg.ttlSeconds*1000) then
-                    rednet.send(peer,{v=1,kind="chamber_forward",role=config.relayChildRole,coreID=config.coreId,packet=msg},Link.protocol)
+                    rednet.send(peer,{v=1,kind="chamber_forward",role=config.relayChildRole,coreID=config.app_core_id,packet=msg},Link.protocol)
                 end
             elseif sender==peer and msg.v==1 and msg.kind=="chamber_return" and msg.role==config.relayChildRole and
                 finite(msg.sentAtEpochMs) and epoch()>=msg.sentAtEpochMs and epoch()-msg.sentAtEpochMs<=1500 and type(msg.packet)=="table" then
@@ -103,13 +103,13 @@ function Link.parent(config)
                         if boot then retired[boot]=true;order[#order+1]=boot;if #order>32 then retired[table.remove(order,1)]=nil end end
                         boot=p.nodeBoot;childLast=nil;childSeq=-1;altitudeSeq=-1;os.__amaryllisCornerAltitude=nil
                     end
-                    rednet.send(config.coreId,p,Link.protocol)
+                    rednet.send(config.app_core_id,p,Link.protocol)
                 elseif p.kind=="thrust_status" and p.role==config.relayChildRole and p.nodeBoot==boot and p.session==session and
                     finite(p.seq) and p.seq>childSeq then
                     state.lastResponseAt=os.clock()
                     childSeq=p.seq;childLast=os.clock();state.snapshot=p
                     if finite(p.readbackAgeSeconds) then p.readbackAgeSeconds=p.readbackAgeSeconds+(epoch()-msg.sentAtEpochMs)/1000 end
-                    rednet.send(config.coreId,p,Link.protocol)
+                    rednet.send(config.app_core_id,p,Link.protocol)
                 end
             end
         elseif event=="timer" and sender==timer then timer=os.startTimer(.25) end
@@ -164,7 +164,7 @@ function Link.child(config,programEnv)
         return false
     end
     function radio.send(id,packet,protocol)
-        if id==config.coreId and protocol==Link.protocol then return send(packet) end
+        if id==config.app_core_id and protocol==Link.protocol then return send(packet) end
         return false
     end
     local clock=setmetatable({}, {__index=realOS,__newindex=realOS})
@@ -174,7 +174,7 @@ function Link.child(config,programEnv)
             if e[1]~="rednet_message" then return table.unpack(e) end
             if e[4]==Link.protocol then
                 local p=Link.unwrap(config,e[2],e[3],epoch())
-                if p then return "rednet_message",config.coreId,p,Link.protocol end
+                if p then return "rednet_message",config.app_core_id,p,Link.protocol end
             end
         end
     end)

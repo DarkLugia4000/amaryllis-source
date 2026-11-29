@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 HOME = ROOT / "disk-builder"
-SUITES = ("tests.test_builder", "tests.test_state", "tests.test_displays", "tests.test_flight",
+SUITES = ("tests.test_builder", "tests.test_state", "tests.test_displays", "tests.test_flight", "tests.test_route_guidance", "tests.test_propulsion_model",
           "tests.test_installer", "tests.test_release")
 QUICK_SUITES = ("tests.test_displays.InformationTests", "tests.test_displays.NavigatorGraphicsTests",
                 "tests.test_builder.QuotingTests", "tests.test_builder.ReadableSourceTests",

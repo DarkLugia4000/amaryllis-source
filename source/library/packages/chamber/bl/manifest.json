@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "role": "chamber_bl",
   "packageId": "amaryllis.chamber.bl",
-  "version": 8,
+  "version": 10,
   "files": [
     "/avionics/main.lua",
     "/avionics/config.json",
@@ -12,6 +12,9 @@
     "/avionics/common/console.lua",
     "/avionics/diagnostics.lua",
     "/avionics/relay.lua",
-    "/avionics/chamber_link.lua"
+    "/avionics/chamber_link.lua",
+    "/avionics/app_identity.lua",
+    "/avionics/endpoint_hardware.lua",
+    "/avionics/thrust_support.lua"
   ]
 }

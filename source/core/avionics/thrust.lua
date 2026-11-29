@@ -1,5 +1,6 @@
 local Mathx = require("avionics.mathx")
 local Registry = require("avionics.config_registry")
+local PropulsionModel = require("avionics.propulsion_model")
 -- Section: Propulsion authority | Drive discovery, feedback, interlocks and command delivery.
 -- Dynamic propulsion discovery, telemetry, and explicitly bounded commands.
 local Thrust = {}
@@ -234,9 +235,6 @@ end
 -- Section: Endpoint context | Configuration, discovery and command identity.
 -- Summary: Construct core propulsion routing, controller caches and feedback-loop state.
 function Thrust.new(config)
-    if config.thrust and finite(config.thrust.primary_max_rpm) then
-        config.thrust.direct_max_request=config.thrust.primary_max_rpm/256
-    end
     return setmetatable({config=config,controllers={},units={},bySender={},nextRoleSeq=0,
         mode="MANUAL",request={},requested={},reason="THRUST ENDPOINTS NOT DISCOVERED",
         active=false,saturated=false,lastCommandAt=nil,reversal={},lastSpeedAt=nil,
@@ -541,7 +539,7 @@ local function directConfigReason(config)
     end
     -- This is a fraction of the controller's configured range, not a shaft
     -- speed ratio. RPM limits cannot determine the controller's maxLevel.
-    if not finite(c.direct_max_request) or c.direct_max_request<=0 or c.direct_max_request>1 then
+    if not finite(Registry.primaryDriveLimit(c)) or Registry.primaryDriveLimit(c)<=0 or Registry.primaryDriveLimit(c)>1 then
         return "DIRECT MAXIMUM DRIVE REQUEST UNSET"
     end
 end
@@ -722,7 +720,7 @@ end
 -- Summary: Detect sustained selected-speed demand at the configured or maximum thrust limit.
 function Thrust:updateSpeedLimit(now,measured,error,output)
  local loop=self.speedLoop;local c=self.config.thrust
- local applied=self:speedApplied(now);local maximum=c.direct_max_request
+ local applied=self:speedApplied(now);local maximum=Registry.primaryDriveLimit(c)
  local sign=output<0 and -1 or 1
  local confirmed=math.abs(output)>=.99 and error*sign>.25 and finite(applied.left) and finite(applied.right)
      and applied.left*sign>=maximum-1/256 and applied.right*sign>=maximum-1/256
@@ -880,6 +878,7 @@ end
 -- This fit includes actuator/reporting latency; it is not propeller physics.
 
 -- Summary: Forecast residual speed loss from signed primary applied outputs; require both readbacks.
+local PRIMARY_RESPONSE={acceleration=8,rundownPerSecond=.08,tailSpeed=2.5}
 function Thrust.primaryBrakeReleaseLoss(left,right,travelSign)
     if not finite(left) or not finite(right) then return nil end
     local function reverseMagnitude(value)
@@ -890,7 +889,65 @@ function Thrust.primaryBrakeReleaseLoss(left,right,travelSign)
     local l=reverseMagnitude(left)
     local r=reverseMagnitude(right)
     if l==0 and r==0 then return 0 end
-    return 8*(l*l+r*r)/(4*.08)+2.5
+    return PRIMARY_RESPONSE.acceleration*(l*l+r*r)/(4*PRIMARY_RESPONSE.rundownPerSecond)+PRIMARY_RESPONSE.tailSpeed
+end
+
+-- Summary: Sum fresh main-bearing thrust from both primaries; nil unless both sides report it.
+-- Returns total raw thrust, the age of the older reading in seconds and the left status sequence.
+function Thrust:primaryThrust(now)
+    local total,oldest=0,nil
+    for _,side in ipairs({"left","right"}) do
+        local node=self.units and self.units["primary-"..side]
+        local status=node and node.status
+        if not (self:fresh(node,now) and status and type(status.readings)=="table") then return nil end
+        local found=false
+        for _,reading in ipairs(status.readings) do
+            if reading.validity and reading.validity.thrustRaw==true and finite(reading.thrustRaw) then
+                total=total+reading.thrustRaw;found=true
+            end
+        end
+        if not found then return nil end
+        oldest=math.max(oldest or 0,now-node.statusAt)
+    end
+    local left=self.units["primary-left"].status
+    return total,oldest,left.seq
+end
+
+-- Summary: Confirm that bearing thrust carries the sign of the applied output before trusting it.
+-- Counts distinct readings while the primaries drive at 0.15 output or more with thrust at
+-- least 30% of the steady value. Three agreeing readings verify the sign; three
+-- opposing readings in a row withdraw it. A mirrored bearing therefore never inverts
+-- the brake model; until verified, braking uses the output-only forecast.
+function Thrust:updatePrimaryThrustSign(now)
+    local thrust,age,seq=self:primaryThrust(now)
+    if not thrust or seq==nil or seq==self.primaryThrustSeq then return end
+    self.primaryThrustSeq=seq
+    local applied=self:speedApplied(now)
+    if not (finite(applied.left) and finite(applied.right)) then return end
+    local output=(applied.left+applied.right)/2
+    if math.abs(output)<.15 or math.abs(thrust)<.3*PropulsionModel.CHAIN.thrustPerOutput*math.abs(output) then return end
+    local agree=(thrust>0)==(output>0)
+    if agree then
+        self.primaryThrustAgree=(self.primaryThrustAgree or 0)+1;self.primaryThrustOppose=0
+        if self.primaryThrustAgree>=3 then self.primaryThrustSign=1 end
+    else
+        self.primaryThrustOppose=(self.primaryThrustOppose or 0)+1;self.primaryThrustAgree=0
+        if self.primaryThrustOppose>=3 then self.primaryThrustSign=nil end
+    end
+end
+
+-- Summary: Speed along travel left after releasing the brake now, from measured bearing thrust.
+-- Uses the fitted propulsion chain (propulsion_model.lua) with the candidate output, the
+-- thrust reading projected to now and the travel sign. Nil when the readings are stale,
+-- missing or their sign is unverified.
+function Thrust:brakeReleaseForecast(now,measured,output,travelSign)
+    if self.primaryThrustSign~=1 then return nil end
+    local thrust,age=self:primaryThrust(now)
+    if not thrust or not finite(age) or age>1.5 then return nil end
+    local applied=self:speedApplied(now)
+    if not (finite(applied.left) and finite(applied.right)) then return nil end
+    local projected=PropulsionModel.project(thrust,(applied.left+applied.right)/2,age)
+    return PropulsionModel.releaseEndSpeed(measured*travelSign,output*travelSign,projected*travelSign)
 end
 
 -- Summary: Release SEL-zero braking before estimated residual thrust carries speed through zero.
@@ -937,7 +994,10 @@ local function zeroSelectedSpeedDrive(self,c,loop,measured,sampleAt,now,directMa
         loop.brakeSign=measured>0 and 1 or -1
         loop.brakeReleaseRearmSpeed=nil
     end
-    local releaseLoss=Thrust.primaryBrakeReleaseLoss(applied.left,applied.right,loop.brakeSign)
+    -- With verified, fresh bearing thrust the measured-thrust forecast below decides the
+    -- release and the output-only forecast is not used; the stop band still applies.
+    local thrustModel=self:brakeReleaseForecast(now,measured,previous*directMaximum,loop.brakeSign)~=nil
+    local releaseLoss=not thrustModel and Thrust.primaryBrakeReleaseLoss(applied.left,applied.right,loop.brakeSign) or nil
     local releaseThreshold=math.max(stopBand,releaseLoss or 0)
     if not loop.zeroCoast and measured*loop.brakeSign<=releaseThreshold then
         loop.zeroCoast=true
@@ -954,6 +1014,17 @@ local function zeroSelectedSpeedDrive(self,c,loop,measured,sampleAt,now,directMa
     if not coast then desired=-loop.brakeSign*clamp(gain*(math.abs(measured)-stopBand),0,1) end
     local step=(c.speed_output_slew_per_second or .25)*dt
     local output=clamp(desired,previous-step,previous+step)
+    -- Measured-thrust release: the main props keep thrusting for seconds after their
+    -- output falls, and the endpoints unwind output at only about 0.08/s. Allow this
+    -- tick's reverse output only if releasing straight afterwards still leaves her at
+    -- or below 0.3 b/s of travel; otherwise release now and let drag finish the stop.
+    local forecastEnd=thrustModel and not coast and self:brakeReleaseForecast(now,measured,output*directMaximum,loop.brakeSign) or nil
+    local brakeModel=thrustModel and "THRUST" or "OUTPUT"
+    if forecastEnd~=nil and forecastEnd<=.3 then
+        coast=true;loop.zeroCoast=true;desired=0
+        loop.brakeReleaseRearmSpeed=math.max(3,math.abs(measured)+.5)
+        output=clamp(0,previous-step,previous+step)
+    end
     loop.integral=0;loop.derivative=0;loop.limitSince=nil;loop.goal=nil
     loop.output=output;loop.driveRequest=output*directMaximum;loop.initialized=true
     loop.lastSampleAt=sampleAt;loop.lastMeasurement=measured;loop.saturated=false
@@ -961,7 +1032,7 @@ local function zeroSelectedSpeedDrive(self,c,loop,measured,sampleAt,now,directMa
     self.speedControl={state=braking and "BRAKING" or "COASTING",controlStatus=braking and "BRAKING" or "COASTING",
         available=true,targetSpeed=0,measuredSpeed=measured,error=-measured,output=output,
         zeroCoast=coast,coastThresholdBps=releaseThreshold,
-        brakeReleaseLossBps=releaseLoss,saturated=false}
+        brakeReleaseLossBps=releaseLoss,brakeModel=brakeModel,brakeForecastEndBps=forecastEnd,saturated=false}
     return loop.driveRequest
 end
 
@@ -1115,8 +1186,25 @@ local function updateSpeedFeedback(self,c,loop,vessel,target,measured,sampleAt,e
     if drivingSaturation then
         if gains.ki>0 then
             local boundary=raw>=hi and hi or lo
-            candidate=clamp((boundary-ff-gains.kp*error-gains.kd*derivative)/gains.ki,
+            -- The trim that would put the output exactly on the boundary. After a large
+            -- speed change the feed-forward (raised by the target-ramp lead) plus the
+            -- proportional term already exceed the boundary, so this value lies far on the
+            -- side opposite the error: a step from 2.35 to 19.47 b/s drove it to -100
+            -- within 1.5 s (recording 0-1795915737620, 2026-11-29). Near the target that
+            -- trim then held the output low for minutes, so she settled 3-5 b/s short of
+            -- an acceleration and 1-1.5 b/s above a deceleration and crept in only as
+            -- ki * error unwound it.
+            local backCalculated=clamp((boundary-ff-gains.kp*error-gains.kd*derivative)/gains.ki,
                 -gains.integral_limit,gains.integral_limit)
+            -- Saturated in the error's direction, the trim may bleed accumulated windup
+            -- toward the boundary value, but never past zero to the sign opposite the
+            -- error, and never further into that opposite sign than it already is. It
+            -- does not integrate further in the error's direction either.
+            if error>0 then
+                candidate=math.max(math.min(oldIntegral,backCalculated),math.min(oldIntegral,0))
+            else
+                candidate=math.min(math.max(oldIntegral,backCalculated),math.max(oldIntegral,0))
+            end
         else candidate=oldIntegral end
         raw=pid(candidate)
         bounded=clamp(raw,lo,hi)
@@ -1155,6 +1243,7 @@ end
 -- Summary: Compute selected-speed drive demand using measured speed and configured limits.
 function Thrust:speedDriveRequest(io,now,controls)
     local c=self.config.thrust or {}
+    self:updatePrimaryThrustSign(now)
     local target=controls.targets and controls.targets.speed
     local vessel=io.vessel or {}
     local sampleAt=measurementAt(vessel,"forwardSpeed")
@@ -1208,7 +1297,7 @@ function Thrust:speedDriveRequest(io,now,controls)
     local loop=self.speedLoop or {integral=0,derivative=0}
     self.speedLoop=loop
     loop.uuid=vessel.uuid
-    local directMaximum=c.direct_max_request
+    local directMaximum=Registry.primaryDriveLimit(c)
     local pilotZero=target==0 and not controls.routeSpeedAuthority and not controls.anchorAuthority
     if pilotZero then
         return zeroSelectedSpeedDrive(self,c,loop,measured,sampleAt,now,directMaximum)
@@ -1347,8 +1436,9 @@ function Thrust:headingDriveDemand(io,now,controls)
     local measuredRate=loop.measuredYawRate and
         loop.measuredYawRate+alpha*(rawRate-loop.measuredYawRate) or rawRate
     -- AP acquisition leads the heading by four seconds of measured rotation
-    -- to brake before alignment.
-    local acquisition=controls.apAcquisition==true
+    -- to brake before alignment. Course route guidance keeps that lead while
+    -- tracking: without it a small correction overshoots and rings for minutes.
+    local acquisition=controls.apAcquisition==true or controls.headingLead==true
     local steeringError=acquisition and (error-measuredRate*4) or error
     local targetRateRaw=steeringError*config.heading_rate_per_degree
     local targetRate=clamp(targetRateRaw,-config.maximum_yaw_rate_degrees_per_second,
@@ -1577,7 +1667,7 @@ function Thrust:manualAccelerationDriveRequest(io,now,controls)
             driveOutput=(output.left+output.right)/2,driveOutputBySide=copy(output),
             measurementNote=ACCELERATION_MEASUREMENT_NOTE,
             saturated=loop.saturated==true,reason=loop.reason}
-        return {left=output.left*c.direct_max_request,right=output.right*c.direct_max_request}
+        return {left=output.left*Registry.primaryDriveLimit(c),right=output.right*Registry.primaryDriveLimit(c)}
     end
     if not newSample then
         manualAccelerationWaiting(self,"WAITING FOR A SECOND SPEED SAMPLE",target,turn.rate)
@@ -1636,7 +1726,7 @@ function Thrust:manualAccelerationDriveRequest(io,now,controls)
         local candidate=oldIntegral
         local previous
         if loop.initialized then previous=loop.driveOutput[side] or 0
-        elseif finite(applied[side]) then previous=clamp(applied[side]/c.direct_max_request,-1,1)
+        elseif finite(applied[side]) then previous=clamp(applied[side]/Registry.primaryDriveLimit(c),-1,1)
         else previous=0 end
         -- Seed the integral from the current readback on a mode handover. The
         -- feedback gains then follow measured acceleration without assuming
@@ -1649,7 +1739,7 @@ function Thrust:manualAccelerationDriveRequest(io,now,controls)
         -- goal within 3% drive, or when the correction closes that gap.
         local priorGoal=(loop.goal or {})[side] or previous
         if finite(applied[side]) and math.abs(accelerationError)>.02 then
-            local trackingError=priorGoal-applied[side]/c.direct_max_request
+            local trackingError=priorGoal-applied[side]/Registry.primaryDriveLimit(c)
             if math.abs(trackingError)<=.03 or trackingError*accelerationError<0 then
                 candidate=clamp(candidate+accelerationError*dt,-gains.integral_limit,gains.integral_limit)
             end
@@ -1691,7 +1781,7 @@ function Thrust:manualAccelerationDriveRequest(io,now,controls)
         driveOutputBySide=copy(outputNext),
         measurementNote=ACCELERATION_MEASUREMENT_NOTE,
         saturated=saturated,reason=controlReason}
-    return {left=outputNext.left*c.direct_max_request,right=outputNext.right*c.direct_max_request}
+    return {left=outputNext.left*Registry.primaryDriveLimit(c),right=outputNext.right*Registry.primaryDriveLimit(c)}
 end
 
 -- Section: Endpoint context | Configuration, discovery and command identity.
@@ -1906,7 +1996,7 @@ function Thrust:makeTargets(io,now,controls,sideDemand)
         local driveRequest=0
         if reason then self.request.throttleReason=reason
         else
-            driveRequest=demand*c.direct_max_request
+            driveRequest=demand*Registry.primaryDriveLimit(c)
             if not finite(driveRequest) or driveRequest< -1 or driveRequest>1 then
                 self.request.throttleReason="DIRECT DRIVE REQUEST OUT OF BOUNDS"; driveRequest=0
             end
@@ -2373,10 +2463,10 @@ function Thrust:settingsSnapshot(now)
     local manual=type(c.manual_acceleration)=="table" and c.manual_acceleration or {}
     local rpmLimits=type(c.primary_rpm_limits)=="table" and c.primary_rpm_limits or {}
     local requestVerified=c.enabled==true and c.limits_verified==true and c.mapping_verified==true and
-        finite(c.direct_max_request) and c.direct_max_request>0 and c.direct_max_request<=1
+        finite(Registry.primaryDriveLimit(c)) and Registry.primaryDriveLimit(c)>0 and Registry.primaryDriveLimit(c)<=1
     local speedControl=self.speedControl or {}
     local result={enabled=c.enabled==true,limitsVerified=c.limits_verified==true,mappingVerified=c.mapping_verified==true,
-        directMaximumDriveRequest=requestVerified and c.direct_max_request or nil,
+        directMaximumDriveRequest=requestVerified and Registry.primaryDriveLimit(c) or nil,
         directDriveRequestUnit="fraction_of_configured_drive_range",
         directRpmVerified=c.primary_input_rpm==256,directRpmCalibrationAvailable=c.primary_input_rpm==256,
         primaryMaximumRpm=c.primary_max_rpm,primaryInputRpm=c.primary_input_rpm,

@@ -55,7 +55,9 @@ function Ops:status(pair)
     local entry=ap and ap.route and ap.route.entries and ap.route.entries[ap.route.index or 1]
     return {enabled=self.enabled,permitted=self.permission(pair),coreAlive=self:alive(),session=self.io.session,
         generation=self.generation,reason=self.reason,active=ap and ap.active==true or false,
-        owned=ap and ap.active and ap.remoteOwner==pair or false,state=ap and ap.state or "OFF",
+        owned=ap and ap.active and ap.remoteOwner==pair or false,
+        state=ap and (type(ap.reportedState)=="function" and ap:reportedState(self.io) or ap.state) or "OFF",
+        displayState=ap and type(ap.displayState)=="function" and ap:displayState(self.io) or nil,
         apReason=ap and ap.reason,destination=entry and copy(entry) or nil,
         distance=ap and ap.distance,altitude=v.altitude,speed=v.forwardSpeed,
         selectedAltitude=self.flight.controls and self.flight.controls.targets.altitude,
@@ -111,8 +113,8 @@ function Ops:execute(item,now)
     local ap=f:ensureAutopilot(io)
     if p.action=="ap_cancel" then
         if not ap.active or ap.remoteOwner~=item.pair then return false,"THIS REMOTE DOES NOT OWN THE ACTIVE ROUTE" end
-        ap:cancel(io,f.controls,"REMOTE PILOT DISENGAGED; SELECTED MODES RETAINED")
-        self.owner=nil;return true,"AUTOPILOT DISENGAGED; SELECTED MODES RETAINED"
+        ap:cancel(io,f.controls,"AP DISENGAGED")
+        self.owner=nil;return true,"AP DISENGAGED"
     end
     if ap.active then return false,"AUTOPILOT ALREADY ACTIVE; ROUTE REPLACEMENT REFUSED" end
     if f.emergencyLiftLatched or f.shutdownJob or f.stopReview or f.tuningRun or f.maintenanceJob or

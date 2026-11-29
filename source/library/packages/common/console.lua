@@ -73,6 +73,7 @@ local function readJson(path)
     if not readOK or type(raw) ~= "string" or #raw > 1048576 then return nil, "could not read " .. path end
     local decodeOK, value = pcall(textutils.unserializeJSON, raw)
     if not decodeOK or type(value) ~= "table" then return nil, "invalid JSON in " .. path end
+    if path=="/avionics/config.json" then return require("avionics.app_identity").normalize(value) end
     return value
 end
 
@@ -155,6 +156,18 @@ function Console.acceptRegistry(sender, message, protocol, role, localID, truste
     return true
 end
 
+-- The boot config names its core boot_core_id; configs written before that
+-- rename call it core_id. A config carrying both with different values has none.
+-- Summary: Read the boot config's core ID as boot_core_id, or the earlier core_id; nil if both disagree.
+local function bootCoreID(bootstrap)
+    if type(bootstrap) ~= "table" then return nil end
+    local current, earlier = bootstrap.boot_core_id, bootstrap.core_id
+    if current ~= nil and earlier ~= nil and current ~= earlier then return nil end
+    local id = current
+    if id == nil then id = earlier end
+    if isInteger(id) and id >= 0 then return id end
+end
+
 -- Summary: Resolve the installed trusted core computer ID.
 function Console.trustedCoreID()
     local localID = os and type(os.getComputerID) == "function" and os.getComputerID() or nil
@@ -164,11 +177,12 @@ function Console.trustedCoreID()
     if isInteger(localID) and type(coreEntry) == "table" and coreEntry.id == localID
         and validLabel(coreEntry.label) then return localID end
     local bootstrap = readJson("/config.json")
-    if type(bootstrap) == "table" and isInteger(bootstrap.core_id) and bootstrap.core_id >= 0 then return bootstrap.core_id end
+    local bootID = bootCoreID(bootstrap)
+    if bootID ~= nil then return bootID end
     local app = readJson("/avionics/config.json")
     if type(app) == "table" then
         local receipt = type(app.install) == "table" and app.install or nil
-        local coreID = receipt and receipt.coreID or app.core_id or app.coreId
+        local coreID = receipt and receipt.installer_core_id or app.app_core_id
         if isInteger(coreID) and coreID >= 0 then return coreID end
     end
     local registry = os and os.__amaryllisFleetRegistry
@@ -187,7 +201,7 @@ function Console.isCore()
     if isInteger(localID) and type(coreEntry) == "table" and coreEntry.id == localID then return true end
     local bootstrap = readJson("/config.json")
     return type(bootstrap) == "table" and bootstrap.target_role == "core"
-        and isInteger(bootstrap.core_id) and bootstrap.core_id == localID
+        and bootCoreID(bootstrap) == localID
 end
 local function installedConfig()
     local config = readJson("/avionics/config.json")
@@ -239,7 +253,7 @@ function Console.roleStatus(install, capture, runtime, sequence)
     local entry = type(registry) == "table" and type(registry.computers) == "table"
         and registry.computers[role] or nil
     if type(entry) ~= "table" or entry.id ~= localID or entry.label ~= install.label
-        or registry.coreID ~= install.coreID or not validToken(registry.session) then return nil end
+        or registry.coreID ~= install.installer_core_id or not validToken(registry.session) then return nil end
     local running = capture.running == true and type(runtime) == "table" and runtime.running == true
     local hardwareAvailable = type(runtime) == "table" and runtime.hardwareAvailable == true
     return {
@@ -249,7 +263,7 @@ function Console.roleStatus(install, capture, runtime, sequence)
         packageId = install.packageId,
         version = install.version,
         boot = capture.boot,
-        coreID = install.coreID,
+        coreID = install.installer_core_id,
         coreSession = registry.session,
         seq = sequence,
         running = running,
@@ -416,7 +430,7 @@ end
 
 local function readInstallConfig()
     local id = os.getComputerID()
-    if Console.isCore() then return { target_role = "core", core_id = Console.trustedCoreID() } end
+    if Console.isCore() then return { target_role = "core", boot_core_id = Console.trustedCoreID() } end
     return readJson("/config.json")
 end
 
@@ -742,7 +756,7 @@ local function refreshLiveUpdateStatus(install, status, localID)
     -- Identity fields must agree exactly; only the release fields may lag behind the receipt.
     if status.installedRole ~= install.role or status.installedPackageId ~= install.packageId
         or status.installedLabel ~= install.label or status.installedComputerID ~= localID
-        or status.installedCoreID ~= install.coreID or tostring(status.installedInstallID) ~= tostring(install.installID)
+        or status.installedCoreID ~= install.installer_core_id or tostring(status.installedInstallID) ~= tostring(install.installID)
         or status.installedClientSession ~= install.clientSession or status.installedServerSession ~= install.serverSession
         or status.installedCoreSession ~= install.coreSession then return status end
     if status.installedVersion == install.version and status.installedManifestChecksum == install.manifestChecksum then return status end
@@ -799,8 +813,8 @@ local function receiptReady(config)
     local role = type(target) == "table" and (target.target_role or target.role) or nil
     if role == "auto" or role == nil then role = type(install) == "table" and install.role or nil end
     local localID = os.getComputerID()
-    if install.protocol ~= INSTALL_PROTOCOL or install.coreID ~= Console.trustedCoreID()
-        or install.role ~= role or install.computerID ~= localID
+    if install.protocol ~= INSTALL_PROTOCOL or install.installer_core_id ~= Console.trustedCoreID()
+        or install.role ~= role or install.installer_computer_id ~= localID
         or type(install.packageId) ~= "string" or not isInteger(install.version) or install.version < 2
         or not validLabel(install.label) or type(install.manifestChecksum) ~= "string"
         or type(install.installID) ~= "string" or not validToken(install.clientSession)
@@ -821,7 +835,7 @@ local function receiptReady(config)
         or status.installedLabel ~= install.label or status.installedComputerID ~= localID then
         return false, "installed package receipt is not committed"
     end
-    if status.installedCoreID ~= install.coreID or status.installedRole ~= install.role
+    if status.installedCoreID ~= install.installer_core_id or status.installedRole ~= install.role
         or tostring(status.installedInstallID) ~= tostring(install.installID)
         or status.installedClientSession ~= install.clientSession
         or status.installedServerSession ~= install.serverSession
@@ -829,7 +843,7 @@ local function receiptReady(config)
         return false, "installed package identity does not match its receipt"
     end
     os.__amaryllisIdentity = { role = install.role, computerID = localID, label = install.label,
-        coreID = install.coreID, packageId = install.packageId, version = install.version }
+        coreID = install.installer_core_id, packageId = install.packageId, version = install.version }
     return true, install
 end
 
@@ -926,7 +940,7 @@ local function roleRuntime()
         local install = type(value) == "table" and value.install or nil
         if type(install) ~= "table" then return nil end
         return table.concat({ tostring(install.role), tostring(install.packageId), tostring(install.version),
-            tostring(install.manifestChecksum), tostring(install.label), tostring(install.computerID) }, "|")
+            tostring(install.manifestChecksum), tostring(install.label), tostring(install.installer_computer_id) }, "|")
     end
 
     while true do
@@ -958,7 +972,7 @@ local function roleRuntime()
                 if not Console.isCore() then
                     sequence = sequence + 1
                     local status = Console.roleStatus(install, capture, os.__amaryllisRuntime, sequence)
-                    if status then status.running = false; pcall(rednet.send, install.coreID, status, PROTOCOL) end
+                    if status then status.running = false; pcall(rednet.send, install.installer_core_id, status, PROTOCOL) end
                 end
                 reason = "app stopped"
             end
@@ -978,7 +992,7 @@ local function roleRuntime()
                     if appRunning and not Console.isCore() and now >= nextStatusAt then
                         sequence = sequence + 1
                         local status = Console.roleStatus(install, capture, os.__amaryllisRuntime, sequence)
-                        if status then pcall(rednet.send, install.coreID, status, PROTOCOL) end
+                        if status then pcall(rednet.send, install.installer_core_id, status, PROTOCOL) end
                         nextStatusAt = now + 2
                     end
                     os.sleep(0.5)

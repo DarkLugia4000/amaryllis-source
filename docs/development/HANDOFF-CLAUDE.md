@@ -95,7 +95,7 @@ The preceding refactor replaced every core `local function finite`/`clamp` with 
 
 ### Left as they were (recorded for a separate decision)
 These settings keep their inline fallbacks because the fallback has several values or differs from the shipped value. The generated table "Fallbacks that differ from the shipped value" in the tuning reference lists them:
-- Reachable when the setting is removed: `altitude_control.climb_trim_boost` (shipped 2, fallback 1; the same `or 1` also means "no boost while not climbing"), `altitude_control.level_damping_gain` (3 vs 1), `thrust.direct_max_request` (1 vs 0.25).
+- Reachable when the setting is removed: `altitude_control.climb_trim_boost` (shipped 2, fallback 1; the same `or 1` also means "no boost while not climbing"), `altitude_control.level_damping_gain` (3 vs 1). The primary drive fraction is now computed from `primary_max_rpm`; legacy fractions migrate on load or update.
 - Not reachable while the config is valid (required): `max_vertical_speed` (5 vs 1), `trim_ceiling_per_block` (5 vs 0), `trim_slew_ceiling_per_second` (1 vs 0).
 
 ### Documentation
