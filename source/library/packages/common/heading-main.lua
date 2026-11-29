@@ -536,14 +536,14 @@ local function altitudeHoldIndicatorRaw(snapshot, stale)
     if stale then return nil end
     local systems=type(snapshot.systemsStartup)=="table" and snapshot.systemsStartup or nil
     local phase=systems and type(systems.phase)=="string" and string.upper(systems.phase) or ""
-    if systems and systems.displayPhase=="READY" then return "READY","cyan" end
+    if systems and systems.displayPhase=="READY" then return "READY","green" end
     if phase=="ABORTED" then return "ABORTED","red" end
-    if phase=="READY" or phase=="HOLDING" then return "READY","cyan" end
+    if phase=="READY" or phase=="HOLDING" then return "READY","green" end
     if phase=="MAIN_LIFT" then return "ACQUIRING","cyan" end
     if systems and systems.active==true then return "STARTING","cyan" end
     local control=type(snapshot.altitudeControl)=="table" and snapshot.altitudeControl or nil
     if phase=="STOPPED" or phase=="BLOCKED" or phase=="IDLE" or
-        (control and control.enabled==false) then return "ALT OFFLINE","gray" end
+        (control and control.enabled==false) then return "OFFLINE","gray" end
     return nil
 end
 -- Low air pressure warning on the hold label (ABORTED still wins). From
@@ -576,7 +576,7 @@ local function drawCenter(snapshot, width, height)
     local altitudeTarget = not stale and targetValid(targets, "altitude") and targets.altitude or nil
     local anchored = not stale and snapshot.anchor == "ANCHORED"
     local holdLabel,holdTone=altitudeHoldIndicator(snapshot,stale)
-    local targetInactive=holdLabel=="ABORTED" or holdLabel=="ALT OFFLINE"
+    local targetInactive=holdLabel=="ABORTED" or holdLabel=="OFFLINE"
     local altitudeTargetTone=altitudeTarget and (targetInactive and "gray" or "yellow") or "gray"
     local headingWidth, altitudeX, altitudeWidth = centerLayout(surface)
     local compact = height < 8
@@ -607,7 +607,7 @@ local function drawCenter(snapshot, width, height)
         selectedAltitudeText, altitudeTargetTone)
     if holdLabel then
         if altitudeWidth<8 then
-            local compactLabels={ABORTED="ABORT",["ALT OFFLINE"]="OFF",["LOW PRESS"]="LOW P",DESCEND="DESC",READY="READY",ACQUIRING="ACQ",STARTING="START"}
+            local compactLabels={ABORTED="ABORT",["OFFLINE"]="OFF",["LOW PRESS"]="LOW P",DESCEND="DESC",READY="READY",ACQUIRING="ACQ",STARTING="START"}
             holdLabel=compactLabels[holdLabel] or holdLabel
         end
         centerColumn(surface,altitudeX,altitudeWidth,1,holdLabel,holdTone)
@@ -767,7 +767,7 @@ local function drawHorizontalHeading(snapshot,width,height)
         local actual=sensorValid(vessel,"altitude") and vessel.altitude or nil
         local selectedAltitude=targetValid(targets,"altitude") and targets.altitude or nil
         local holdLabel,holdTone=altitudeHoldIndicator(snapshot,false)
-        local targetTone=(holdLabel=="ABORTED" or holdLabel=="ALT OFFLINE") and "gray" or "yellow"
+        local targetTone=(holdLabel=="ABORTED" or holdLabel=="OFFLINE") and "gray" or "yellow"
         centerColumn(fullSurface,altitudeX,altitudeWidth,1,holdLabel or "ALTITUDE",holdTone or "cyan")
         centerColumn(fullSurface,altitudeX,altitudeWidth,2,shown(actual,1,false),"white")
         drawAltitudeTape(fullSurface,altitudeX,altitudeWidth,3,height-2,
@@ -985,6 +985,18 @@ function Pixel.text(image, x, y, value, index, scale, align, available)
     end
 end
 
+-- Summary: Paint a centered status-colour annunciator with black lettering.
+-- Reads the label, scale and available span; bounds padding and leaves empty modes blank.
+function Pixel.indicator(image,x,y,value,index,scale,available)
+    if value=='' then return end
+    local span=available or image.width
+    local count=math.min(#GLYPH.cells(safeText(value)),math.floor(span/(6*scale)))
+    local width=math.max(0,count*6*scale-scale)
+    local padding=math.min(4*scale,math.max(0,math.floor((span-width)/2)))
+    Pixel.rect(image,math.floor(x-width/2)-padding,y-2*scale,width+2*padding,11*scale,index)
+    Pixel.text(image,x,y,value,15,scale,'center',span)
+end
+
 -- Summary: Draw a filled instrument triangle at an integer pixel position.
 -- Direction identifies its tip; index supplies a mode-1 palette slot.
 function Pixel.triangle(image, x, y, size, direction, index)
@@ -1152,12 +1164,12 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
     local middle = math.floor((left + right) / 2)
     local title = ap and apTitle(ap) or
         (modes.heading == "SEL" and "SEL HDG" or "")
-    Pixel.text(image, margin, 2 * small, title, recovering and 4 or 9, small, nil, split - 2 * margin)
+    Pixel.indicator(image, middle, 2 * small, title, 0, small, split - 2 * margin)
     Pixel.rect(image, margin, 11 * small, width - 2 * margin, 1, 7)
     Pixel.rect(image, split, 15 * small, 1, height - 28 * small, 7)
     if speedColumn then
         Pixel.rect(image, speedLeft, 15 * small, 1, height - 28 * small, 7)
-        Pixel.text(image, (speedLeft + width) / 2, 2 * small, throttleTitle, 9, small, "center")
+        Pixel.indicator(image, (speedLeft + width) / 2, 2 * small, throttleTitle, 0, small, width-speedLeft-2*small)
     end
     local big = math.max(small, math.floor(math.min(height / 44, (right - left) / 48)))
     -- Instrument values share the smaller integer font step to preserve
@@ -1226,12 +1238,18 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
     local actual = sensorValid(vessel, "altitude") and vessel.altitude or nil
     local altitudeTarget = targetValid(targets, "altitude") and targets.altitude or nil
     local hold, holdTone = altitudeHoldIndicator(snapshot, false)
-    local targetIndex = ap and commandIndex or ((hold == "ABORTED" or hold == "ALT OFFLINE") and 7 or 4)
+    local targetIndex = ap and commandIndex or ((hold == "ABORTED" or hold == "OFFLINE") and 7 or 4)
     local axis = split + 21 * small
     local altitudeRight = speedLeft - margin
     local altitudeMiddle = math.floor((split + speedLeft) / 2)
-    Pixel.text(image, altitudeMiddle, 2 * small, hold or "ALTITUDE",
-        tonumber(colorDigits[color(holdTone or "gray")] or "7", 16), small, "center", width - split - margin)
+    -- DESCEND uses a red annunciator to distinguish the urgent descent cue
+    -- from the alternating low-pressure text; other status labels remain plain.
+    if hold == "DESCEND" then
+        Pixel.indicator(image, altitudeMiddle, 2 * small, hold, 14, small, speedLeft-split-2*small)
+    else
+        Pixel.text(image, altitudeMiddle, 2 * small, hold or "ALTITUDE",
+            tonumber(colorDigits[color(holdTone or "gray")] or "7", 16), small, "center", speedLeft-split-2*small)
+    end
     -- Fixed readouts mirror the original instrument: measured altitude above
     -- the tape and the entered target below it; only the tape marker moves.
     Pixel.text(image, altitudeMiddle, 15 * small, shown(actual, 1, false), 0, headingScale, "center")
@@ -1300,13 +1318,20 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
         -- AP owns the complete header while active; clear the individual mode
         -- labels after column placement and retain the continuous divider.
         Pixel.rect(image, 0, 0, width, 11 * small, 15)
-        Pixel.text(image, width / 2, 2 * small, apTitle(ap),
-            commandIndex, small, "center", width - 2 * margin)
+        Pixel.indicator(image, width / 2, 2 * small, apTitle(ap),
+            commandIndex, small, width - 2 * margin)
     end
     -- Open only the heading section's lower divider for route deviation.
     -- The speed and altitude footer bars remain in place.
     local headingStart = speedColumn and (width - speedLeft) or 0
     Pixel.rect(image, headingStart + 1, height - 11 * small, split - 1, 1, 15)
+    -- Join internal instrument dividers to both horizontal rules.
+    local dividerTop=11*small
+    local dividerHeight=height-22*small+1
+    for _,x in ipairs({headingStart+split}) do
+        Pixel.rect(image,x,dividerTop,1,dividerHeight,7)
+    end
+    if speedColumn then Pixel.rect(image,headingStart,dividerTop,1,dividerHeight,7) end
     return image
 end
 

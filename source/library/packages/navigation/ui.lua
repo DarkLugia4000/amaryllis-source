@@ -3,7 +3,7 @@
 local P=require('avionics.pixels')
 -- UNAVAILABLE_NOTICE_SECONDS: how long an unavailable ENGAGE AP, START ROUTE or GO TO
 -- button shows, in place of its label, the reason it cannot be used after a touch.
-local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3}
+local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3,CREDITS_SCROLL_MAX=80}
 UI.PAGES={'FLIGHT','NAV','SHIP','SETTINGS'}
 local quads={'FL','FR','BL','BR'}
 local roles={FL='lb',FR='rb',BL='ls',BR='rs'}
@@ -642,19 +642,35 @@ local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENE
     ['ALT PID']='PID',['VS PID']='PID',LIMITS='PID',STARTUP='PID',TUNING='PID',['NAV ANCHOR']='NAV',['NAV AUTOPILOT']='NAV',
     ['PROP SPEED PID']='PROP PID',['PROP ACCEL PID']='PROP PID',['PROP YAW PID']='PROP PID'}
 -- Summary: Paint the approved builder plate and owner credits with core's reported build identity.
--- Reads coreVersion from the snapshot; unavailable identity stays as dashes. Produces local Back navigation.
+-- Reads coreVersion and local scroll position. Clips content between the fixed
+-- page header and main navigation; Back and endpoint-gated scroll controls stay visible.
 function UI:credits(f,s)
+    local offset=math.max(0,math.min(UI.CREDITS_SCROLL_MAX,self.creditsOffset or 0))
+    self.creditsOffset=offset
     f:button(5,24,58,15,'< BACK',localAction('settings',{view='GENERAL'}),true)
-    f:builderMark(7)
-    f:center(0,82,342,'A.E.V. AMARYLLIS','purple',2)
-    f:center(0,107,342,'PRINCIPAL DESIGN & CONSTRUCTION','purple')
-    f:center(0,118,342,'DarkLugia4000','white')
+    f:button(302,24,16,15,'^',localAction('credits_scroll',{delta=-16}),offset>0)
+    f:button(322,24,16,15,'v',localAction('credits_scroll',{delta=16}),offset<UI.CREDITS_SCROLL_MAX)
+    local content=P.new()
+    content:builderMark(13-offset)
+    content:flower(147,88-offset)
+    content:center(0,149-offset,342,'A.E.V. AMARYLLIS','purple',2)
+    content:center(0,174-offset,342,'PRINCIPAL DESIGN & CONSTRUCTION','purple')
+    content:center(0,185-offset,342,'DarkLugia4000','white')
     local version=type(s.coreVersion)=='string' and s.coreVersion or '--'
-    f:center(0,135,342,'AMARYLLIS CORE SYS v'..version,'purple')
-    f:center(0,146,342,'DarkLugia4000','white')
-    f:center(0,163,342,'FLIGHT TESTING AND TUNING','purple')
-    f:center(0,174,342,'DarkLugia4000','white')
-    f:center(0,188,342,'Crashed endearingly, many, many times.','gray')
+    content:center(0,206-offset,342,'AMARYLLIS CORE SYS v'..version,'purple')
+    content:center(0,217-offset,342,'DarkLugia4000','white')
+    content:center(0,234-offset,342,'FLIGHT TESTING AND TUNING','purple')
+    content:center(0,245-offset,342,'DarkLugia4000','white')
+    content:center(0,267-offset,342,'Crashed endearingly, many, many times.','gray')
+    for y=44,193 do
+        f.rows[y+1]=content.rows[y+1]
+    end
+end
+-- Summary: Move the local Credits viewport within its content bounds.
+-- Reads a pixel delta; changes only the renderer's scroll position while Credits is visible.
+function UI:scrollCredits(delta)
+    if self.page~='SETTINGS' or self.settingsView~='CREDITS' or not finite(delta) then return end
+    self.creditsOffset=math.max(0,math.min(UI.CREDITS_SCROLL_MAX,(self.creditsOffset or 0)+delta))
 end
 -- Summary: Clamp a Settings list to valid pages and paint previous/next controls.
 -- Reads item count and page size; updates local offset and disables arrows at the endpoints.
@@ -911,7 +927,8 @@ function UI:activate(a,s)
         local m=self.moving
         if m then m.to=math.max(1,math.min(m.count,m.to+a.delta)) end
     elseif kind=='move_end' then self.moving=nil
-    elseif kind=='settings' then self.settingsView=a.view;self.settingsOffset=0
+    elseif kind=='settings' then self.settingsView=a.view;self.settingsOffset=0;self.creditsOffset=0
+    elseif kind=='credits_scroll' then self:scrollCredits(a.delta)
     elseif kind=='settings_page' then
         local size=self.settingsPageSize or 6
         local last=math.max(0,math.ceil(a.count/size)-1)*size
@@ -973,7 +990,8 @@ function UI:input(event,value)
     if event=='key' and keys and value==keys.escape then
         self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;return nil
     end
-    if self.systemsMenu or self.killReview or self.reviewKind or not self.editor then return nil end
+    if self.systemsMenu or self.killReview or self.reviewKind then return nil end
+    if not self.editor then return nil end
     if event=='char' then return self:editorKey(value) end
     if event=='key' and keys then
         if value==keys.backspace then return self:editorKey('DEL') end

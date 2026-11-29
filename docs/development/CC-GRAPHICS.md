@@ -138,6 +138,8 @@ mode and paints the existing stale-data frame.
 ## Validation and remaining work
 
 Settings uses bounded previous/next page arrows with disabled endpoint controls.
+Credits has its own clipped vertical viewport, with fixed Back and scroll
+controls. On-screen touch arrows scroll the page. The flower sits between the builder title and vessel name.
 Credits is on General Settings page two; Systems controls are in the header
 dropdown. Credits shows the owner's design, core systems and flight-testing
 attribution. Its version line uses core's installed bundle index fingerprint,

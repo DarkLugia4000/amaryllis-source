@@ -450,17 +450,49 @@ PIXEL.text=original
 local original=PIXEL.text
 local title
 PIXEL.text=function(image,x,y,value,index,scale,align,available)
- if x==5 and y==2 then title=value end
+ if x==100 and y==2 then assert(align=='center');title=value end
  return original(image,x,y,value,index,scale,align,available)
 end
 for mode,expected in pairs({SEL='SEL HDG',MANUAL=''})do
- SNAP.modes.heading=mode;SNAP.autopilot=nil
+ SNAP.modes.heading=mode;SNAP.autopilot=nil;title=nil
  assert(PIXEL.frame(SNAP,'center',57,10,342,90))
- assert(title==expected,'heading mode label')
+ assert((title or '')==expected,'heading mode label')
 end
 SNAP.autopilot={active=true,state='DECEL',requestedHeading=90}
 assert(PIXEL.frame(SNAP,'center',57,10,342,90))
 assert(title=='AP - DECEL','AP state label')
+PIXEL.text=original
+''')
+
+    def test_mode_boxes_are_white_and_altitude_status_is_plain_text(self):
+        self.lua.execute('''
+local original=PIXEL.text
+local labels={}
+PIXEL.text=function(image,x,y,value,index,scale,align,available)
+ if y==2 then labels[value]=index end
+ return original(image,x,y,value,index,scale,align,available)
+end
+SNAP.systemsStartup={active=true,phase='READY'}
+local rows=PIXEL.seal(assert(PIXEL.frame(SNAP,'center',57,10,342,90)))
+assert(labels['SEL SPD']==15 and labels['SEL HDG']==15,'mode labels have black lettering')
+assert(labels['READY']==5,'ready status uses green text')
+assert(rows[1]:byte(35)==0 and rows[1]:byte(170)==0,'mode boxes are white')
+for x=276,342 do assert(rows[1]:byte(x)==15,'status has no filled box') end
+SNAP.systemsStartup={phase='ABORTED'};labels={}
+PIXEL.frame(SNAP,'center',57,10,342,90)
+assert(labels['ABORTED']==14,'error status remains red text')
+SNAP.systemsStartup={phase='STOPPED'};labels={}
+local offline=PIXEL.seal(PIXEL.frame(SNAP,'center',57,10,342,90))
+assert(labels['OFFLINE']==7 and labels['ALT OFFLINE']==nil,'offline label is shortened')
+for x=276,342 do assert(offline[1]:byte(x)==15,'offline remains unboxed') end
+SNAP.vessel.altitude=306;os.clock=function()return 1 end;labels={}
+local descend=PIXEL.seal(PIXEL.frame(SNAP,'center',57,10,342,90))
+assert(labels['DESCEND']==15,'descend has black lettering')
+assert(descend[1]:byte(300)==14,'descend has a red box')
+os.clock=function()return 0 end;labels={}
+local pressure=PIXEL.seal(PIXEL.frame(SNAP,'center',57,10,342,90))
+assert(labels['LOW PRESS']==14,'alternating low pressure remains red text')
+for x=276,342 do assert(pressure[1]:byte(x)==15,'low pressure remains unboxed') end
 PIXEL.text=original
 ''')
 
@@ -503,6 +535,10 @@ for _,case in ipairs({{'MANUAL','MAN THR','+0.12','b/s2'},
  assert(rows[80]:sub(1,69)==string.rep(string.char(7),69),'speed footer divider retained')
  assert(rows[80]:sub(71,274)==string.rep(string.char(15),204),'heading footer divider removed')
  assert(rows[80]:sub(275)==string.rep(string.char(7),68),'altitude footer divider retained')
+ for y=12,80 do
+  for _,x in ipairs({70,275}) do assert(rows[y]:byte(x)==7,'internal dividers join horizontal rules') end
+ end
+ for y=13,79 do assert(rows[y]:byte(1)==15 and rows[y]:byte(342)==15,'outer edges remain open') end
 end
 PIXEL.text=original
 ''')
@@ -537,7 +573,7 @@ for y=1,11 do for x=1,342 do
  assert(byte==15 or byte==10,'header contains AP purple only')
  if byte==10 then purple=purple+1 end
 end end
-assert(purple>0 and labels['AP - CRUISE']==10)
+assert(purple>0 and labels['AP - CRUISE']==15,'purple box has black text')
 assert(labels['100.0']==10 and labels['215.0']==10 and labels['25.0']==10,'AP targets purple')
 assert(labels['160.0']==0,'measured altitude stays white')
 SNAP.autopilot.active=false
@@ -1280,6 +1316,35 @@ raw='-- Amaryllis runtime bundle v1\\n-- index:BROKEN\\n'
 json.unserializeJSON=function()error('bad json')end
 assert(IO.readCoreVersion(fs,json)==nil)
 assert(IO.readCoreVersion(nil,json)==nil)
+""")
+
+    def test_credits_scrolls_with_fixed_chrome_and_flower(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS');ui.settingsView='CREDITS'
+assert(ui:draw(s));local top={};for y,row in ipairs(ui.previous) do top[y]=row end
+local petals=0
+for y=90,134 do for x=149,193 do
+ local color=ui.previous[y+1]:byte(x+1)
+ if color==10 or color==2 or color==6 then petals=petals+1 end
+end end
+assert(petals>100,'flower appears between builder title and vessel name')
+assert(ui:touch(310,30,s)==nil and ui.creditsOffset==0,'top disables upward scrolling')
+ui:touch(330,30,s);assert(ui.creditsOffset==16)
+for i=1,10 do assert(ui:draw(s));ui:touch(330,30,s) end
+assert(ui.creditsOffset==UI.CREDITS_SCROLL_MAX)
+assert(ui:draw(s))
+for y=1,20 do assert(ui.previous[y]==top[y],'global header stays fixed') end
+for y=21,44 do assert(ui.previous[y]:sub(1,300)==top[y]:sub(1,300),'Back and title stay fixed') end
+for y=195,216 do assert(ui.previous[y]==top[y],'main navigation stays fixed') end
+assert(ui.previous[120]~=top[120],'viewport content moves')
+assert(ui:touch(330,30,s)==nil and ui.creditsOffset==UI.CREDITS_SCROLL_MAX)
+for i=1,10 do assert(ui:draw(s));ui:touch(310,30,s) end
+assert(ui.creditsOffset==0,'touch arrows clamp at the top')
+ui.systemsMenu=true;assert(ui:draw(s));ui:touch(330,30,s)
+assert(ui.creditsOffset==0,'menu captures touches over scroll controls')
+ui:activate({localAction='settings',view='GENERAL'},s)
+ui:activate({localAction='credits_scroll',delta=16},s)
+assert(ui.creditsOffset==0,'other settings pages do not scroll credits')
 """)
 
     def test_navigation_anchor_tab_engages_and_releases_the_anchor(self):
