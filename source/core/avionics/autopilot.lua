@@ -273,6 +273,72 @@ function AP:engage(io,controls,now,usePlaylist)
     io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
     log(self,"ENGAGED: "..AP.label(destination));return true,"AUTOPILOT ENGAGED"
 end
+-- Summary: Choose fly-through or stop-and-wait for one upcoming waypoint of the active route.
+-- Reads stop (boolean) and a route index: the current or a later waypoint before
+-- the last (the last always ends on the anchor). Sets that waypoint's entry.stop;
+-- waypoints start without one (fly through). Route guidance reads the current
+-- entry's stop each update; the checkpoint keeps the flags. Returns true and a
+-- message, or false and why it was refused.
+function AP:setWaypointStop(stop,index)
+    if type(stop)~="boolean" then return false,"INVALID WAYPOINT CHOICE" end
+    local route=self.active and self.route or nil
+    if not route or route.kind~="waypoints" then return false,"NO WAYPOINT ROUTE ACTIVE" end
+    if not finite(index) or index%1~=0 or index<route.index or index>=#route.entries then
+        return false,"CHOOSE AN UPCOMING WAYPOINT BEFORE THE LAST"
+    end
+    route.entries[index].stop=stop
+    local message=(stop and "STOP AND WAIT" or "FLY THROUGH").." AT "..tostring(route.entries[index].name)
+    log(self,message)
+    return true,message
+end
+-- Summary: Fly straight to another waypoint of the active route, from her present position.
+-- Reads the active waypoint route and a route index other than the current one
+-- (earlier or later). Releases the anchor of a waypoint wait without latching the
+-- levers, clears the wait, makes that waypoint current, starts its leg at her
+-- position at its cruise speed and restarts course alignment, as after a long
+-- telemetry outage. Waypoints skipped keep their entries. Returns true and a
+-- message, or false and why it was refused.
+function AP:directTo(io,controls,now,index)
+    local route=self.route
+    if not self.active or not route or route.kind~="waypoints" then return false,"NO WAYPOINT ROUTE ACTIVE" end
+    if not finite(index) or index%1~=0 or not route.entries[index] then return false,"CHOOSE A WAYPOINT" end
+    if index==route.index then return false,"ALREADY THE CURRENT WAYPOINT" end
+    local p=io.vessel and io.vessel.position
+    if type(p)~="table" or not finite(p.x) or not finite(p.z) then return false,"POSITION UNAVAILABLE" end
+    if route.waiting and io.positionAnchor and io.positionAnchor.active then io.positionAnchor:cancel(nil,"ROUTE DIRECT TO") end
+    local entry=route.entries[index]
+    route.waiting=nil;route.index=index
+    self.cruiseSpeed=entry.cruiseSpeed;self.start={x=p.x,z=p.z}
+    if self.course then
+        RouteGuidance.startAlign(self,self.course,now)
+        -- Stop decisions are kept per route index; a new current waypoint decides afresh.
+        self.course.stopIndex=nil;self.course.lateIndex=nil
+    else self:resetGuidance("ALIGN") end
+    if io.thrust then io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop() end
+    log(self,"DIRECT TO "..tostring(entry.name))
+    return true,"DIRECT TO "..tostring(entry.name)
+end
+-- Summary: Leave a waypoint wait: release the anchor and align for the next leg.
+-- Reads the active route, which must be waiting at an intermediate waypoint, and the
+-- vessel position. Advances route.index, clears route.waiting, starts the next leg
+-- at her present position at its cruise speed, releases the anchor without latching
+-- the levers (route guidance takes over at once) and restarts course alignment.
+-- Returns true and a message, or false and why the route cannot continue.
+function AP:continueRoute(io,controls,now)
+    local route=self.route
+    if not self.active or not route or route.waiting~=true then return false,"NOT WAITING AT A WAYPOINT" end
+    local nextEntry=route.entries[route.index+1]
+    if not nextEntry then return false,"NO NEXT WAYPOINT" end
+    local p=io.vessel and io.vessel.position
+    if type(p)~="table" or not finite(p.x) or not finite(p.z) then return false,"POSITION UNAVAILABLE" end
+    if io.positionAnchor and io.positionAnchor.active then io.positionAnchor:cancel(nil,"ROUTE CONTINUING") end
+    route.waiting=nil;route.index=route.index+1
+    self.cruiseSpeed=nextEntry.cruiseSpeed;self.start={x=p.x,z=p.z}
+    if self.course then RouteGuidance.startAlign(self,self.course,now) else self:resetGuidance("ALIGN") end
+    if io.thrust then io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop() end
+    log(self,"CONTINUING TO "..tostring(nextEntry.name))
+    return true,"CONTINUING TO "..tostring(nextEntry.name)
+end
 -- Summary: Set a SEL heading target to the autopilot's heading, so she keeps that heading after the handover.
 function AP:handHeadingToPilot(io,controls)
     if not (controls and controls.modes and controls.modes.heading=="SEL" and finite(self.headingTarget)) then return end
@@ -431,6 +497,12 @@ function AP:restore(state)
     local kind=state.route.kind
     if kind~=nil and kind~="single" and kind~="waypoints" then return false end
     if kind~="waypoints" and (#state.route.entries~=1 or state.route.index~=1) then return false end
+    -- Each waypoint's stop choice is a boolean; a wait needs a next waypoint to continue to.
+    for _,e in ipairs(state.route.entries) do
+        if e.stop~=nil and type(e.stop)~="boolean" then return false end
+    end
+    if state.route.waiting~=nil and (state.route.waiting~=true or kind~="waypoints" or
+        not state.route.entries[state.route.index+1]) then return false end
     if kind=="waypoints" then
         if not self:validPlaylist(state.route.entries) then return false end
     end

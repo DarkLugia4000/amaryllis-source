@@ -327,23 +327,17 @@ function IO:setRegistry(computers, initial)
         self.identityReason=nil
     end
     self.config.label=expectedLabel
-    local nodeIds, roleIds, labels = {}, {}, {}
+    local nodeIds, roleIds = {}, {}
     local function entry(role) return computers[role] end
     local function id(role) local value=entry(role); return value and value.id or nil end
-    local function label(role)
-        local value=entry(role)
-        return value and value.label or nil
-    end
     for quadrant, role in pairs(QUADRANT_ROLE) do nodeIds[quadrant]=id(role) end
     roleIds["thrust-lb"],roleIds["thrust-rb"] = id("chamber_fl"),id("chamber_fr")
     roleIds["thrust-ls"],roleIds["thrust-rs"] = id("chamber_bl"),id("chamber_br")
     roleIds["primary-left"],roleIds["primary-right"] = id("primary_l"),id("primary_r")
-    for _, role in ipairs(Fleet.ROLE_ORDER) do labels[role]=label(role) end
     self.config.node_ids=nodeIds
     self.config.display_ids={center=id("heading-main"),right=id("heading-right"),left=id("heading-left")}
     self.config.bridge_id=id("navigator")
     self.config.role_ids=roleIds
-    self.config.role_labels=labels
     if self.thrust and type(self.thrust.setRegistry) == "function" then self.thrust:setRegistry(roleIds,self) end
 
     for _, quadrant in ipairs(QUADRANTS) do

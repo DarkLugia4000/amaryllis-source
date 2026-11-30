@@ -408,32 +408,6 @@ end
 local function shortestDelta(from, to)
     return (to - from + 540) % 360 - 180
 end
--- Summary: Format the compass labels and markers for the observed heading.
-local function compass(surface, current)
-    local width = surface.width
-    local mid = math.floor((width + 1) / 2)
-    local perColumn = 120 / math.max(1, width - 1)
-    local leftSpan, rightSpan = (mid - 1) * perColumn, (width - mid) * perColumn
-    for x = 1, width do
-        local value = (current + (x - mid) * perColumn) % 360
-        local mark = math.floor(value / 10 + 0.5) * 10 % 360
-        local difference = (mark - value + 540) % 360 - 180
-        local major = math.abs(difference) <= perColumn / 2 and mark % 30 == 0
-        surface.rows[3].chars[x] = major and "|" or "."
-        surface.rows[3].fg[x] = color(major and "cyan" or "gray")
-    end
-    surface.rows[3].chars[mid], surface.rows[3].fg[mid] = "v", color("cyan")
-    for bearing = 0, 330, 30 do
-        local delta = (bearing - current + 540) % 360 - 180
-        if delta >= -leftSpan and delta <= rightSpan then
-            local x = mid + math.floor(delta / perColumn + 0.5)
-            local text = bearing == 0 and "N" or (bearing == 90 and "E" or
-                (bearing == 180 and "S" or (bearing == 270 and "W" or string.format("%03d", bearing))))
-            local start = math.max(1, math.min(width - #text + 1, x - math.floor(#text / 2)))
-            put(surface, start, 4, text, bearing % 90 == 0 and "cyan" or "gray")
-        end
-    end
-end
 local function centerLayout(surface)
     local altitudeWidth = math.min(14, math.max(6, math.floor(surface.width / 4)))
     local headingWidth = surface.width - altitudeWidth - 1
@@ -789,32 +763,7 @@ local function frame(snapshot, display, width, height)
         return drawHorizontalHeading(snapshot,width,height),nil
     end
     if display~="center" or (width>=30 and height<=11) then return drawHorizontalHeading(snapshot,width,height),nil end
-    if display == "center" then return drawCenter(snapshot, width, height), nil end
-    local surface = makeSurface(width, height)
-    local vessel = type(snapshot.vessel) == "table" and snapshot.vessel or {}
-    local targets = type(snapshot.targets) == "table" and snapshot.targets or {}
-    local stale = snapshot.displayStale == true
-    local current = not stale and sensorValid(vessel, "heading") and angle(vessel.heading) or nil
-    local selected = not stale and angle(targets.heading) or nil
-    local anchor = not stale and snapshot.anchor == "ANCHORED"
-    local title = display == "center" and "AMARYLLIS / CENTER" or "AMARYLLIS / HEADING"
-    if anchor then title = title .. " / ANCHORED" end
-    put(surface, 1, 1, title, anchor and "yellow" or "white")
-    if stale then put(surface, 1, 1, "CORE UNREACHABLE", "yellow") end
-    center(surface, 2, current and ("HDG " .. string.format("%05.1f", current)) or "HDG --.-",
-        current and "white" or "gray")
-    if height >= 5 then
-        if current then compass(surface, current) else center(surface, 3, "NO HEADING DATA", "gray") end
-    end
-    if height >= 5 then
-        center(surface, 5, selected and ("TGT " .. string.format("%05.1f", selected)) or
-            "TGT --.-", selected and "yellow" or "gray")
-    end
-    local reason = type(vessel.reason) == "string" and vessel.reason or nil
-    if not stale and reason and height >= 7 then
-        center(surface, height, "DATA " .. string.sub(safeText(reason), 1, math.max(0, width - 5)), "red")
-    end
-    return surface, nil
+    return drawCenter(snapshot, width, height), nil
 end
 -- Summary: Build and flush the selected cached display view.
 local function render(monitor, snapshot, display)
@@ -1197,8 +1146,13 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
                 Pixel.rect(image, x, y - (major and 5 or 3) * small,
                     1, (major and 5 or 3) * small, 7)
                 if major and x > left + 10 * small and x < right - 10 * small then
+                    -- Cardinal points replace their degree labels on the tape;
+                    -- the current and selected heading readouts stay numeric.
+                    local wrapped=bearing % 360
+                    local label=({[0]="N",[90]="E",[180]="S",[270]="W"})[wrapped] or
+                        string.format("%03d",wrapped)
                     Pixel.text(image, x, y + 5 * small,
-                        string.format("%03d", bearing % 360), 7, small, "center")
+                        label, 7, small, "center")
                 end
             end
         end

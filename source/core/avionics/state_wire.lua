@@ -317,7 +317,7 @@ function Wire:run(io)
     -- Summary: Receive and validate cockpit frames on the wired state channel.
     local function receiveInputs()
         while true do
-            local event,side,channel,reply,packet=api.pullEventRaw()
+            local event,side,channel,_,packet=api.pullEventRaw()
             if event=="modem_message" and channel==Wire.CORE_CHANNEL and type(packet)=="table" and
                 packet.protocol==Wire.PROTOCOL and packet.kind=="cockpit_frame" then
                 local accepted,reason=self:acceptInput(io,side,channel,packet,io:nowSeconds())
@@ -331,7 +331,7 @@ function Wire:run(io)
     -- Summary: Receive a packet matching the current protocol and peer context.
     local function receive()
         while true do
-            local event,side,channel,reply,packet=api.pullEventRaw()
+            local event,side,channel,_,packet=api.pullEventRaw()
             if event=="modem_message" and channel==Wire.CORE_CHANNEL and type(packet)=="table" and
                 packet.protocol==Wire.PROTOCOL and packet.kind=="state_frame" then
                 self.receivedFrames=(self.receivedFrames or 0)+1

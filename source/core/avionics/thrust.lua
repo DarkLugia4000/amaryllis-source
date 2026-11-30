@@ -919,7 +919,7 @@ end
 -- opposing readings in a row withdraw it. A mirrored bearing therefore never inverts
 -- the brake model; until verified, braking uses the output-only forecast.
 function Thrust:updatePrimaryThrustSign(now)
-    local thrust,age,seq=self:primaryThrust(now)
+    local thrust,_,seq=self:primaryThrust(now)
     if not thrust or seq==nil or seq==self.primaryThrustSeq then return end
     self.primaryThrustSeq=seq
     local applied=self:speedApplied(now)

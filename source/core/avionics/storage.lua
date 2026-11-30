@@ -38,12 +38,10 @@ function Storage.validateConfig(config)
     if config.role ~= "core" then return false, "configuration role must be core" end
     if not nonEmpty(config.protocol, 64) then return false, "protocol must be a bounded non-empty string" end
 
-    local ok, reason
-
     local network = config.network
     if not object(network) then return false, "network settings are missing" end
     for _, name in ipairs({ "hello_interval_seconds", "sample_interval_seconds", "broadcast_interval_seconds",
-        "node_stale_seconds", "sensor_stale_seconds", "commission_wait_seconds", "commission_ack_seconds" }) do
+        "node_stale_seconds", "sensor_stale_seconds", "commission_ack_seconds" }) do
         if not finite(network[name]) or network[name] <= 0 or network[name] > 60 then
             return false, "network." .. name .. " must be greater than 0 and at most 60 seconds"
         end
@@ -149,10 +147,6 @@ function Storage.validateConfig(config)
 
     if config.vent_startup_enabled~=nil and type(config.vent_startup_enabled)~="boolean" then
         return false,"vent_startup_enabled must be a boolean"
-    end
-    if config.vent_startup_ack_seconds~=nil and (not finite(config.vent_startup_ack_seconds) or
-        config.vent_startup_ack_seconds<2 or config.vent_startup_ack_seconds>60) then
-        return false,"vent_startup_ack_seconds must be between 2 and 60"
     end
     if config.maintenance~=nil then
         local m=config.maintenance

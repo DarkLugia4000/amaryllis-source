@@ -23,7 +23,7 @@ local QUADS={"FL","FR","BL","BR"}
 local EMERGENCY_LIFT_KILL_ATTEMPTS=4
 local EMERGENCY_LIFT_KILL_RETRY_SECONDS=1.5
 local EMERGENCY_LIFT_KILL_DISCOVERY_SECONDS=30
-local EMERGENCY_LIFT_KILL_QUADRANTS={"FL","FR","BL","BR"}
+local EMERGENCY_LIFT_KILL_QUADRANTS=QUADS
 local MANUAL_TRIM_MIN=-2
 local MANUAL_TRIM_MAX=2
 local MANUAL_TRIM_STEPS={0.1,0.5}
@@ -307,9 +307,7 @@ function Flight:autoEnablePropulsion(io,s,now)
     local accepted,reason=io.thrust:setEnabled(io,now,self.controls,true,self.storage,self.settingsDependencies)
     if accepted then
         s.propulsionAutoDone=true
-        if type(os.__amaryllisLog)=="function" then
-            pcall(os.__amaryllisLog,"Propulsion enabled automatically after the altitude hold settled","core.flight")
-        end
+        emitCoreLog("Propulsion enabled automatically after the altitude hold settled","core.flight")
     else
         s.propulsionAutoReason=reason
     end
@@ -435,6 +433,29 @@ function Flight:coarseTrimSamplesAligned(io,now)
     return true
 end
 
+-- Summary: Measure trim axes in world blocks from the four chamber sensors.
+-- Returns raw heights/attitude, bounded manual bias and deadbanded PID inputs.
+-- Missing heights return nil and retain controller state.
+local function measureTrimAxes(io,config)
+    local heights={}
+    for _,q in ipairs(QUADS) do
+        local node=io.nodes and io.nodes[q]
+        heights[q]=node and node.altitude and node.altitude.sensorWorldY
+        if not finite(heights[q]) then return nil,"SECTION ALTITUDE UNAVAILABLE" end
+    end
+    local roll=(heights.FL+heights.BL-heights.FR-heights.BR)/4
+    local pitch=(heights.FL+heights.FR-heights.BL-heights.BR)/4
+    local bias=finite(config.manual_fore_aft_trim_blocks) and
+        clamp(config.manual_fore_aft_trim_blocks,MANUAL_TRIM_MIN,MANUAL_TRIM_MAX) or 0
+    -- The PID axis uses half the fore/aft mean-height difference.
+    local target=bias/2
+    local pitchDeadband=config.trim_deadband_blocks
+    if bias~=0 then pitchDeadband=math.min(pitchDeadband,math.abs(target)*0.5) end
+    return {heights=heights,roll=roll,pitch=pitch,manualBias=bias,pitchTarget=target,
+        rollInput=math.abs(roll)<config.trim_deadband_blocks and 0 or roll,
+        pitchInput=math.abs(target-pitch)<pitchDeadband and target or pitch}
+end
+
 -- Summary: Compute bounded roll and pitch corrections from chamber heights and the selected trim bias.
 function Flight:updateTrim(io,baseline,dt,slewDt,now)
     if not self.rollTrim then self:resetTrim() end
@@ -464,19 +485,12 @@ function Flight:updateTrim(io,baseline,dt,slewDt,now)
             return true
         end
     end
-    local c=self.config;local y={}
-    for _,q in ipairs(QUADS) do
-        y[q]=io.nodes[q].altitude.sensorWorldY
-        if not finite(y[q]) then return nil,"SECTION ALTITUDE UNAVAILABLE" end
-    end
-    local roll=(y.FL+y.BL-y.FR-y.BR)/4
-    local measuredRoll=roll
-    local measuredPitch=(y.FL+y.FR-y.BL-y.BR)/4
-    local manualBias=finite(c.manual_fore_aft_trim_blocks) and
-        clamp(c.manual_fore_aft_trim_blocks,MANUAL_TRIM_MIN,MANUAL_TRIM_MAX) or 0
-    -- Existing pitch error is half the measured fore/aft average-height
-    -- difference. A bow-up world-block target therefore maps to bias / 2.
-    local pitchTarget=manualBias/2
+    local c=self.config
+    local axes,axesReason=measureTrimAxes(io,c)
+    if not axes then return nil,axesReason end
+    local y,manualBias=axes.heights,axes.manualBias
+    local roll,measuredRoll,measuredPitch=axes.rollInput,axes.roll,axes.pitch
+    local pitchTarget=axes.pitchTarget
     local leveledHeights={FL=y.FL-manualBias/2,FR=y.FR-manualBias/2,
         BL=y.BL+manualBias/2,BR=y.BR+manualBias/2}
     local lowest,highest
@@ -486,11 +500,7 @@ function Flight:updateTrim(io,baseline,dt,slewDt,now)
     end
     local levelSpread=highest-lowest
     local levelTolerance=0.5
-    local pitchControlMeasurement=measuredPitch
-    local pitchDeadband=c.trim_deadband_blocks
-    if manualBias~=0 then pitchDeadband=math.min(pitchDeadband,math.abs(pitchTarget)*0.5) end
-    if math.abs(pitchTarget-measuredPitch)<pitchDeadband then pitchControlMeasurement=pitchTarget end
-    if math.abs(roll)<c.trim_deadband_blocks then roll=0 end
+    local pitchControlMeasurement=axes.pitchInput
     local oldRoll,oldPitch=self.rollTrim.i,self.pitchTrim.i
     local g=self.rollTrim.g;g.kp=c.trim_ceiling_per_block
     for key,value in pairs(c.trim_pid) do g[key]=value end
@@ -966,18 +976,28 @@ function Flight:setting(io,action,now)
  return true,"SETTING SAVED"
 end
 -- Section: Leveling | Chamber-height feedback and retained trim allocation.
--- Summary: Evaluate whether the current vessel observations permit a manual fore/aft bias edit.
+-- Summary: Resolve route permission or the fallback identity guard.
+-- Read route authority, falling back to identity only when no route gate exists.
+-- Callers choose the missing-identity reason and whether to retain its detail;
+-- availability probing protects this call while explicit actions keep failures visible.
+local function routeAuthority(io,fallbackReason,retainIdentityReason)
+    if type(io.routeAllowed)=="function" then return io:routeAllowed() end
+    if io.identityReady==false then
+        return false,(retainIdentityReason and io.identityReason) or fallbackReason
+    end
+    return true
+end
+
+-- Summary: Check route, configuration and runtime gates for manual trim edits.
 function Flight:manualTrimAvailability(io,now)
  if type(io)~="table" then return false,"CORE READER UNAVAILABLE" end
  if not finite(now) and type(io.nowSeconds)=="function" then
   local ok,current=pcall(io.nowSeconds,io);if ok and finite(current) then now=current end
  end
- local routeAllowed,routeReason=true,nil
- if type(io.routeAllowed)=="function" then
-  local ok,allowed,reason=pcall(io.routeAllowed,io)
-  routeAllowed=ok and allowed==true;routeReason=ok and reason or allowed
- elseif io.identityReady==false then routeAllowed=false;routeReason=io.identityReason end
- if not routeAllowed then return false,routeReason or "CORE IDENTITY / ROUTE UNVERIFIED" end
+ local routeOk,routeAllowed,routeReason=pcall(routeAuthority,io,nil,true)
+ if not routeOk or routeAllowed~=true then
+  return false,(routeOk and routeReason or routeAllowed) or "CORE IDENTITY / ROUTE UNVERIFIED"
+ end
  local config=io.config and io.config.altitude_control
  local bias=config and config.manual_fore_aft_trim_blocks
  if not finite(bias) or bias<MANUAL_TRIM_MIN or bias>MANUAL_TRIM_MAX then
@@ -1353,7 +1373,7 @@ end
 
 -- Section: Flight lifecycle | Operator actions, runtime gates and cached presentation.
 -- Summary: Validate vessel, cockpit and chamber observations for altitude-control authority.
-function Flight:check(io,now,tuning)
+function Flight:check(io,now,tuning,capacitySample)
     if self.maintenanceJob then return false,"LIFT MAINTENANCE IN PROGRESS" end
     local c=self.config
     if self.controls and not self.controls.available then return false,self.controls.reason or "COCKPIT INPUTS UNAVAILABLE" end
@@ -1404,7 +1424,14 @@ function Flight:check(io,now,tuning)
         if self.enabled and (self.boots[q]~=n.boot or self.uuid~=v.uuid) then return false,"VESSEL / LIFT BOOT CHANGED" end
     end
     local targetY=self.controls and self.controls.targets and self.controls.targets.altitude or self.target or v.altitude
-    local balanced,balancedReason=self:balancedLiftModel(io,targetY,now)
+    local balanced,balancedReason
+    -- Reuse only the sample explicitly passed by this update, at the same
+    -- selected altitude. Standalone checks always validate the live model.
+    if capacitySample and capacitySample.target==targetY then
+        balanced,balancedReason=capacitySample.model,capacitySample.reason
+    else
+        balanced,balancedReason=self:balancedLiftModel(io,targetY,now)
+    end
     self.balancedLift=balanced
     if balanced.phase=="UNAVAILABLE" or balanced.phase=="INFEASIBLE" then
         return false,balancedReason or balanced.reason or "BALANCED LIFT CAPACITY UNAVAILABLE"
@@ -1551,8 +1578,7 @@ function Flight:autoResumeSystems(io,now)
     local text=(ok and "Auto-resume: " or "Auto-resume waiting: ")..tostring(reason)
     if text~=self.lastAutoResumeLog then
         self.lastAutoResumeLog=text
-        if type(os)=="table" and type(os.__amaryllisLog)=="function" then pcall(os.__amaryllisLog,text,"core.systems")
-        else print(text) end
+        emitCoreLog(text,"core.systems")
     end
 end
 -- Section: Flight lifecycle | Operator actions, runtime gates and cached presentation.
@@ -1842,7 +1868,19 @@ function Flight:ensureAutopilot(io)
     return io.autopilot
 end
 -- Section: Flight lifecycle | Operator actions, runtime gates and cached presentation.
--- Summary: Validate a pilot action and dispatch it to the corresponding flight operation.
+-- Summary: Apply and persist a requested cockpit mode selection.
+-- Apply cockpit selection and persist an accepted explicit mode before acknowledgement.
+-- Reads the current presets service; returns the original controller result.
+local function requestCockpitMode(self,io,action,now)
+    local ok,reason=self.controls:mode(io,action,now)
+    if ok and io.controlPresets then
+        io.controlPresets:cancelRestore()
+        io.controlPresets:update(io,self,now)
+    end
+    return ok,reason
+end
+
+-- Summary: Dispatch operator actions through their lifecycle and hardware guards.
 function Flight:request(io,action,now)
     if type(action)~="table" or type(action.type)~="string" then return false,"INVALID ACTION" end
     if action.type=="debug_mode" then
@@ -1860,6 +1898,16 @@ function Flight:request(io,action,now)
     if action.type=="ap_disengage" then
         if io.autopilot then io.autopilot:cancel(io,self.controls,"AP DISENGAGED") end
         return true,"AP DISENGAGED"
+    end
+    if action.type=="ap_waypoint_stop" then
+        return self:ensureAutopilot(io):setWaypointStop(action.stop,action.index)
+    end
+    if action.type=="ap_continue" or action.type=="ap_direct" then
+        if not io.autopilot then return false,"NO WAYPOINT ROUTE ACTIVE" end
+        if self.emergencyLiftLatched or self.shutdownJob or self.tuningRun or self.maintenanceJob or
+            (self.restart and (self.restart.job or self.restart.saved)) then return false,"SYSTEMS OPERATION IN PROGRESS" end
+        if action.type=="ap_direct" then return io.autopilot:directTo(io,self.controls,now,action.index) end
+        return io.autopilot:continueRoute(io,self.controls,now)
     end
     if action.type=="ap_saved_engage" then
         local ap=self:ensureAutopilot(io)
@@ -1971,11 +2019,9 @@ function Flight:request(io,action,now)
         action.type=="tuning_confirm" or action.type=="tuning_start" or
         action.type=="maintenance_restart" or action.type=="maintenance_recheck" or action.type=="maintenance_probe_cycle" or
         action.type=="manual_trim_adjust" or action.type=="manual_trim_reset"
-    if routeRequired and type(io.routeAllowed)=="function" then
-        local allowed,why=io:routeAllowed()
+    if routeRequired then
+        local allowed,why=routeAuthority(io,"CORE IDENTITY UNVERIFIED",true)
         if not allowed then return false,why end
-    elseif routeRequired and io.identityReady==false then
-        return false,io.identityReason or "CORE IDENTITY UNVERIFIED"
     end
     if self.shutdownJob then return false,"SHUTDOWN IN PROGRESS" end
     -- Assembly gate: anything that could create lift, thrust or cockpit
@@ -2009,13 +2055,7 @@ function Flight:request(io,action,now)
         if action.type=="altitude_disengage" then return self:shutdownReview(io,now) end
         if action.type=="start_systems" then return false,"START SYSTEMS ALREADY ACTIVE" end
         if action.type=="cockpit_mode" and self.controls then
-        local ok,reason=self.controls:mode(io,action,now)
-        if ok and io.controlPresets then
-            io.controlPresets:cancelRestore()
-            -- Persist the explicit selection before its acknowledgement.
-            io.controlPresets:update(io,self,now)
-        end
-        return ok,reason
+        return requestCockpitMode(self,io,action,now)
     end
         if action.type=="setting_update" and self.systemsRun.phase=="READY" then
             return self:setting(io,action,now)
@@ -2039,13 +2079,7 @@ function Flight:request(io,action,now)
     if type(action.type)=="string" and action.type:match("^maintenance_") then return self:maintenanceRequest(io,action,now) end
     if self.maintenanceJob and action.type~="altitude_disengage" then return false,"LIFT MAINTENANCE IN PROGRESS" end
     if action.type=="cockpit_mode" and self.controls then
-        local ok,reason=self.controls:mode(io,action,now)
-        if ok and io.controlPresets then
-            io.controlPresets:cancelRestore()
-            -- Persist the explicit selection before its acknowledgement.
-            io.controlPresets:update(io,self,now)
-        end
-        return ok,reason
+        return requestCockpitMode(self,io,action,now)
     end
     if action.type=="vent_startup" then return false,"USE START SYSTEMS" end
     if action.type=="altitude_disengage" then self:stop(); return true end
@@ -2330,7 +2364,7 @@ function Flight:balancedLiftModel(io,targetY,now)
             return unavailable(q.." RAW LIFT DOES NOT MATCH VERIFIED GAS MIX")
         end
         local maxStrength,count,bulk,fine=0,0,0,0
-        local outputSlots,providerOutputMaximum=0,0
+        local providerOutputMaximum=0
         local rankedOutputs={}
         for _,provider in pairs(node.providers or {}) do
             count=count+1
@@ -2341,7 +2375,7 @@ function Flight:balancedLiftModel(io,targetY,now)
             if not finite(strength) then
                 return unavailable(q.." PROVIDER GAS TYPE UNAVAILABLE")
             end
-            if not finite(strength) or strength<=0 then
+            if strength<=0 then
                 return unavailable(q.." PROVIDER LIFT STRENGTH UNVERIFIED FOR "..tostring(provider.gasType):sub(1,32))
             end
             maxStrength=math.max(maxStrength,strength)
@@ -2349,7 +2383,6 @@ function Flight:balancedLiftModel(io,targetY,now)
             if not finite(maximum) or maximum<0 then
                 return unavailable(q.." PROVIDER MAXIMUM TARGET UNAVAILABLE")
             end
-            outputSlots=outputSlots+maximum
             providerOutputMaximum=providerOutputMaximum+maximum*strength
             rankedOutputs[#rankedOutputs+1]={amount=maximum,strength=strength}
             if provider.controlRole=="bulk" then bulk=bulk+1
@@ -3045,7 +3078,6 @@ function Flight:systemsEnvelopeReady(io,requireProbeReady,requireLiveProviders,a
                     if not p.gasTypeValid or type(p.gasType)~="string" then return false,q.." PROVIDER "..name.." GAS TYPE READBACK UNAVAILABLE" end
                     if p.gasType~="steam" then return false,q.." PROVIDER "..name.." GAS TYPE "..p.gasType.." (EXPECTED steam)" end
                     if requireLiveProviders then
-                        if p.signalStrength~=15 then return false,q.." PROVIDER "..name.." ACTIVATION SIGNAL "..tostring(p.signalStrength).." (EXPECTED 15)" end
                         if p.activeSupported and not p.activeValid then return false,q.." PROVIDER "..name.." ACTIVITY READBACK UNAVAILABLE" end
                         if p.activeSupported and not p.active then return false,q.." PROVIDER "..name.." REPORTS INACTIVE" end
                     end
@@ -3213,6 +3245,11 @@ function Flight:observeSystemsDynamics(io,s,now)
         local supplyStep=false
         for _,q in ipairs(QUADS) do
             local before,after=previous.quadrants[q],current.quadrants[q]
+            -- Fill rate remains available even when output/efficiency telemetry
+            -- is missing; those fields gate supply stability, not volume motion.
+            if before and after and before.filledVolume and after.filledVolume then
+                after.fillRate=(after.filledVolume-before.filledVolume)/dt
+            end
             if not before or not after or before.gasOutput==nil or after.gasOutput==nil or
                 before.boilerEfficiency==nil or after.boilerEfficiency==nil then
                 supplyStable=false
@@ -3229,8 +3266,7 @@ function Flight:observeSystemsDynamics(io,s,now)
                 end
                 if before.filledVolume and after.filledVolume and before.capacity and after.capacity then
                     local oldRate=(before.fillRate or 0)
-                    local newRate=(after.filledVolume-before.filledVolume)/dt
-                    after.fillRate=newRate
+                    local newRate=after.fillRate
                     local fillRateTolerance=math.max(0.01,math.abs(oldRate)*0.2)
                     if math.abs(newRate-oldRate)>fillRateTolerance then responseRatesStable=false end
                 else responseRatesStable=false end
@@ -3314,14 +3350,6 @@ function Flight:observeSystemsDynamics(io,s,now)
         current.responseRatesStable=false
         s.supplyStableSamples=0
     end
-    if previous then
-        for _,q in ipairs(QUADS) do
-            local before,after=previous.quadrants[q],current.quadrants[q]
-            if before and after and before.filledVolume and after.filledVolume and now>previous.at then
-                after.fillRate=(after.filledVolume-before.filledVolume)/(now-previous.at)
-            end
-        end
-    end
     s.dynamics=current
 end
 
@@ -3375,12 +3403,12 @@ function Flight:systemsHoverFeedForward(io,s,now)
         end
     end
     if mixedLift<=0 then return nil,"POSITIVE VERIFIED ENVELOPE LIFT REQUIRED" end
-    local weight=vessel.mass*gravity
-    local requiredLift=weight/(pressure*gravity)
-    local targetSupportRatio=requiredLift*pressure*gravity/weight
-    local currentSupportRatio=mixedLift*pressure*gravity/weight
+    -- Pressure scales raw lift; gravity cancels against vessel weight.
+    -- Keep the gravity prerequisite above for the downstream dynamics model.
+    local requiredLift=vessel.mass/pressure
+    local currentSupportRatio=mixedLift*pressure/vessel.mass
     local feedForward={source="VERIFIED MASS / PRESSURE / GAS MIX / BULK OUTPUT",
-        targetSupportRatio=targetSupportRatio,currentSupportRatio=currentSupportRatio,
+        targetSupportRatio=1,currentSupportRatio=currentSupportRatio,
         requiredRawLift=requiredLift,measuredRawLift=mixedLift,
         bulkLiftOutput=bulkOutput,bulkLiftCeiling=bulkCeiling,
         bulkOutputPerCeiling=bulkCeiling>0 and bulkOutput/bulkCeiling or nil}
@@ -3880,7 +3908,41 @@ function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
     return maps
 end
 
--- Summary: Shape altitude-loop demand using measured lag, approach braking and startup motion limits.
+-- Summary: Back-calculate a bounded outer integral for a constrained speed target.
+-- Calculate the outer integral matching a limited vertical-speed demand.
+-- Returns nil for unusable gains so each caller retains its existing fallback.
+-- clearAtTarget distinguishes approach/braking from slew limiting at zero error.
+local function outerIntegralForDemand(self,targetVs,altitudeError,clearAtTarget)
+    local g=self.outer.g
+    if not finite(g.ki) or g.ki<=0 or not finite(g.kp) or not finite(g.kd) then return nil end
+    local integral=(targetVs-g.kp*altitudeError-g.kd*self.outer.d)/g.ki
+    local limit=finite(g.integral_limit) and math.max(0,g.integral_limit) or 0
+    -- An opposing integral can strand acquisition short of the target.
+    if altitudeError>0 then integral=math.max(0,integral)
+    elseif altitudeError<0 then integral=math.min(0,integral)
+    elseif clearAtTarget then integral=0 end
+    return clamp(integral,-limit,limit)
+end
+
+-- Project startup climb through envelope lag and ceiling-release delay.
+-- Reads measured support/motion and returns a nonnegative safe climb speed.
+-- Both verified-PID and missing-output fallback paths use the same projection.
+local function acquisitionBrakingSpeed(config,vessel,s,actualRatio,gravity,horizon,envelopeHorizon)
+    local state=s.dynamics or {}
+    local releaseDelay=0
+    if finite(s.lastDesiredRatio) and actualRatio>s.lastDesiredRatio and actualRatio>0 then
+        releaseDelay=clamp((actualRatio-s.lastDesiredRatio)/actualRatio,0,1)/
+            math.max(SYSTEMS_RELEASE_RAMP_FRACTION_PER_SECOND,0.001)
+    end
+    local projectedRise=systemsProjectedClimbDistance(vessel,state,
+        envelopeHorizon+releaseDelay,gravity,s.lastDesiredRatio)
+    local acceleration=systemsStartupAcceleration(config,s.responseLagSeconds,state.sampleSeconds,s.lastAckWaitSeconds)
+    local speedLead=math.max(0,vessel.verticalSpeed)*horizon
+    local remaining=math.max(0,s.target-vessel.altitude-projectedRise-speedLead)
+    return math.sqrt(2*acceleration*remaining)
+end
+
+-- Summary: Limit altitude PID demand for approach, launch ramp and braking.
 local function acquisitionVerticalDemand(self,io,s,demand)
     local c = demand.c
     local v = demand.v
@@ -3949,17 +4011,7 @@ local function acquisitionVerticalDemand(self,io,s,demand)
                 v.verticalSpeed*(bounded-v.verticalSpeed)<0}
         if math.abs(bounded-desiredVs)>1e-9 then
             desiredVs=bounded;outerLimited=true;limiter="APPROACH"
-            local g=self.outer.g
-            if finite(g.ki) and g.ki>0 then
-                local integral=(desiredVs-g.kp*remainingTarget-g.kd*self.outer.d)/g.ki
-                local limit=math.max(0,g.integral_limit or 0)
-                -- Remove accumulated approach demand, without leaving an
-                -- opposing offset that could strand a quiet ship off target.
-                if remainingTarget>0 then integral=math.max(0,integral)
-                elseif remainingTarget<0 then integral=math.min(0,integral)
-                else integral=0 end
-                self.outer.i=clamp(integral,-limit,limit)
-            else self.outer.i=oldOuterI end
+            self.outer.i=outerIntegralForDemand(self,desiredVs,remainingTarget,true) or oldOuterI
         end
     end
     local approachSupportTolerance=math.max(0.02,hoverSpeed/math.max(gravity*responseSeconds,0.1))
@@ -3998,47 +4050,20 @@ local function acquisitionVerticalDemand(self,io,s,demand)
         local motionSpeedCap=initialSpeed+(maxVs-initialSpeed)*motionProgress
         if desiredVs>motionSpeedCap then
             desiredVs=motionSpeedCap;limiter="TAKEOFF RAMP"
-            local g=self.outer.g
-            if finite(g.ki) and g.ki>0 and finite(g.kp) and finite(g.kd) then
-                local error=s.target-v.altitude
-                local integral=(desiredVs-g.kp*error-g.kd*self.outer.d)/g.ki
-                local limit=finite(g.integral_limit) and math.max(0,g.integral_limit) or 0
-                self.outer.i=clamp(math.max(0,integral),-limit,limit)
-            else self.outer.i=math.min(self.outer.i,oldOuterI) end
+            local integral=outerIntegralForDemand(self,desiredVs,remainingTarget,false)
+            self.outer.i=integral and math.max(0,integral) or math.min(self.outer.i,oldOuterI)
             outerLimited=true
         end
     end
     if startupDemand and v.altitude<s.target then
-        local releaseDelay=0
-        if finite(s.lastDesiredRatio) and actualRatio>s.lastDesiredRatio and actualRatio>0 then
-            releaseDelay=clamp((actualRatio-s.lastDesiredRatio)/actualRatio,0,1)/
-                math.max(SYSTEMS_RELEASE_RAMP_FRACTION_PER_SECOND,0.001)
-        end
-        local projectedRise=systemsProjectedClimbDistance(v,state,
-            envelopeHorizon+releaseDelay,gravity,s.lastDesiredRatio)
-        local brakeAcceleration=systemsStartupAcceleration(c,lag,state.sampleSeconds,s.lastAckWaitSeconds)
-        local speedLead=math.max(0,v.verticalSpeed)*horizon
-        local remaining=math.max(0,s.target-v.altitude-projectedRise-speedLead)
-        local safeSpeed=math.sqrt(2*brakeAcceleration*remaining)
+        local safeSpeed=acquisitionBrakingSpeed(c,v,s,actualRatio,gravity,horizon,envelopeHorizon)
         if desiredVs>safeSpeed then
             desiredVs=safeSpeed;limiter="BRAKING"
             -- Back-calculate the altitude integral to the lag-limited speed
             -- command. Merely freezing it would preserve a saturated climb
             -- offset through a long fill delay and slow recovery after braking.
-            local g=self.outer.g
-            if finite(g.ki) and g.ki>0 and finite(g.kp) and finite(g.kd) then
-                local limit=finite(g.integral_limit) and math.max(0,g.integral_limit) or 0
-                local altitudeError=s.target-v.altitude
-                local integral=(desiredVs-g.kp*altitudeError-g.kd*self.outer.d)/g.ki
-                integral=clamp(integral,-limit,limit)
-                -- The lag limiter already constrains commanded climb/descent.
-                -- Do not back-calculate an opposing integral large enough to
-                -- cancel a target error and strand acquisition below target.
-                if altitudeError>0 then integral=math.max(0,integral)
-                elseif altitudeError<0 then integral=math.min(0,integral)
-                else integral=0 end
-                self.outer.i=integral
-            elseif self.outer.i>oldOuterI then self.outer.i=oldOuterI end
+            self.outer.i=outerIntegralForDemand(self,desiredVs,remainingTarget,true) or
+                math.min(self.outer.i,oldOuterI)
             outerLimited=true
         end
     end
@@ -4058,20 +4083,7 @@ local function acquisitionVerticalDemand(self,io,s,demand)
         local bounded=clamp(requestedVs,previousVs-slew,previousVs+slew)
         if math.abs(bounded-desiredVs)>1e-9 then
             desiredVs=bounded;limiter=bounded>previousVs and "ACCEL LIMIT" or "DECEL LIMIT"
-            local g=self.outer.g
-            if finite(g.ki) and g.ki>0 and finite(g.kp) and finite(g.kd) then
-                local altitudeError=s.target-v.altitude
-                local integral=(desiredVs-g.kp*altitudeError-g.kd*self.outer.d)/g.ki
-                local limit=finite(g.integral_limit) and math.max(0,g.integral_limit) or 0
-                -- As at the lag limiter above: far from the target the proportional
-                -- term alone exceeds the slew-limited command, so the matching integral
-                -- lies on the side opposite the altitude error and would hold her back
-                -- once the slew catches up (the selected-speed loop stalled 3-5 b/s short
-                -- this way). Keep it from opposing the error.
-                if altitudeError>0 then integral=math.max(0,integral)
-                elseif altitudeError<0 then integral=math.min(0,integral) end
-                self.outer.i=clamp(integral,-limit,limit)
-            else self.outer.i=oldOuterI end
+            self.outer.i=outerIntegralForDemand(self,desiredVs,remainingTarget,false) or oldOuterI
             outerLimited=true
         end
     end
@@ -4486,18 +4498,8 @@ function Flight:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt)
         local lag=s.responseLagSeconds
         local horizon=systemsStartupControlHorizon(c,lag,(s.dynamics or {}).sampleSeconds)
         if startupDemand and v.altitude<s.target then
-            local releaseDelay=0
-            if finite(s.lastDesiredRatio) and actualRatio>s.lastDesiredRatio and actualRatio>0 then
-                releaseDelay=clamp((actualRatio-s.lastDesiredRatio)/actualRatio,0,1)/
-                    math.max(SYSTEMS_RELEASE_RAMP_FRACTION_PER_SECOND,0.001)
-            end
             local envelopeHorizon=systemsStartupEnvelopeHorizon(lag,state.sampleSeconds)
-            local projectedRise=systemsProjectedClimbDistance(v,state,
-                envelopeHorizon+releaseDelay,gravity,s.lastDesiredRatio)
-            local speedLead=math.max(0,v.verticalSpeed)*horizon
-            local remaining=math.max(0,s.target-v.altitude-projectedRise-speedLead)
-            desired=math.min(desired,math.sqrt(2*systemsStartupAcceleration(c,lag,state.sampleSeconds,
-                s.lastAckWaitSeconds)*remaining))
+            desired=math.min(desired,acquisitionBrakingSpeed(c,v,s,actualRatio,gravity,horizon,envelopeHorizon))
         end
         if desired>0 then
             desired=math.min(desired,maxVs*systemsSupportProgress(actualRatio,1))
@@ -4680,36 +4682,14 @@ function Flight:startSystems(io,now,prepared)
     if airborne then return self:startSystemsAirborne(io,now,prepared) end
     local initialGasRequested=self.config.startup_gas_target_m3_per_chamber
     if not finite(initialGasRequested) or initialGasRequested<0 then initialGasRequested=0 end
-    -- Airborne start: current balloon lift already carries the vessel. Then
-    -- the takeoff seed, launch settle and lift build are skipped: control is
-    -- taken over at the current ceilings and goes straight to READY.
-    local airborneStart,airborneRatio=false,nil
-    do
-        local v=io.vessel or {}
-        local pressure=airPressure(v)
-        if next(prepared.retainedBulk or {})~=nil and pressure and finite(v.mass) and v.mass>0 then
-            local liftSum,complete=0,true
-            for _,q in ipairs(QUADS) do
-                local balloon=io.nodes[q] and io.nodes[q].balloon
-                if type(balloon)~="table" or balloon.liftValid~=true or not finite(balloon.lift) then complete=false;break end
-                liftSum=liftSum+balloon.lift
-            end
-            if complete then
-                airborneRatio=liftSum*pressure/v.mass
-                airborneStart=airborneRatio>=0.9
-            end
-        end
-    end
-    if airborneStart then initialGasRequested=0 end
     local initialGasTarget={requestedM3PerChamber=initialGasRequested,unit="m3/chamber",
         targetBasis="sum of provider target ceilings; not measured gas volume",
-        limited=false,seeded=false,status=airborneStart and "SKIPPED_AIRBORNE" or
-            (initialGasRequested>0 and "WAITING_FOR_VERIFIED_CAPACITY" or "DISABLED")}
+        limited=false,seeded=false,status=initialGasRequested>0 and "WAITING_FOR_VERIFIED_CAPACITY" or "DISABLED"}
     self.initialAcquisitionEnded=false
     self.initialAcquisitionTarget=prepared.target
     self.systemsRun={phase="PROBING",launchDurationSeconds=self.config.launch_settle_seconds,
         probeTargets=prepared.probeTargets,controlStartTargets=prepared.controlTargets,
-        retainedBulk=prepared.retainedBulk or {},airborneStart=airborneStart,airborneStartRatio=airborneRatio,
+        retainedBulk=prepared.retainedBulk or {},airborneStart=false,
         initialGasTarget=initialGasTarget,seedBatchPendingAck=false,
         providerRoles=prepared.roles,
         providerLimits=prepared.limits,boots=prepared.boots,
@@ -4733,12 +4713,8 @@ function Flight:startSystems(io,now,prepared)
     if not self.systemsRun then return false,self.systemsSnapshot and self.systemsSnapshot.reason or "SYSTEMS START FAILED" end
     self.systemsRun.groundAltitude=io.vessel and finite(io.vessel.altitude) and io.vessel.altitude or nil
     self.systemsSnapshot={active=true,available=false,phase="PROBING",pending=true,complete=false,
-        target=prepared.target,reason=airborneStart and "AIRBORNE START: TAKING OVER CURRENT LIFT" or "ACTIVATING PROBE BURNERS"}
-    if airborneStart and os and type(os.__amaryllisLog)=="function" then
-        pcall(os.__amaryllisLog,string.format("Core systems: airborne start, current lift %.2f of weight; takeoff and build skipped",
-            airborneRatio),"core.systems")
-    end
-    return true,airborneStart and "AIRBORNE START: TAKING OVER CURRENT LIFT" or "START SYSTEMS SEQUENCE STARTED"
+        target=prepared.target,reason="ACTIVATING PROBE BURNERS"}
+    return true,"START SYSTEMS SEQUENCE STARTED"
 end
 -- An explicit airborne recovery reuses verified retained gas, not the takeoff
 -- seed. Validation is read-only and also supplies the bridge's availability.
@@ -4756,19 +4732,16 @@ function Flight:abortRecoveryState(io,now)
     if s.phase~="READY" and s.phase~="MAIN_LIFT" then return nil,"NO RETAINED AIRBORNE CONTROL STATE" end
     local assembled,why=Flight.assemblyGate(io,now)
     if not assembled then return nil,why or "VESSEL ASSEMBLY UNAVAILABLE" end
-    if type(io.routeAllowed)=="function" then
-        local allowed,reason=io:routeAllowed();if not allowed then return nil,reason end
-    elseif io.identityReady==false then return nil,"CORE IDENTITY UNVERIFIED" end
+    local routeAllowed,routeReason=routeAuthority(io,"CORE IDENTITY UNVERIFIED",false)
+    if not routeAllowed then return nil,routeReason end
     -- Validate a restarted chamber using the same trusted Hello, vessel and
     -- exact provider signature checks as live telemetry recovery. Only the
     -- cloned candidate is rebound; availability checks never change authority.
-    local trustedRebinds={}
     for _,q in ipairs(QUADS) do
         local node=io.nodes and io.nodes[q]
         if node and node.boot~=s.boots[q] then
             local state,bootReason=TelemetryRecovery.nodeBootState(io,s,q,now,self)
             if state~="trusted" then return nil,q.." "..tostring(bootReason or "LIFT BOOT CHANGE NOT TRUSTED") end
-            trustedRebinds[q]=true
             s.boots[q]=node.boot
             s.bindingGenerations=s.bindingGenerations or {}
             s.bindingGenerations[q]=node.bindingGeneration
@@ -4851,24 +4824,10 @@ function Flight:observeSystemsPidAfterAck(io,s,now)
     local elapsed=now-(s.lastPidAt or now)
     observePidMeasurement(self.outer,io.vessel.altitude,elapsed)
     observePidMeasurement(self.inner,io.vessel.verticalSpeed,elapsed)
-    local y={}
-    for _,q in ipairs(QUADS) do
-        y[q]=io.nodes[q].altitude and io.nodes[q].altitude.sensorWorldY
-        if not finite(y[q]) then s.lastPidAt=now;return end
-    end
-    local roll=(y.FL+y.BL-y.FR-y.BR)/4
-    local measuredPitch=(y.FL+y.FR-y.BL-y.BR)/4
-    local config=self.config
-    if math.abs(roll)<config.trim_deadband_blocks then roll=0 end
-    local manualBias=finite(config.manual_fore_aft_trim_blocks) and
-        clamp(config.manual_fore_aft_trim_blocks,MANUAL_TRIM_MIN,MANUAL_TRIM_MAX) or 0
-    local pitchTarget=manualBias/2
-    local pitchControlMeasurement=measuredPitch
-    local pitchDeadband=config.trim_deadband_blocks
-    if manualBias~=0 then pitchDeadband=math.min(pitchDeadband,math.abs(pitchTarget)*0.5) end
-    if math.abs(pitchTarget-measuredPitch)<pitchDeadband then pitchControlMeasurement=pitchTarget end
-    observePidMeasurement(self.rollTrim,roll,elapsed)
-    observePidMeasurement(self.pitchTrim,pitchControlMeasurement,elapsed)
+    local axes=measureTrimAxes(io,self.config)
+    if not axes then s.lastPidAt=now;return end
+    observePidMeasurement(self.rollTrim,axes.rollInput,elapsed)
+    observePidMeasurement(self.pitchTrim,axes.pitchInput,elapsed)
     s.lastPidAt=now
 end
 -- Section: Recovery | Physical target reconciliation and retained-run resumption.
@@ -5064,7 +5023,27 @@ local function systemsRecoveryOperations(self,io,now,s,recovery,wait)
     return finishActive,verifyMap,verifyCommand,sendRecoveryBatch
 end
 
--- Summary: Reconcile physical targets, renew authority and resume the retained systems run.
+-- Summary: Copy verified recovery maps and reset pending-batch state.
+-- Reconcile verified retained maps and discard stale batch bookkeeping.
+-- Reads authoritative maps/coarse allocation, copies them into recovery and run
+-- state, and optionally stages probe targets. Boot trust and retry gates stay
+-- with callers because their terminal/readback-fault policies differ.
+local function reconcileRecoveryMaps(s,recovery,maps,coarse,probeTargets)
+    recovery.coarseTrimApplied=copyMaps(coarse or s.coarseTrimApplied or {})
+    if probeTargets then
+        recovery.currentMaps=copyMaps(maps)
+        recovery.probeTargets=copyMaps(probeTargets)
+    end
+    s.currentTargets=copyMaps(maps)
+    s.appliedMaps=copyMaps(maps)
+    s.coarseTrimApplied=copyMaps(recovery.coarseTrimApplied)
+    s.pending=nil
+    s.batchTargets=nil
+    s.batchStage=nil
+    s.batchCoarseTrimApplied={}
+end
+
+-- Summary: Revalidate live recovery state and renew retained probe/control leases.
 function Flight:updateSystemsRecovery(io,now,s)
     local recovery=s.telemetryRecovery
     local function wait(reason,pending)
@@ -5133,12 +5112,7 @@ function Flight:updateSystemsRecovery(io,now,s)
             return false
         end
         if not recovery.targetMaps then recovery.targetMaps=copyMaps(actualMaps) end
-        recovery.currentMaps=copyMaps(actualMaps)
-        recovery.coarseTrimApplied=copyMaps(actualCoarse or s.coarseTrimApplied or {})
-        recovery.probeTargets=recoveryProbeMaps(io,actualMaps)
-        s.currentTargets=copyMaps(actualMaps);s.appliedMaps=copyMaps(actualMaps)
-        s.coarseTrimApplied=copyMaps(recovery.coarseTrimApplied)
-        s.pending=nil;s.batchTargets=nil;s.batchStage=nil;s.batchCoarseTrimApplied={}
+        reconcileRecoveryMaps(s,recovery,actualMaps,actualCoarse,recoveryProbeMaps(io,actualMaps))
         for q in pairs(trustedRebinds) do
             local node=io.nodes[q]
             s.boots[q]=node.boot
@@ -5169,12 +5143,7 @@ function Flight:updateSystemsRecovery(io,now,s)
             -- Preserve the desired control map and reconcile every live
             -- quadrant, including any already-applied part of a pending
             -- batch. The probe refreshes expired leases before restoring it.
-            recovery.currentMaps=copyMaps(actualMaps)
-            recovery.coarseTrimApplied=copyMaps(actualCoarse or s.coarseTrimApplied or {})
-            recovery.probeTargets=recoveryProbeMaps(io,actualMaps)
-            s.currentTargets=copyMaps(actualMaps);s.appliedMaps=copyMaps(actualMaps)
-            s.coarseTrimApplied=copyMaps(recovery.coarseTrimApplied)
-            s.pending=nil;s.batchTargets=nil;s.batchStage=nil;s.batchCoarseTrimApplied={}
+            reconcileRecoveryMaps(s,recovery,actualMaps,actualCoarse,recoveryProbeMaps(io,actualMaps))
             recovery.commandStage=nil
             return sendRecoveryBatch("probe",recovery.probeTargets,recovery.coarseTrimApplied)
         end
@@ -5231,9 +5200,7 @@ function Flight:updateSystemsRecovery(io,now,s)
     end
     recovery.targetMaps=copyMaps(actualMaps)
     recovery.mismatchReason=mismatchReason
-    recovery.coarseTrimApplied=copyMaps(actualCoarse or s.coarseTrimApplied or {})
-    s.currentTargets=copyMaps(actualMaps);s.coarseTrimApplied=copyMaps(recovery.coarseTrimApplied)
-    s.pending=nil;s.batchTargets=nil;s.batchStage=nil;s.batchCoarseTrimApplied={};s.appliedMaps=copyMaps(actualMaps)
+    reconcileRecoveryMaps(s,recovery,actualMaps,actualCoarse)
 
     if mode=="control" then
         if mismatch then
@@ -5358,15 +5325,6 @@ local function systemsAcknowledgeBatch(self,io,now,s)
                 gasInfo.seeded=false;gasInfo.status="DISABLED"
             end
             s.seedBatchPendingAck=false
-        end
-        if s.airborneStart then
-            -- Already flying: no launch settle and no lift build. Hold
-            -- from the acknowledged current ceilings in READY.
-            s.launchComplete=true;s.launchDurationSeconds=0;s.airborne=true
-            self:captureSystemsBaseline(io,s,now)
-            s.reason="AIRBORNE START COMPLETE; HOLDING SELECTED ALTITUDE"
-            self.reason=s.reason
-            return
         end
         s.phase="MAIN_LIFT";s.phaseStartedAt=now
         if not s.launchStartedAt and (s.launchDurationSeconds or 0)>0 then s.launchStartedAt=now end
@@ -5564,7 +5522,24 @@ local function systemsVerifyStartup(self,io,now,s,balanced,balancedReason)
     return
 end
 
--- Summary: Maintain leveling and retained targets through the configured startup settling interval.
+-- Summary: Measure the coarse trim remaining after provider target clipping.
+-- Measure the bulk trim actually retained after balanced-capacity clipping.
+-- Reads base and capped provider maps; returns per-quadrant bulk deltas only.
+-- Uses the final clipped output rather than the pre-cap allocation.
+local function cappedCoarseTrim(io,base,capped)
+    local applied={}
+    for _,q in ipairs(QUADS) do
+        applied[q]={}
+        for name,provider in pairs(io.nodes[q].providers or {}) do
+            if provider.controlRole=="bulk" and finite(capped[q][name]) and finite(base[q][name]) then
+                applied[q][name]=capped[q][name]-base[q][name]
+            end
+        end
+    end
+    return applied
+end
+
+-- Summary: Hold launch ceilings and level the hull while altitude PID is paused.
 local function systemsLaunchSettling(self,io,now,s,balanced)
     local remaining=math.max(0,(s.launchDurationSeconds or 0)-(now-s.launchStartedAt))
     if remaining>0 then
@@ -5589,15 +5564,7 @@ local function systemsLaunchSettling(self,io,now,s,balanced)
                 local trimmed=self:applyCoarseSteamTrim(io,base,balanced,now)
                 local capped=trimmed and self:capBalancedTargets(io,trimmed,balanced)
                 if capped then
-                    launchMaps,launchApplied=capped,{}
-                    for _,q in ipairs(QUADS) do
-                        launchApplied[q]={}
-                        for name,p in pairs(io.nodes[q].providers or {}) do
-                            if p.controlRole=="bulk" and finite(capped[q][name]) and finite(base[q][name]) then
-                                launchApplied[q][name]=capped[q][name]-base[q][name]
-                            end
-                        end
-                    end
+                    launchMaps,launchApplied=capped,cappedCoarseTrim(io,base,capped)
                 end
             end
             self:beginSystemsBatch(io,"control",launchMaps,now,launchApplied)
@@ -5746,15 +5713,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
         end
     elseif s.phase~="READY" then s.lastLiftProgressAt=now end
     s.lastLiftRatio=actualRatio
-    local appliedCoarse={}
-    for _,q in ipairs(QUADS) do
-        appliedCoarse[q]={}
-        for name,p in pairs(io.nodes[q].providers or {}) do
-            if p.controlRole=="bulk" then
-                appliedCoarse[q][name]=maps[q][name]-baseMaps[q][name]
-            end
-        end
-    end
+    local appliedCoarse=cappedCoarseTrim(io,baseMaps,maps)
     self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
     self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=true,complete=s.phase=="READY",
         target=s.target,reason=s.reason,liftRatio=actualRatio,desiredLiftRatio=desiredRatio,
@@ -6103,7 +6062,7 @@ function Flight:adoptVesselIdentity(io,now)
         io.controlPresets or {}}) do rebind(value,0,{}) end
     if self.restart and self.restart.saved then self.restart:write(self.restart.saved) end
     if io.controlPresets then io.controlPresets:update(io,self,now) end
-    if type(os.__amaryllisLog)=="function" then os.__amaryllisLog("Vessel association updated: "..old.." -> "..v.uuid,"core.identity") end
+    emitCoreLog("Vessel association updated: "..old.." -> "..v.uuid,"core.identity")
 end
 
 -- Summary: Update cockpit state, retained intent and the current altitude-control lifecycle.
@@ -6151,7 +6110,12 @@ function Flight:update(io,now)
     end
     local targetY=self.controls and self.controls.targets and self.controls.targets.altitude or
         (io.vessel and io.vessel.altitude)
-    self.balancedLift=self:balancedLiftModel(io,targetY,now)
+    local capacitySample
+    if not self.systemsRun then
+        local model,modelReason=self:balancedLiftModel(io,targetY,now)
+        self.balancedLift=model
+        capacitySample={target=targetY,model=model,reason=modelReason}
+    end
     self:updateTuning(io,now)
     if self.tuningRun then self.available=false;return end
     if self.systemsRun then
@@ -6159,7 +6123,7 @@ function Flight:update(io,now)
         return
     end
     self:updateSystems(io,now)
-    local ok,reason=self:check(io,now)
+    local ok,reason=self:check(io,now,nil,capacitySample)
     if not self.enabled then
         self.reason=reason or self.reason or "NOT ENGAGED"
         if ok and math.abs(io.vessel.verticalSpeed)<=self.config.hover_max_vertical_speed then
@@ -6210,6 +6174,8 @@ function Flight:update(io,now)
             allTargets[q][name]=bounded
         end
     end
+    -- Trim may yield while persisting learned bias. Revalidate live capacity
+    -- before a legacy altitude write rather than caching across that yield.
     local model,modelReason=self:balancedLiftModel(io,self.target,now)
     self.balancedLift=model
     if model.phase=="UNAVAILABLE" or model.phase=="INFEASIBLE" then
@@ -6378,7 +6344,6 @@ function Flight:decorate(snapshot,io,now)
         snapshot.systemsStartup.pidActive=(self.systemsRun.phase=="MAIN_LIFT" or
             self.systemsRun.phase=="READY") and self.systemsRun.acquisitionPidActive==true
         snapshot.systemsStartup.initialGasTarget=clone(self.systemsRun.initialGasTarget)
-        local s=self.systemsRun
         snapshot.systemsStartup.acquisitionStallRecovery=s.acquisitionStallRecovery==true
         snapshot.systemsStartup.supportCorrectionDirection=s.lastSupportCorrectionDirection
         snapshot.systemsStartup.holdFeedForwardLimited=s.holdFeedForwardLimited

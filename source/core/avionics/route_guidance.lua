@@ -11,6 +11,9 @@ local Mathx = require("avionics.mathx")
 --          waypoint's turn speed and a tracking-quality limit. Reported state is
 --          ACCEL, CRUISE or DECEL from that request.
 --   Final waypoint: hand over to the digital anchor, for final positioning.
+--   WAITING  an intermediate waypoint marked to stop (entry.stop) is flown like
+--          the final one and the anchor holds her there until the pilot continues
+--          the route (AP:continueRoute) or flies direct to another (AP:directTo).
 --
 -- Amaryllis turns at about 1 deg/s at full yaw demand (recorded fit: 2 s delay,
 -- 6 s time constant, 1.05 deg/s per unit demand). Lateral drives respond after
@@ -212,6 +215,38 @@ local function fresh(ap,now)
     return s
 end
 
+-- Summary: Hold at an intermediate waypoint on the anchor until the pilot continues the route.
+-- Reads route.waiting (set on arrival at a waypoint marked to stop), the anchor
+-- and the vessel sample. Sends no route demand: it returns the pilot's controls,
+-- which the anchor (run after route guidance in Thrust:update) replaces with its
+-- position hold. Engages the anchor on the waypoint when this wait has not yet seen
+-- it active (arrival, or after a reboot or a suspension), and keeps her present
+-- heading as the held SEL heading, as at final arrival. An anchor seen active during
+-- this wait and now off was released by the pilot: the route ends (AP:cancel), the
+-- anchor stays off and the levers take over. Reports state WAITING, zero requested
+-- speed and the distance to the waypoint. Returns controls, or nil and a suspension
+-- reason when the anchor cannot engage.
+function R.wait(ap,io,now,controls,v,entry,AP)
+    local s=ap.course
+    local anchor=io.positionAnchor
+    if anchor and anchor.active then
+        s.waitAnchored=true
+    elseif s.waitAnchored then
+        ap:cancel(io,controls,"ANCHOR RELEASED WHILE WAITING AT "..tostring(entry.name))
+        return controls
+    else
+        io.positionAnchor=anchor or Anchor.new(ap.config)
+        local ok,issue=io.positionAnchor:engage(io,now,entry)
+        if not ok then return ap:suspend(now,issue) end
+        s.waitAnchored=true
+        ap.headingTarget=v.heading
+        ap:handHeadingToPilot(io,controls)
+    end
+    ap.state="WAITING";ap.primaryIdle=false;ap.speedTarget=0;ap.sideways=0;ap.crossDemand=0
+    ap.distance=math.sqrt((entry.x-v.position.x)^2+(entry.z-v.position.z)^2)
+    return controls
+end
+
 -- Summary: Advance course guidance from a validated, fresh-enough vessel sample.
 -- Arguments: autopilot, io, clock, live controls, telemetry sample, autopilot settings, AP module.
 -- Returns guidance controls (the autopilot's proxy) or nil and a suspension reason.
@@ -222,9 +257,13 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         s=fresh(ap,now)
     elseif recovering then
         -- A short suspension keeps tracking; the speed request restarts from measured speed.
+        -- A wait at a waypoint stays a wait; R.wait re-engages the anchor if needed.
+        local waiting=ap.route and ap.route.waiting==true
         local short=ap.since and now-ap.since<=tuning.resume_seconds and s.mode=="TRACK"
-        AP.log(ap,short and "TELEMETRY RECOVERED; TRACKING RESUMED" or "TELEMETRY RECOVERED; REALIGNING RETAINED ROUTE")
-        if short then ap.speedTarget=math.min(ap.speedTarget or 0,math.max(0,v.forwardSpeed or 0))
+        AP.log(ap,waiting and "TELEMETRY RECOVERED; WAITING AT WAYPOINT" or
+            short and "TELEMETRY RECOVERED; TRACKING RESUMED" or "TELEMETRY RECOVERED; REALIGNING RETAINED ROUTE")
+        if waiting then
+        elseif short then ap.speedTarget=math.min(ap.speedTarget or 0,math.max(0,v.forwardSpeed or 0))
         else R.startAlign(ap,s,now) end
         io.thrust:resetSpeedLoop()
     end
@@ -257,13 +296,32 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         s.turnAt=headingAt;s.turnHeading=v.heading
     end
 
+    if route.waiting then return R.wait(ap,io,now,controls,v,entry,AP) end
+
     -- Waypoint transitions and arrival.
     local g=leg(ap.start,entry,p)
     local closing=vx*g.tx+vz*g.tz
     local nextEntry=route.entries[route.index+1]
     local plan=nextEntry and R.turnPlan(ap.start,entry,nextEntry,ap.cruiseSpeed,tuning)
-    s.turnPlan=plan
     local speedNow=math.max(0,v.forwardSpeed or 0)
+    -- Stop and wait: with entry.stop the plan becomes a pivot (glide to a
+    -- stop on this waypoint, then wait there) while the glide still has room to stop
+    -- within the arrival radius. The decision is kept for this waypoint (s.stopIndex),
+    -- so the shrinking room on the way in does not undo it. Chosen too late, she flies
+    -- through this waypoint and stops at the next. Turning the choice off clears it.
+    if not entry.stop then s.stopIndex=nil end
+    if plan and entry.stop then
+        -- Room: the glide from her present speed down to final approach speed fits in
+        -- the distance left before the arrival radius (zero at or below that speed).
+        local room=R.glideDistance(speedNow,tuning.final_approach_speed,tuning)<=math.max(0,g.along-tuning.arrival_radius)
+        if s.stopIndex==route.index or room or s.mode~="TRACK" then
+            s.stopIndex=route.index;plan.pivot=true;plan.speed=0
+        elseif s.lateIndex~=route.index then
+            s.lateIndex=route.index
+            AP.log(ap,"STOP AT "..tostring(entry.name).." CHOSEN TOO LATE TO STOP; FLYING THROUGH")
+        end
+    end
+    s.turnPlan=plan
     local lead=plan and R.turnLead(plan,math.max(speedNow,plan.speed)) or 0
     s.turnLead=lead
     local distance=math.sqrt((entry.x-p.x)^2+(entry.z-p.z)^2)
@@ -304,6 +362,13 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     -- The glide ends at final approach speed on the radius, so no closing-speed widening is needed.
     local finalPassed=not nextEntry and g.along<=0 and g.length>0
     if finalPassed or distance<=tuning.arrival_radius then
+        if nextEntry and s.stopIndex==route.index then
+            -- Stop and wait: hold here on the anchor until the pilot continues.
+            route.waiting=true;s.waitAnchored=nil
+            AP.log(ap,"WAYPOINT "..tostring(entry.name).."; WAITING FOR CONTINUE")
+            io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
+            return R.wait(ap,io,now,controls,v,entry,AP)
+        end
         if nextEntry then
             -- Sharp turn: stop at the waypoint, pivot, then fly the next leg.
             route.index=route.index+1
@@ -339,6 +404,9 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     -- slower than final_hold_speed. Heading holds the leg direction and the lateral
     -- drives close the offset; at these speeds heading moves her sideways too slowly.
     local stopsHere=not plan or plan.pivot
+    -- Switching from STOP AND WAIT back to FLY THROUGH during the final approach
+    -- returns her to normal steering for the fly-through turn.
+    if s.final and not stopsHere then s.final=nil;s.finalIntegral=nil end
     if s.mode=="TRACK" and stopsHere and not s.final and speedNow<tuning.final_hold_speed and
         g.along<=R.glideDistance(tuning.final_hold_speed,tuning.final_approach_speed,tuning)+tuning.arrival_radius then
         s.final=true

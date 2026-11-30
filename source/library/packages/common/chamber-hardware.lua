@@ -1235,8 +1235,6 @@ end
 function Hardware.startCompositionProbe(config, api, isCurrent)
     if config.compositionProbeEnabled ~= true then return true, "DISABLED" end
     if not Hardware.validateConfig(config) then return false, "PROBE_CONFIG_INVALID" end
-    local role=type(config.install)=="table" and config.install.role or config.role
-    local expected=EXPECTED_ROLES[role]
     local pair=config.trimActivationFrequency
     if not expectedTrimFrequency(config) then return false,"PROBE_FREQUENCY_NOT_CONFIGURED" end
     local burner

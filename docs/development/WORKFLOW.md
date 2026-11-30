@@ -90,6 +90,51 @@ software in this repository and create a new utility snapshot when distributing 
 The builder's guarded compatibility transformations remain in place. Changes
 to guarded helper sections may require corresponding builder/asset updates.
 
+## Import tuned vessel settings
+
+The tuning importer reads a save folder, its `computercraft/computer` directory,
+a numeric core-computer folder, or core's `avionics/config.json`. It finds exactly
+one core; if several are present, select the intended core folder directly.
+Install the development dependencies first, since validation uses the maintained
+Lua configuration rules through Lupa.
+
+Preview the exact setting differences without writing anything:
+
+    python project.py import-tuning --source "<save-folder>"
+
+Import into the shipped defaults locally:
+
+    python project.py import-tuning --source "<save-folder>" --apply
+
+Or import, commit and push to the current branch's configured Git upstream:
+
+    python project.py import-tuning --source "<save-folder>" --push
+
+`--push` includes the import step and requires a clean checkout synchronized
+with its configured upstream branch. Commit or stash existing development work
+and synchronize the branch first. The generated commit
+contains only the changed tuning files. The normal push workflow then builds
+release media when the destination is `main`. A failed push leaves the local
+tuning commit available for `git push` to retry. An unchanged import creates no
+commit and performs no push.
+
+Imports cover registered numeric altitude/propulsion tuning and supported
+cockpit response fields. Reader scheduling, freshness/lease settings, enable
+and verification flags, IDs, hardware bindings, geometry, selected pilot
+targets/modes and runtime state remain under their existing ownership.
+Navigation tuning updates its single editing location in
+`source/core/avionics/navigation_settings.lua`; obsolete AP fields are excluded.
+
+Saved hover/level learning is included when both records are available and
+valid. Use `--no-learning` to import configuration only. A partially present or
+invalid learning pair is reported before source writes. Original source files
+are backed up under `output/tuning-imports/<timestamp>/`; replace the matching
+source files from that folder to restore them. Source edits made after preview
+invalidate the plan, and a failed local replacement restores completed writes.
+
+The installation is read-only. This command publishes software defaults and
+calibration, not vessel blocks, schematics or a Minecraft save.
+
 ## Validation
 
     .\.venv\Scripts\python.exe project.py test

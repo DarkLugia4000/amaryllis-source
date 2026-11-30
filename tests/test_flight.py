@@ -7,7 +7,7 @@ import json
 import unittest
 
 import project
-from tests.test_builder import LuaRuntime, table, python_value, native_runtime, preload_endpoint_modules
+from tests.test_builder import LuaRuntime, collected_checkout, table, python_value, native_runtime, preload_endpoint_modules
 
 ROOT = project.ROOT
 REPORT = ROOT / "output/tests/ap-course-guidance"
@@ -413,9 +413,10 @@ end
 class AutopilotTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.builder = project.builder_module()
-        cls.source = cls.builder.collect_project(project.ROOT)
-        cls.packed = cls.builder.bundling.prepare(cls.source, cls.builder.FOLDERS)
+        # Shared read-only collection of the checkout (also used by RouteGuidanceTests
+        # and PropulsionModelTests through this setUpClass); expand gives this class
+        # its own dict, which it extends with the endpoint thrust module.
+        cls.builder, cls.source, cls.packed = collected_checkout()
         cls.sources = cls.builder.bundling.expand(cls.packed['payload'], cls.source['assets']['runtime-loader.lua'])
         cls.sources['/endpoint-thrust.lua'] = cls.source['library']['/packages/thrust/ls/thrust.lua']
         cls.config = json.loads((ROOT / 'source/core/avionics/config.json').read_bytes())
@@ -1112,6 +1113,120 @@ from tools.flight_model import Plant,pressure
 from tests import test_state as persistence
 from tests.test_builder import table
 
+import functools
+
+
+def _require(condition,message):
+    """Raise the unittest failure type for a check made outside a TestCase method."""
+    if not condition:
+        raise AssertionError(message)
+
+
+# Characterization traces. Each runs its scenarios once per test process
+# (functools.cache) and writes the same output/tests file as before. The test that
+# owns the behaviour asserts on the returned data, and ControlStageTests compares the
+# same data with tests/fixtures/control-stage-baseline.json, so no scenario is flown
+# twice. Per-step checks raise AssertionError, which unittest reports as a failure of
+# whichever test asked for the trace first.
+
+@functools.cache
+def longitudinal_trace():
+    """Fly five selected-speed cases through the maintained speed loop.
+
+    Reads: the shipped config.json and AP_HARNESS. Each case runs 600 steps of 0.2 s
+    against Plant at constant pressure 0.55, checking that speed stays finite and the
+    drive output stays within +/-1. Produces one report per case (selected speed,
+    initial speed, final speed, final speed-control state) and writes them to
+    output/tests/flight-model/longitudinal.json.
+    """
+    persistence.PersistenceTests.setUpClass()
+    reports=[]
+    for selected,initial in [(4,0),(4,6),(0,1.9),(0,4),(0,-4)]:
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+        lua.execute(AP_HARNESS)
+        lua.execute(r"""
+A,IO,C,T=fixture();C.targets.speed=4;C.modes.throttle='SEL'
+function speedStep(at,value,target,p)
+ C.targets.speed=target;sample(IO,at,0,0,90,value,0)
+ T.airPressure=p
+ local request,why=T:speedDriveRequest(IO,at,C);assert(request,why)
+ return request/require("avionics.config_registry").primaryDriveLimit(IO.config.thrust),T.speedControl.state
+end
+""")
+        p=Plant(constant_pressure=.55,speed=initial)
+        for tick in range(600):
+            drive,state=lua.globals().speedStep(10+tick*.2,p.speed,selected,.55)
+            p.step(p.raw_lift,drive,.2)
+            _require(math.isfinite(p.speed) and abs(drive)<=1,
+                     'speed %r or drive %r out of range at tick %d'%(p.speed,drive,tick))
+        reports.append({'selected':selected,'initial':initial,'final':p.speed,'state':state})
+    out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
+    (out/'longitudinal.json').write_text(json.dumps(reports,indent=2)+'\n')
+    return reports
+
+
+@functools.cache
+def closed_loop_trace():
+    """Fly five altitude acquisition/hold cases with source modules, then with the bundle.
+
+    Reads: the shipped config.json and the collected sources. Each case runs 600 steps
+    of 0.5 s of systemsAcquisitionControl against Plant (start, target and gas lag per
+    case), switching to READY within 1 block and 0.2 b/s of the target. Checks that
+    every support ratio is finite and within [0, 2] and that the final vertical speed
+    is below 20 b/s. Produces ten reports (five source, then five bundled) and writes
+    them to output/tests/flight-model/scenarios.json.
+    """
+    persistence.PersistenceTests.setUpClass()
+    reports=[]
+    for bundled in [False,True]:
+        for start,target,lag in [(250,260,2),(280,290,2),(300,306,5),(306,300,2),(250,255,8)]:
+            lua=persistence.PersistenceTests().runtime(bundled)
+            lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+            # Load the maintained flight module in either source or generated form.
+            if bundled:
+                source=project.builder_module().bundling.pack({**persistence.PersistenceTests.sources,
+                    '/avionics/main.lua':b"return require('avionics.flight')"},persistence.PersistenceTests.loader,role='model',entry='/avionics/main.lua')
+                lua.globals().Flight=lua.execute('return assert(load(...))()',source.decode())
+            else:lua.execute("Flight=require('avionics.flight')")
+            lua.execute(r"""
+F=Flight.new(CONFIG)
+RUN={phase='MAIN_LIFT',target=260,responseLagSeconds=2,lastAckWaitSeconds=.5,
+ dynamics={sampleSeconds=.5,verticalAcceleration=0}}
+IO={nodes={},nodeFresh=function() return true end,vessel={environment={gravity={y=-11}}}}
+local gas,strength=next(F.config.verified_gas_lift_strengths)
+assert(gas and strength>0)
+function controller(y,vs,raw,applied,p,mass,at,target,lag)
+ RUN.target=target;RUN.responseLagSeconds=lag
+ if math.abs(target-y)<1 and math.abs(vs)<.2 then RUN.phase='READY' end
+ IO.vessel.altitude=y;IO.vessel.verticalSpeed=vs;IO.vessel.mass=mass
+ IO.vessel.environment.airPressure=p
+ for _,q in ipairs({'FL','FR','BL','BR'}) do
+  IO.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=raw/(4*strength)}},
+   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
+    gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
+ end
+ local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
+ assert(ratio,why);return ratio,RUN.phase,F.verticalTarget
+end
+""")
+            p=Plant(altitude=start,gas_lag=lag)
+            commands=[];heights=[];applied=p.raw_lift
+            for tick in range(600):
+                ratio,phase,_=lua.globals().controller(p.altitude,p.vertical_speed,p.raw_lift,applied,p.air_pressure(),p.mass,tick*.5,target,lag)
+                _require(math.isfinite(ratio) and 0<=ratio<=2,
+                         'support ratio %r out of [0, 2] at tick %d'%(ratio,tick))
+                applied=min(p.maximum_raw_lift,ratio*p.mass/max(p.air_pressure(),1e-9))
+                commands.append(applied);p.step(applied,0,.5);heights.append(p.altitude)
+            reports.append({'bundled':bundled,'start':start,'target':target,'gasLag':lag,'finalAltitude':p.altitude,
+                'finalError':target-p.altitude,'overshoot':max(heights)-target,'finalPhase':phase,
+                'maxCommand':max(commands),'status':'synthetic aggregate control characterization'})
+            _require(abs(p.vertical_speed)<20,'final vertical speed %r not below 20 b/s'%p.vertical_speed)
+    out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
+    (out/'scenarios.json').write_text(json.dumps(reports,indent=2)+'\n')
+    return reports
+
+
 class FlightModelTests(unittest.TestCase):
     def test_pressure_reference_points(self):
         for y,want in [(280,.41979029080811425),(300,.306447),(306,.237081),(310,.1805098250474892),(320,0)]:
@@ -1159,29 +1274,10 @@ assert(ratio>=.8 and ratio<=1.2 and run.acquisitionPidActive==false)
 """)
 
     def test_longitudinal_loop_uses_maintained_thrust(self):
-        reports=[]
-        for selected,initial in [(4,0),(4,6),(0,1.9),(0,4),(0,-4)]:
-            lua=persistence.PersistenceTests().runtime(False)
-            lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
-            lua.execute(AP_HARNESS)
-            lua.execute(r"""
-A,IO,C,T=fixture();C.targets.speed=4;C.modes.throttle='SEL'
-function speedStep(at,value,target,p)
- C.targets.speed=target;sample(IO,at,0,0,90,value,0)
- T.airPressure=p
- local request,why=T:speedDriveRequest(IO,at,C);assert(request,why)
- return request/require("avionics.config_registry").primaryDriveLimit(IO.config.thrust),T.speedControl.state
-end
-""")
-            p=Plant(constant_pressure=.55,speed=initial)
-            for tick in range(600):
-                drive,state=lua.globals().speedStep(10+tick*.2,p.speed,selected,.55)
-                p.step(p.raw_lift,drive,.2)
-                self.assertTrue(math.isfinite(p.speed) and abs(drive)<=1)
-            reports.append({'selected':selected,'initial':initial,'final':p.speed,'state':state})
-            if selected==0:self.assertLess(abs(p.speed),2)
-        out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
-        (out/'longitudinal.json').write_text(json.dumps(reports,indent=2)+'\n')
+        # The trace is produced once per test process (longitudinal_trace) and also
+        # compared with the golden baseline by ControlStageTests.
+        for report in longitudinal_trace():
+            if report['selected']==0:self.assertLess(abs(report['final']),2)
 
     def test_reversing_turn_does_not_wind_the_yaw_trim_against_the_turn(self):
         # Yawing left at 3 deg/s when a right turn is commanded, the rate error exceeds
@@ -1304,52 +1400,10 @@ return reached or -1,speed,opposing
             self.assertLess(opposing,10,'%s -> %s trim opposed the error by %.0f'%(start,selected,opposing))
 
     def test_closed_loop_maintained_acquisition_and_hold(self):
-        persistence.PersistenceTests.setUpClass()
-        reports=[]
-        for bundled in [False,True]:
-            for start,target,lag in [(250,260,2),(280,290,2),(300,306,5),(306,300,2),(250,255,8)]:
-                lua=persistence.PersistenceTests().runtime(bundled)
-                lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
-                # Load the maintained flight module in either source or generated form.
-                if bundled:
-                    source=project.builder_module().bundling.pack({**persistence.PersistenceTests.sources,
-                        '/avionics/main.lua':b"return require('avionics.flight')"},persistence.PersistenceTests.loader,role='model',entry='/avionics/main.lua')
-                    lua.globals().Flight=lua.execute('return assert(load(...))()',source.decode())
-                else:lua.execute("Flight=require('avionics.flight')")
-                lua.execute(r"""
-F=Flight.new(CONFIG)
-RUN={phase='MAIN_LIFT',target=260,responseLagSeconds=2,lastAckWaitSeconds=.5,
- dynamics={sampleSeconds=.5,verticalAcceleration=0}}
-IO={nodes={},nodeFresh=function() return true end,vessel={environment={gravity={y=-11}}}}
-local gas,strength=next(F.config.verified_gas_lift_strengths)
-assert(gas and strength>0)
-function controller(y,vs,raw,applied,p,mass,at,target,lag)
- RUN.target=target;RUN.responseLagSeconds=lag
- if math.abs(target-y)<1 and math.abs(vs)<.2 then RUN.phase='READY' end
- IO.vessel.altitude=y;IO.vessel.verticalSpeed=vs;IO.vessel.mass=mass
- IO.vessel.environment.airPressure=p
- for _,q in ipairs({'FL','FR','BL','BR'}) do
-  IO.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=raw/(4*strength)}},
-   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
-    gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
- end
- local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
- assert(ratio,why);return ratio,RUN.phase,F.verticalTarget
-end
-""")
-                p=Plant(altitude=start,gas_lag=lag)
-                commands=[];heights=[];applied=p.raw_lift
-                for tick in range(600):
-                    ratio,phase,_=lua.globals().controller(p.altitude,p.vertical_speed,p.raw_lift,applied,p.air_pressure(),p.mass,tick*.5,target,lag)
-                    self.assertTrue(math.isfinite(ratio) and 0<=ratio<=2)
-                    applied=min(p.maximum_raw_lift,ratio*p.mass/max(p.air_pressure(),1e-9))
-                    commands.append(applied);p.step(applied,0,.5);heights.append(p.altitude)
-                reports.append({'bundled':bundled,'start':start,'target':target,'gasLag':lag,'finalAltitude':p.altitude,
-                    'finalError':target-p.altitude,'overshoot':max(heights)-target,'finalPhase':phase,
-                    'maxCommand':max(commands),'status':'synthetic aggregate control characterization'})
-                self.assertLess(abs(p.vertical_speed),20)
-        out=project.ROOT/'output/tests/flight-model';out.mkdir(parents=True,exist_ok=True)
-        (out/'scenarios.json').write_text(json.dumps(reports,indent=2)+'\n')
+        # Five acquisition/hold scenarios, each flown with the source modules and with
+        # the generated bundle (closed_loop_trace); both forms must end at the same
+        # altitude to nine decimal places.
+        reports=closed_loop_trace()
         for i in range(5):
             self.assertAlmostEqual(reports[i]['finalAltitude'],reports[i+5]['finalAltitude'],places=9)
 
@@ -1367,6 +1421,61 @@ import project
 from tools.recordings import analyze,write_report
 from tests import test_state as persistence
 from tests.test_builder import table
+
+@functools.cache
+def recorded_replay_trace():
+    """Replay recorded inputs through systemsAcquisitionControl, from source and from the bundle.
+
+    Reads: tests/fixtures/plant-profile.json (recording configuration and replay rows)
+    and the collected sources. Each row is replayed with its own time step, which must
+    be positive; every returned value must be finite, and the source and bundled traces
+    must be identical. Produces the recording identity, pressure source, the source
+    trace and the replay limitation, and writes them to
+    output/tests/recording-replay/trace.json.
+    """
+    persistence.PersistenceTests.setUpClass()
+    profile=json.loads((project.ROOT/'tests/fixtures/plant-profile.json').read_text())
+    traces=[]
+    for bundled in [False,True]:
+        lua=persistence.PersistenceTests().runtime(False)
+        if bundled:
+            packed=project.builder_module().bundling.pack({**persistence.PersistenceTests.sources,
+                '/avionics/main.lua':b"return require('avionics.flight')"},persistence.PersistenceTests.loader,role='replay',entry='/avionics/main.lua')
+            lua.globals().Flight=lua.execute('return assert(load(...))()',packed.decode())
+        else:lua.execute("Flight=require('avionics.flight')")
+        lua.globals().CONFIG=table(lua,profile['recordingConfig'])
+        lua.execute(r"""
+local f=Flight.new(CONFIG);local run={phase='READY',dynamics={sampleSeconds=.5},responseLagSeconds=1}
+local io={nodes={},nodeFresh=function()return true end,vessel={environment={gravity={y=-11}}}}
+local gas,strength=next(f.config.verified_gas_lift_strengths)
+function replay(row,dt)
+ io.vessel.altitude=row.altitude;io.vessel.verticalSpeed=row.verticalSpeed;io.vessel.mass=row.mass
+ io.vessel.environment.airPressure=row.pressure;run.target=row.selectedAltitude
+ for _,q in ipairs({'FL','FR','BL','BR'}) do
+  io.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=row.rawLift/(4*strength)}},
+   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
+    gasOutput=row.appliedRawLift/(4*strength),targetAmount=row.appliedRawLift/(4*strength)}}}
+ end
+ local out,why=f:systemsAcquisitionControl(io,run,dt,row.rawLift*row.pressure/row.mass,row.at,dt)
+ assert(out,why);return out,f.outer.i,f.inner.i,f.verticalTarget
+end
+""")
+        previous=None;trace=[]
+        for row in profile['replayRows']:
+            dt=.5 if previous is None else row['at']-previous
+            _require(dt>0,'replay row at %r does not advance time'%row['at'])
+            result=lua.globals().replay(table(lua,row),dt)
+            _require(all(math.isfinite(x) for x in result),'non-finite replay output %r'%(result,))
+            trace.append(result);previous=row['at']
+        traces.append(trace)
+    _require(traces[0]==traces[1],'source and bundled replay traces differ')
+    report={'recording':profile['recording'],'sha256':profile['sha256'],
+            'pressureSource':profile['windows'][0]['pressureSource'],'trace':traces[0],
+            'limitation':'component replay; full historical controller/supervisor state is unavailable'}
+    output=project.ROOT/'output/tests/recording-replay';output.mkdir(parents=True,exist_ok=True)
+    (output/'trace.json').write_text(json.dumps(report,indent=2)+'\n')
+    return report
+
 
 class RecordingTests(unittest.TestCase):
     def test_metrics_gaps_sources_stalls_and_missing_values(self):
@@ -1401,46 +1510,10 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(analyze(p)['recordingSchemaVersion'],5)
 
     def test_recorded_input_source_bundle_trace(self):
-        persistence.PersistenceTests.setUpClass()
-        profile=json.loads((project.ROOT/'tests/fixtures/plant-profile.json').read_text())
-        traces=[]
-        for bundled in [False,True]:
-            lua=persistence.PersistenceTests().runtime(False)
-            if bundled:
-                packed=project.builder_module().bundling.pack({**persistence.PersistenceTests.sources,
-                    '/avionics/main.lua':b"return require('avionics.flight')"},persistence.PersistenceTests.loader,role='replay',entry='/avionics/main.lua')
-                lua.globals().Flight=lua.execute('return assert(load(...))()',packed.decode())
-            else:lua.execute("Flight=require('avionics.flight')")
-            lua.globals().CONFIG=table(lua,profile['recordingConfig'])
-            lua.execute(r"""
-local f=Flight.new(CONFIG);local run={phase='READY',dynamics={sampleSeconds=.5},responseLagSeconds=1}
-local io={nodes={},nodeFresh=function()return true end,vessel={environment={gravity={y=-11}}}}
-local gas,strength=next(f.config.verified_gas_lift_strengths)
-function replay(row,dt)
- io.vessel.altitude=row.altitude;io.vessel.verticalSpeed=row.verticalSpeed;io.vessel.mass=row.mass
- io.vessel.environment.airPressure=row.pressure;run.target=row.selectedAltitude
- for _,q in ipairs({'FL','FR','BL','BR'}) do
-  io.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=row.rawLift/(4*strength)}},
-   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
-    gasOutput=row.appliedRawLift/(4*strength),targetAmount=row.appliedRawLift/(4*strength)}}}
- end
- local out,why=f:systemsAcquisitionControl(io,run,dt,row.rawLift*row.pressure/row.mass,row.at,dt)
- assert(out,why);return out,f.outer.i,f.inner.i,f.verticalTarget
-end
-""")
-            previous=None;trace=[]
-            for row in profile['replayRows']:
-                dt=.5 if previous is None else row['at']-previous
-                self.assertGreater(dt,0)
-                result=lua.globals().replay(table(lua,row),dt)
-                self.assertTrue(all(math.isfinite(x) for x in result))
-                trace.append(result);previous=row['at']
-            traces.append(trace)
-        self.assertEqual(traces[0],traces[1])
-        output=project.ROOT/'output/tests/recording-replay';output.mkdir(parents=True,exist_ok=True)
-        (output/'trace.json').write_text(json.dumps({'recording':profile['recording'],'sha256':profile['sha256'],
-            'pressureSource':profile['windows'][0]['pressureSource'],'trace':traces[0],
-            'limitation':'component replay; full historical controller/supervisor state is unavailable'},indent=2)+'\n')
+        # The source and bundled replays must produce identical traces; the
+        # comparison and the per-row finiteness checks run inside recorded_replay_trace.
+        trace=recorded_replay_trace()
+        self.assertTrue(trace['trace'])
 
 
 # ======================================================================
@@ -1814,9 +1887,14 @@ class ControlStageTests(unittest.TestCase):
         self.assertEqual(expected,systems_traces())
 
     def test_existing_control_and_replay_traces_are_preserved(self):
-        FlightModelTests().test_closed_loop_maintained_acquisition_and_hold()
-        FlightModelTests().test_longitudinal_loop_uses_maintained_thrust()
-        RecordingTests().test_recorded_input_source_bundle_trace()
+        # Compare the three characterization traces with the golden baseline. Each
+        # trace function runs its scenarios once per test process and is shared with
+        # the test that owns its behavioural assertions, so nothing is flown twice.
+        # Values are round-tripped through JSON so they compare as the baseline stores
+        # them (Lua return tuples become lists).
+        produced={'flight-model/scenarios.json':closed_loop_trace(),
+                  'flight-model/longitudinal.json':longitudinal_trace(),
+                  'recording-replay/trace.json':recorded_replay_trace()}
         baseline=json.loads((project.ROOT/'tests/fixtures/control-stage-baseline.json').read_bytes())
         def compare(expected,actual,path):
             if isinstance(expected,dict):
@@ -1829,8 +1907,9 @@ class ControlStageTests(unittest.TestCase):
                 self.assertTrue(math.isclose(expected,actual,rel_tol=1e-10,abs_tol=1e-8),
                                 path+': '+str(expected)+' != '+str(actual))
             else:self.assertEqual(expected,actual,path)
+        self.assertEqual(set(baseline['traces']),set(produced))
         for name,expected in baseline['traces'].items():
-            compare(expected,json.loads((project.ROOT/'output/tests'/name).read_bytes()),name)
+            compare(expected,json.loads(json.dumps(produced[name])),name)
 
 
 # ======================================================================
@@ -1943,6 +2022,52 @@ class RecoveryTests(unittest.TestCase):
         lua=persistence.PersistenceTests().runtime(False)
         lua.globals().CONFIG=table(lua,self.config)
         return lua
+
+    def test_fill_rate_survives_missing_output_and_efficiency_telemetry(self):
+        """Volume motion remains observable while supply diagnostics are unavailable."""
+        self.runtime().execute(r"""
+local f=require('avionics.flight').new(CONFIG)
+local io={config=CONFIG,nodes={},vessel={mass=100,altitude=160,verticalSpeed=0,
+ environment={airPressure=.5,gravity={y=-11}}}}
+local s={phase='READY',target=160}
+for _,q in ipairs({'FL','FR','BL','BR'}) do
+ io.nodes[q]={steamCount=1,providers={bulk={controlRole='bulk'}},balloon={
+  liftValid=true,lift=50,filledVolumeValid=true,filledVolume=100,
+  capacityValid=true,capacity=1000}}
+end
+f:observeSystemsDynamics(io,s,10)
+for _,q in ipairs({'FL','FR','BL','BR'}) do io.nodes[q].balloon.filledVolume=120 end
+f:observeSystemsDynamics(io,s,12)
+assert(not s.dynamics.outputsValid and not s.dynamics.efficienciesValid)
+for _,q in ipairs({'FL','FR','BL','BR'}) do assert(s.dynamics.quadrants[q].fillRate==10) end
+f:observeSystemsDynamics(io,s,12)
+for _,q in ipairs({'FL','FR','BL','BR'}) do assert(s.dynamics.quadrants[q].fillRate==nil) end
+""")
+
+    def test_ack_and_active_trim_share_biased_pitch_and_roll_deadbands(self):
+        """ACK observation and active trim feed identical measurements into their PIDs."""
+        self.runtime().execute(r"""
+local Flight=require('avionics.flight')
+for _,bias in ipairs({-.6,0,.6}) do
+ local f=Flight.new(CONFIG)
+ f.config.manual_fore_aft_trim_blocks=bias;f.config.trim_deadband_blocks=.2
+ local io={config=CONFIG,nodes={},nodeFresh=function()return true end,
+  vessel={altitude=160,verticalSpeed=0}}
+ local baseline={}
+ for _,q in ipairs({'FL','FR','BL','BR'}) do
+  local fore=q=='FL' or q=='FR'
+  local port=q=='FL' or q=='BL'
+  io.nodes[q]={lastSeen=10,altitude={sensorWorldY=160+(fore and bias/2 or -bias/2)+(port and .04 or -.04)},
+   providers={probe={controlRole='fine',maxTarget=1000}}}
+  baseline[q]={probe=100}
+ end
+ assert(f:updateTrim(io,baseline,.5,.5,10))
+ local roll,pitch=f.rollTrim.previous,f.pitchTrim.previous
+ assert(roll==0 and math.abs(pitch-bias/2)<1e-9)
+ f:observeSystemsPidAfterAck(io,{lastPidAt=10},10.5)
+ assert(f.rollTrim.previous==roll and f.pitchTrim.previous==pitch)
+end
+""")
 
     def test_config_merge_keeps_disk_edits_zero_false_and_failed_write(self):
         self.runtime().execute(r"""
@@ -2954,6 +3079,7 @@ class AutoPropulsionTests(unittest.TestCase):
     def setUpClass(cls):
         text = (project.ROOT / "source/core/avionics/flight.lua").read_text(encoding="utf-8")
         cls.function = re.search(r"function Flight:autoEnablePropulsion\(.*?\nend\n", text, re.S).group(0)
+        cls.logger = re.search(r"local function emitCoreLog\(.*?\nend\n", text, re.S).group(0)
         cls.call = "pcall(self.autoEnablePropulsion,self,io,s,now)"
         cls.source = text
 
@@ -2963,7 +3089,7 @@ class AutoPropulsionTests(unittest.TestCase):
 Flight={}
 local function finite(v) return type(v)=="number" and v==v and v~=math.huge and v~=-math.huge end
 LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end
-''' + self.function + '''
+''' + self.logger + self.function + '''
 function make(enabled,accept)
   local io={vessel={altitude=160,verticalSpeed=0.02},config={thrust={enabled=enabled}},calls=0}
   io.thrust={config={thrust={enabled=enabled}}}

@@ -429,7 +429,6 @@ function Console.status(initialPage)
 end
 
 local function readInstallConfig()
-    local id = os.getComputerID()
     if Console.isCore() then return { target_role = "core", boot_core_id = Console.trustedCoreID() } end
     return readJson("/config.json")
 end
@@ -1001,7 +1000,7 @@ local function roleRuntime()
             -- Summary: Handle the current role's program reload request.
             local function reloadTask()
                 while true do
-                    local event, first = os.pullEventRaw()
+                    local event = os.pullEventRaw()
                     if event == "amaryllis_install_committed" then
                         local fresh = readJson("/avionics/config.json")
                         local currentReady = Console.isCore() and fs.exists(APP_PATH) or receiptReady(fresh)

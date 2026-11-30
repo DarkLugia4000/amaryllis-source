@@ -76,7 +76,7 @@ local function allowed(s,a)
     if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false,'DISASSEMBLED' end
     local fleet=s.fleetBoot or s.fleetStartup or {}
     if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false,'FLEET NOT READY' end
-    if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true})[a.type] then return false,'KILL LIFT ARMED' end
+    if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true,ap_continue=true,ap_direct=true})[a.type] then return false,'KILL LIFT ARMED' end
     return true
 end
 -- Summary: Construct the graphics renderer and its local editing state.
@@ -385,7 +385,16 @@ function UI:autopilot(f,s)
     local ap=s.autopilot or {};local route=ap.route or {};local entries=route.entries or {};local index=route.index or 1
     local current=entries[index] or ap.destination or {};local nextEntry=entries[index+1]
     local waypoints=route.kind=='waypoints' or #entries>1
-    f:phases(ap.state,ap.displayState=='FINAL');f:text(5,49,waypoints and ('WAYPOINT '..index..'/'..#entries) or 'DESTINATION','cyan')
+    if self.apView=='ROUTE' and route.kind=='waypoints' then self:routeView(f,s);return end
+    f:phases(ap.state,ap.displayState=='FINAL')
+    if waypoints then
+        -- WAYPOINT n/m opens the ROUTE page (UI:routeView); the > marks it as a link.
+        local label='WAYPOINT '..index..'/'..#entries
+        local width=#label*6-1
+        f:text(5,49,label,'cyan')
+        f:line(width+10,49,width+13,52,'gray');f:line(width+13,52,width+10,55,'gray')
+        f.regions[#f.regions+1]={x=2,y=46,w=width+17,h=13,action=localAction('ap_view',{view='ROUTE'}),enabled=true}
+    else f:text(5,49,'DESTINATION','cyan') end
     f:text(5,62,current.name or current.label or '--','white',2,ap.reason and 188 or 330)
     f:text(5,84,'X '..number(current.x,1)..' Z '..number(current.z,1),'purple',1,188)
     if ap.reason then
@@ -417,6 +426,118 @@ function UI:autopilot(f,s)
     for x=5,205,20 do f:line(x,184,x,190) end
     if finite(ap.crossTrack) then f:rect(104+math.max(-99,math.min(99,ap.crossTrack*2)),181,3,11,'purple') end
     self:button(f,227,174,108,15,'CANCEL AP',{type='ap_disengage'},s)
+end
+-- Summary: Format a remaining time in seconds as M:SS, or HhMM from 100 minutes.
+local function remainingTime(seconds)
+    if not finite(seconds) or seconds<0 then return '--' end
+    local minutes=math.floor(seconds/60)
+    if minutes<100 then return string.format('%d:%02d',minutes,math.floor(seconds%60)) end
+    return string.format('%dH%02d',math.floor(minutes/60),minutes%60)
+end
+-- Summary: Paint a waypoint's stop mark in one 5x7 character cell at x, y.
+-- Reads stop: true paints pause (two bars 2 pixels wide, 1 apart) for stop and
+-- wait; otherwise play (a triangle 4 pixels wide pointing right) for fly through.
+local function stopMark(f,x,y,stop,color)
+    if stop then
+        f:rect(x,y,2,7,color);f:rect(x+3,y,2,7,color)
+    else
+        for k=0,3 do f:line(x+k,y+k,x+k,y+6-k,color) end
+    end
+end
+-- Summary: Paint the en-route ROUTE page opened from WAYPOINT n/m on the AP page.
+-- Reads the active route (entries, index, waiting, each entry's stop) and core's
+-- distance to the current waypoint. Five rows per screen, scrolled by the arrows
+-- (self.routeOffset): passed waypoints gray, the current one purple with >, the
+-- rest white. DIST B adds leg lengths to core's distance; TIME divides each leg by
+-- its waypoint's cruise speed and leaves out waits and turns. AT WP is a button per
+-- upcoming waypoint before the last showing its choice (stopMark): pause on a white
+-- fill for stop and wait, play in a gray outline for fly through; touching it sends
+-- the other choice (ap_waypoint_stop with index). The current waypoint reads
+-- WAIT while she waits, the last END. Touching a row selects it
+-- (self.routeSelected) for DIRECT TO (ap_direct) and DETAILS (UI:waypointDetails;
+-- the current waypoint when none is selected). CONTINUE (ap_continue) is enabled
+-- while she waits. BACK returns to the AP page.
+function UI:routeView(f,s)
+    local ap=s.autopilot or {};local route=ap.route or {};local entries=route.entries or {}
+    local index=route.index or 1;local count=#entries
+    -- < BACK in the same place and style as the Settings sub-pages.
+    f:button(5,24,58,15,'< BACK',localAction('ap_view',{}),true)
+    f:text(72,28,'ROUTE  WAYPOINT '..index..'/'..count,'cyan',1,260)
+    f:line(3,42,338,42)
+    -- Remaining distance and time to each waypoint from here, along the route.
+    local distance,time={},{}
+    local here=finite(ap.distance) and ap.distance or nil
+    distance[index]=here
+    time[index]=here and here/math.max(.1,(entries[index] or {}).cruiseSpeed or ap.cruiseSpeed or 1)
+    for i=index+1,count do
+        local a,b=entries[i-1],entries[i]
+        local leg=math.sqrt((b.x-a.x)^2+(b.z-a.z)^2)
+        distance[i]=distance[i-1] and distance[i-1]+leg
+        time[i]=time[i-1] and time[i-1]+leg/math.max(.1,b.cruiseSpeed or 1)
+    end
+    local scrolls=count>5;local toggleW=scrolls and 52 or 78
+    self.routeOffset=math.max(0,math.min(self.routeOffset or math.max(0,index-2),math.max(0,count-5)))
+    local selected=self.routeSelected
+    if selected and not entries[selected] then selected=nil;self.routeSelected=nil end
+    f:text(26,47,'WAYPOINT','cyan');f:text(150,47,'DIST B','cyan')
+    f:text(204,47,'TIME','cyan');f:text(258,47,'AT WP','cyan')
+    for row=1,5 do
+        local i=self.routeOffset+row;local e=entries[i];local y=58+(row-1)*21
+        if e then
+            local passed=i<index;local current=i==index
+            local tone=passed and 'gray' or current and 'purple' or 'white'
+            f:button(5,y,248,19,'',localAction('route_select',{index=i}),true,false)
+            if i==selected then f:rect(5,y,248,19,'cyan',true) end
+            f:text(9,y+6,(current and '>' or '')..i,tone,1,16)
+            f:text(26,y+6,tostring(e.name or '--'),tone,1,120)
+            f:text(150,y+6,passed and '--' or number(distance[i],0),tone,1,50)
+            local waiting=current and route.waiting
+            f:text(204,y+6,passed and '--' or waiting and 'WAIT' or remainingTime(time[i]),tone,1,50)
+            if i==count then f:center(258,y+6,toggleW,'END','gray')
+            elseif waiting then f:center(258,y+6,toggleW,'WAIT','purple')
+            elseif not passed then
+                local stop=e.stop==true
+                local action={type='ap_waypoint_stop',index=i,stop=not stop}
+                self:button(f,258,y,toggleW,19,'',action,s,true,stop)
+                -- The mark takes the colour a text label would: gray when filled or unavailable.
+                local active=allowed(s,action) and true or false
+                stopMark(f,258+math.floor((toggleW-5)/2),y+6,stop,(stop or not active) and 'gray' or 'white')
+            end
+        end
+    end
+    if scrolls then
+        for k,delta in ipairs({-1,1}) do
+            local y=58+(k-1)*62;local enabled=delta<0 and self.routeOffset>0 or delta>0 and self.routeOffset<count-5
+            f:button(314,y,22,41,'',localAction('route_scroll',{delta=delta}),enabled)
+            local tone=enabled and 'white' or 'gray';local cy=y+20
+            f:line(320,delta<0 and cy+3 or cy-2,325,delta<0 and cy-2 or cy+3,tone)
+            f:line(325,delta<0 and cy-2 or cy+3,330,delta<0 and cy+3 or cy-2,tone)
+        end
+    end
+    f:line(3,166,338,166)
+    local direct=selected and selected~=index
+    self:button(f,5,172,104,18,direct and 'DIRECT TO '..selected or 'DIRECT TO',{type='ap_direct',index=selected},s,direct and true or false)
+    self:button(f,113,172,104,18,'CONTINUE',{type='ap_continue'},s,route.waiting==true and entries[index+1]~=nil)
+    f:button(221,172,115,18,'DETAILS',localAction('route_details',{index=selected or index}),entries[selected or index]~=nil)
+end
+-- Summary: Paint the DETAILS box over the ROUTE page for one waypoint.
+-- Reads the active route's entry at self.routeDetails: name, X and Z, the altitude
+-- it selects and its cruise speed (the selected speed on its leg). Read-only.
+-- Captures every hit region like the systems menu: CLOSE or a touch outside closes
+-- it, and it closes itself when the ROUTE page or the waypoint is gone.
+function UI:waypointDetails(f,s)
+    local ap=s.autopilot or {};local route=ap.route or {}
+    local entry=(route.entries or {})[self.routeDetails]
+    if not ap.active or route.kind~='waypoints' or self.apView~='ROUTE' or not entry then self.routeDetails=nil;return end
+    f.regions={};f:rect(40,50,262,122,'black');f:rect(40,50,262,122,'gray',true)
+    f:text(48,56,'WAYPOINT '..self.routeDetails..'/'..#route.entries,'cyan')
+    f:text(48,68,tostring(entry.name or '--'),'white',2,246)
+    local rows={{'X',entry.x},{'Z',entry.z},{'ALTITUDE Y',entry.altitude},{'SPEED B/S',entry.cruiseSpeed}}
+    for i,row in ipairs(rows) do
+        local y=92+(i-1)*13
+        f:text(48,y,row[1],'cyan');f:text(150,y,number(row[2],1),'white',1,140)
+    end
+    f:button(194,150,100,16,'CLOSE',localAction('route_details',{}),true)
 end
 -- Summary: Paint the digital anchor's position hold with its engage and release control.
 -- The navigation page's ANCHOR tab, beside MAIN and ADVANCED.
@@ -507,6 +628,7 @@ end
 function UI:navigation(f,s)
     local ap=s.autopilot or {}
     if ap.active then self:autopilot(f,s);return end
+    self.apView=nil
     local draft=ap.destination or {};local section=self.navSection or 'MAIN';local advanced=section=='ADVANCED'
     for i,name in ipairs({'MAIN','ADVANCED','ANCHOR'}) do
         f:button(64+(i-1)*74,24,66,15,name,localAction('nav_section',{view=name}),true,section==name)
@@ -879,7 +1001,8 @@ function UI:draw(snapshot)
     elseif self.page=='SHIP' then self:ship(f,s,now)
     else self:settings(f,s) end
     self:footer(f,s)
-    if self.systemsMenu then self:menu(f,s) end
+    if self.systemsMenu then self:menu(f,s)
+    elseif self.routeDetails and self.page=='NAV' then self:waypointDetails(f,s) end
     self:review(f,s,now)
     self.propellerAt=now
     local ok,result,why=pcall(f.flush,f,self)
@@ -913,9 +1036,15 @@ function UI:activate(a,s)
         if a.page=='NAV' and disassembled(s) then return nil end
         -- Leaving a page drops its open edit and any waypoint MOVE preview.
         self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil;self.moving=nil
-        self.unavailableNotice=nil
+        self.unavailableNotice=nil;self.routeDetails=nil
         return {type='page',page=a.page}
     elseif kind=='systems' then self.systemsMenu=not self.systemsMenu
+    elseif kind=='ap_view' then
+        -- Opening the ROUTE page starts with no selection, scrolled to the current waypoint.
+        self.apView=a.view;self.routeSelected=nil;self.routeOffset=nil;self.routeDetails=nil
+    elseif kind=='route_select' then self.routeSelected=a.index
+    elseif kind=='route_details' then self.routeDetails=a.index
+    elseif kind=='route_scroll' then self.routeOffset=(self.routeOffset or 0)+a.delta
     elseif kind=='ship' then
         if not disassembled(s) or a.view=='LIFT' then self.shipView=a.view end
     elseif kind=='nav_section' then self.navSection=a.view;self.listOffset=0;self.moving=nil
@@ -983,14 +1112,15 @@ function UI:touch(x,y,s)
         end
     end
     if self.systemsMenu then self.systemsMenu=nil end
+    if self.routeDetails then self.routeDetails=nil end
     return nil
 end
 -- Summary: Route physical keyboard input to the same editor and modal state.
 function UI:input(event,value)
     if event=='key' and keys and value==keys.escape then
-        self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;return nil
+        self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.routeDetails=nil;return nil
     end
-    if self.systemsMenu or self.killReview or self.reviewKind then return nil end
+    if self.systemsMenu or self.routeDetails or self.killReview or self.reviewKind then return nil end
     if not self.editor then return nil end
     if event=='char' then return self:editorKey(value) end
     if event=='key' and keys then

@@ -194,9 +194,9 @@ end
 -- Summary: Paint chevron phase outlines and fill the current autopilot phase.
 -- Reads the current phase, paints four chevrons and highlights its matching index.
 -- Four route phases: ALIGN, ACCEL/CRUISE, DECEL/FINAL, ARRIVAL. The third reads FINAL
--- during course guidance's final approach.
+-- during course guidance's final approach; a wait at a waypoint (WAITING) lights ARRIVAL.
 function P:phases(state,final)
- local selected=({ALIGN=1,ACCEL=2,CRUISE=2,DECEL=3,ARRIVED=4,ARRIVAL=4})[state]
+ local selected=({ALIGN=1,ACCEL=2,CRUISE=2,DECEL=3,ARRIVED=4,ARRIVAL=4,WAITING=4})[state]
  local third=final==true and state=='DECEL' and 'FINAL' or 'DECEL'
  for i,label in ipairs({'ALIGN',state=='ACCEL' and 'ACCEL' or 'CRUISE',third,'ARRIVAL'}) do
   local x=4+(i-1)*84;local active=i==selected

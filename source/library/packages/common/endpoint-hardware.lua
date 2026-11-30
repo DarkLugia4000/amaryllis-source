@@ -110,7 +110,7 @@ local function saveJSON(path,value)
     local ok,issue=pcall(function()
         fs.makeDir("/avionics/data")
         local h=assert(fs.open(path..".new","w"));h.write(encode(value));h.close()
-        local verified=assert(readJSON(path..".new"))
+        assert(readJSON(path..".new"))
         if fs.exists(path..".bak") then fs.delete(path..".bak") end
         if fs.exists(path) then fs.move(path,path..".bak") end
         fs.move(path..".new",path)
@@ -405,16 +405,6 @@ function Hardware.readShift(binding, allowed)
         return nil, "transmission mode readback is invalid"
     end
     return level, nil, mode
-end
-
--- Summary: Read and validate the configured controller drive levels.
-function Hardware.readReadbacks(bindings)
-    local result = {}
-    for drive, binding in pairs(bindings or {}) do
-        local level, reason, mode = Hardware.readShift(binding)
-        result[drive] = { shiftLevel = level, mode = mode, valid = level ~= nil, reason = reason }
-    end
-    return result
 end
 
 -- Calling setters is deliberately isolated here. The caller must first pass

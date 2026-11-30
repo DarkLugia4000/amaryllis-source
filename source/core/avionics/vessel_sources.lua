@@ -313,7 +313,7 @@ function Sources.compose(io,now)
     -- window must not expire a verified ID before the configured stale gate.
     local primaryID,idAt
     if validID(p.sableUuid) and fresh(now,primaryAge.uuid,limit) then primaryID,idAt=p.sableUuid,primaryAge.uuid end
-    local backupID,backupIDAt=backup("uuid")
+    local backupID=backup("uuid")
     local id=primaryID or backupID or io.retainedVesselUUID or
         (io.fallbackCalibration and io.fallbackCalibration.uuid)
     if primaryID or backupID then io.retainedVesselUUID=primaryID or backupID end
@@ -518,7 +518,7 @@ function Sources.compose(io,now)
     local mass,massAt=primary("mass",p.sableMass);local massSource="SABLE"
     if not mass and id then mass,massAt=backup("mass");massSource="PHYSICS ASSEMBLER" end
     field("mass",mass,massSource,massAt)
-    local pressure,pressureAt=backup("pressure")
+    local pressure=backup("pressure")
     local environment=copy(p.environment or {})
     if not primaryID or not fresh(now,p.at,primaryLimit) then environment={} end
     -- Prefer current Sable pressure at the vessel CoM. Hold it for up to

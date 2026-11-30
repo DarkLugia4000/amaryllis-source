@@ -3,7 +3,59 @@
 Version entries describe the changes recorded for each release. See the
 [README](README.md) for current usage.
 
-## Unreleased
+## 4.0.0
+
+- ROUTE page: the AT WP buttons show play (fly through) and pause on a white
+  fill (stop and wait) in place of THRU / STOP; the marks beside the waypoint
+  names are removed. Names are back to their full 20-character width.
+
+- ROUTE page: each waypoint's name has a mark before it, play for fly
+  through and pause for stop and wait, in the row's colour. The last
+  waypoint has none (it always ends on the anchor).
+
+- ROUTE page: DETAILS replaces ALL STOP / ALL THRU. It opens a read-only box
+  with the selected waypoint's X and Z, altitude and selected speed (the
+  current waypoint's when no row is selected); CLOSE or a touch outside closes
+  it. The route-wide stop choice is removed from core: every route starts with
+  all waypoints flown through, and STOP is set per waypoint.
+
+- En-route ROUTE page replaces the waypoint menu: touching WAYPOINT n/m (now
+  marked >) opens a page listing every waypoint with its remaining distance and
+  time at cruise speed, passed ones gray and the current one marked. Stop and
+  wait is now per waypoint: AT WP toggles STOP / THRU on each upcoming
+  waypoint before the last, and ALL STOP / ALL THRU set them all (later routes
+  start with the last of these). CONTINUE ends a wait. New: DIRECT TO flies
+  straight to a selected waypoint, earlier or later, from her position; she
+  re-aligns first (core action ap_direct; blocked like CONTINUE). BACK returns
+  to the AP page.
+
+- Waypoint behaviour moved into a menu: touching WAYPOINT n/m (now marked
+  with the dropdown glyph) on the AP page opens AT WAYPOINTS with FLY THROUGH /
+  STOP AND WAIT, headed by CONTINUE TO <next> while she waits. Choosing closes
+  the menu; touching outside closes it. The area right of the waypoint name is
+  again used only for AP status detail.
+
+- Waypoint routes can stop and wait. During a route the Navigator shows AT
+  WAYPOINTS beside the current waypoint: FLY THROUGH (default, unchanged
+  behaviour) or STOP AND WAIT. With STOP AND WAIT she glides to a stop on each
+  intermediate waypoint as at a destination, the anchor holds her there (AP -
+  WAITING; the ARRIVAL chevron lights), and CONTINUE TO <next> releases the
+  anchor and aligns for the next leg. The choice can change mid-route; chosen
+  too late to stop at the coming waypoint, she flies through it and stops from
+  the next. A wait survives reboots and suspensions (the anchor is re-engaged
+  if it was not restored). Releasing the anchor during a wait ends the route;
+  CANCEL AP ends it and leaves the anchor holding. An armed lift kill or a
+  systems operation blocks CONTINUE. New core actions: ap_waypoint_stop,
+  ap_continue. Tests fly both cases through the real autopilot.
+
+- Test suite consolidation: the control-stage golden test compares the three
+  characterization traces it shares with their owning tests instead of running
+  those tests again; collected sources, the persistence bundle and one edited
+  release are built once per test run and shared by the tests that only read
+  them; the chamber and propulsion worker integration runs moved from
+  RepositoryTests to WorkerRecoveryTests, so `project.py test --quick` holds
+  only source and package checks (46 tests). Same 489 tests and assertions;
+  the full run takes about 11% less time.
 
 - Removed the legacy autopilot controller and its model selector, route-capture
   loop, heading-bias learner, unused tuning fields and telemetry. Course guidance

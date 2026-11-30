@@ -3,10 +3,11 @@
 # ======================================================================
 # From test_persistence: Current-source and bundled persistence transactions with filesystem fault injection.
 # ======================================================================
+import functools
 import json
 import unittest
 import project
-from tests.test_builder import LuaRuntime, table, python_value
+from tests.test_builder import LuaRuntime, collected_checkout, table, python_value
 
 HARNESS = r"""
 FILES={}; FAIL=nil; FAILPATH=nil; CRASH=nil; FROZEN=false; SNAPSHOT=nil
@@ -382,13 +383,31 @@ assert(FILES['/disk/remote/installing.json']=='different medium' and not os.__am
 """,
 })
 
+@functools.cache
+def _persistence_fixture():
+    """Collect the core avionics sources and pack the persistence-test bundle once per process.
+
+    Reads: every avionics/*.lua file from project.source_files() and the runtime loader
+    asset. Produces (sources, entry, loader, bundle): sources maps '/avionics/<name>.lua'
+    to file bytes, entry is the Lua chunk that requires the modules under test, and
+    bundle is the packed form of sources plus entry. The values are bytes, so callers
+    cannot change them; PersistenceTests.setUpClass gives each class its own copy of
+    the sources dict.
+    """
+    sources={('/'+k):v for k,v in project.source_files().items() if k.endswith('.lua') and k.startswith('avionics/')}
+    entry=b"return {Thrust=require('avionics.thrust'),Storage=require('avionics.storage'),Destinations=require('avionics.destinations'),Debug=require('avionics.debug_recorder'),Media=require('avionics.media'),Remote=require('avionics.remote_install')}"
+    loader=(project.HOME/'assets/runtime-loader.lua').read_bytes()
+    bundle=project.builder_module().bundling.pack({**sources,'/avionics/main.lua':entry},loader,role='persistence-test',entry='/avionics/main.lua')
+    return sources,entry,loader,bundle
+
+
 class PersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sources={('/'+k):v for k,v in project.source_files().items() if k.endswith('.lua') and k.startswith('avionics/')}
-        cls.entry=b"return {Thrust=require('avionics.thrust'),Storage=require('avionics.storage'),Destinations=require('avionics.destinations'),Debug=require('avionics.debug_recorder'),Media=require('avionics.media'),Remote=require('avionics.remote_install')}"
-        cls.loader=(project.HOME/'assets/runtime-loader.lua').read_bytes()
-        cls.bundle=project.builder_module().bundling.pack({**cls.sources,'/avionics/main.lua':cls.entry},cls.loader,role='persistence-test',entry='/avionics/main.lua')
+        # Many test classes call this to borrow runtime(); the sources and bundle are
+        # collected once per process by _persistence_fixture.
+        sources,cls.entry,cls.loader,cls.bundle=_persistence_fixture()
+        cls.sources=dict(sources)
 
     def runtime(self,bundled):
         lua=LuaRuntime(unpack_returned_tuples=True)
@@ -877,6 +896,18 @@ REPLACED = {
 
 
 class ConfigRegistryTests(unittest.TestCase):
+    def test_retired_noop_fields_are_optional_and_old_configs_still_load(self):
+        """Accept older stored extra fields while new defaults omit retired settings."""
+        self.assertNotIn("commission_wait_seconds", self.config["network"])
+        self.assertNotIn("vent_startup_ack_seconds", self.config)
+        self.assertNotIn("role_labels", self.config)
+        self.assertTrue(self.valid(self.config))
+        previous = copy.deepcopy(self.config)
+        previous["network"]["commission_wait_seconds"] = 5
+        previous["vent_startup_ack_seconds"] = 18
+        previous["role_labels"] = {"core": "ama-core"}
+        self.assertTrue(self.valid(previous))
+
     @classmethod
     def setUpClass(cls):
         cls.entries = registry_tool.registry()
@@ -1257,8 +1288,7 @@ assert(Identity.normalize(false)==nil)
         self.assertIn(self.python.lua_bootstrap(self.module),text)
 
     def test_every_role_bundle_contains_the_identity_migrator(self):
-        builder=project.builder_module();source=builder.collect_project(project.ROOT)
-        packed=builder.bundling.prepare(source,builder.FOLDERS)
+        builder,source,packed=collected_checkout()
         loader=source['assets']['runtime-loader.lua']
         for role,key in [('core','payload'),('state','state')]:
             files=builder.bundling.expand(packed[key],loader)

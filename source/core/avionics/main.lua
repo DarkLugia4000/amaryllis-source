@@ -684,7 +684,7 @@ local function runtime()
     -- same queue, so this is how old its incoming data is on arrival.
     local nextProbe,probeWindowAt=0,0
     while true do
-        local event, sender, message, protocol = os.pullEventRaw()
+        local event, sender = os.pullEventRaw()
         local now = io:nowSeconds()
         if event=="amaryllis_lag_probe" and type(sender)=="number" then
             local lag=math.max(0,(os.epoch("utc")-sender)/1000)

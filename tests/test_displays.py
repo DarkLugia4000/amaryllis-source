@@ -84,15 +84,12 @@ import json,sys,unittest
 ROOT=Path(__file__).resolve().parents[1];HOME=ROOT/'disk-builder'
 sys.path.insert(0,str(HOME))
 import builder
-from tests.test_builder import LuaRuntime, table
+from tests.test_builder import LuaRuntime, collected_checkout, table
 from tests.test_state import fixture_source
 
-_CACHE=None
-
 def collected():
-    global _CACHE
-    if _CACHE is None:_CACHE=builder.collect_project(ROOT)
-    return _CACHE
+    """Return the checkout's collected sources, shared with other suites (collected_checkout)."""
+    return collected_checkout()[1]
 
 def runtime():
     source=collected()
@@ -400,6 +397,29 @@ SNAP.displayStale=true
 assert(PIXEL.frame(SNAP,'center',57,10,342,90)==nil,'stale data uses existing warning renderer')
 SNAP.displayStale=false;SNAP.fleetBoot={ready=false,phase='DISCOVERING'};SNAP.assembly={state='ASSEMBLED'}
 assert(PIXEL.frame(SNAP,'center',57,10,342,90)==nil,'startup gates remain authoritative')
+''')
+
+    def test_curved_tape_cardinals_wrap_and_keep_numeric_readouts(self):
+        self.lua.execute('''
+local original=PIXEL.text
+local labels={}
+local tape={}
+PIXEL.text=function(image,x,y,value,...)
+ labels[value]=true
+ if x<200 and y>35 and y<60 then tape[value]=true end
+ return original(image,x,y,value,...)
+end
+for _,case in ipairs({{0,'N','000'},{90,'E','090'},{180,'S','180'},{270,'W','270'},
+ {359.9,'N','000'},{0.1,'N','000'}})do
+ labels={};tape={};SNAP.vessel.heading=case[1];SNAP.targets.heading=case[1]
+ assert(PIXEL.frame(SNAP,'center',57,10,342,90))
+ assert(tape[case[2]] and not tape[case[3]],'cardinal replaces degree label')
+ assert(labels[string.format('%05.1f',case[1])],'precise heading remains numeric')
+end
+labels={};SNAP.vessel.heading=30
+PIXEL.frame(SNAP,'center',57,10,342,90)
+assert(labels['030'],'intermediate bearings remain numeric')
+PIXEL.text=original
 ''')
 
     def test_flower_only_appears_for_fresh_disassembled_snapshot(self):
@@ -972,9 +992,7 @@ from tests import test_builder as support
 class NavigatorGraphicsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.builder = project.builder_module()
-        cls.source = cls.builder.collect_project(project.ROOT)
-        cls.packed = cls.builder.bundling.prepare(cls.source, cls.builder.FOLDERS)
+        cls.builder, cls.source, cls.packed = collected_checkout()
 
     def runtime(self):
         lua, _ = support.native_runtime()
@@ -1045,6 +1063,91 @@ s.displayStale=true;assert(ui:draw(s))
 assert(not hasText('GAS 43210') and not hasText('TGT 44000'))
 s.displayStale=false;s.assembly={state='ASSEMBLED',assembled=true}
 ui.shipView='PROP';assert(ui:draw(s));assert(hasText('MAIN ENGINES'))
+""")
+
+    def test_en_route_waypoint_page(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+local entries={}
+for i=1,7 do entries[i]={name='WP'..i,x=i*1000,z=0,altitude=210,cruiseSpeed=10} end
+entries[3].stop=true
+s.autopilot.active=true;s.autopilot.state='CRUISE';s.autopilot.distance=500;s.autopilot.cruiseSpeed=10
+s.autopilot.route={kind='waypoints',index=2,entries=entries}
+-- Record each button's selected and enabled flags by label.
+local BUTTONS={}
+local button=UI.Pixel.button
+UI.Pixel.button=function(self,x,y,w,h,label,action,enabled,selected,...)
+ BUTTONS[#BUTTONS+1]={label=label,y=y,selected=selected==true,enabled=enabled~=false}
+ return button(self,x,y,w,h,label,action,enabled,selected,...)
+end
+local function draw() BUTTONS={};assert(ui:draw(s)) end
+local function find(label,y) for _,b in ipairs(BUTTONS) do if b.label==label and (y==nil or b.y==y) then return b end end end
+local function region(kind,field,value)
+ for _,r in ipairs(ui.regions) do
+  local a=r.action
+  if (a.type==kind or a.localAction==kind) and (field==nil or a[field]==value) then return r end
+ end
+end
+local function tap(r) return ui:touch(r.x+5,r.y+5,s) end
+-- WAYPOINT n/m opens the ROUTE page; the right-hand area of the AP page stays free.
+draw();assert(hasText('WAYPOINT 2/7') and not hasText('AT WAYPOINTS'))
+assert(tap(region('ap_view','view','ROUTE'))==nil and ui.apView=='ROUTE')
+draw();assert(hasText('ROUTE  WAYPOINT 2/7') and find('< BACK'))
+-- Opened one row above the current waypoint: rows 1-5, row 1 passed, row 2 current.
+assert(hasText('WP1') and hasText('>2') and hasText('WP5') and not hasText('WP6'))
+assert(hasText('500') and hasText('0:50'),'current: core distance at cruise speed')
+assert(hasText('1500') and hasText('2:30'),'next: one more 1000-block leg')
+-- AT WP buttons show the choice: pause on a white fill for WP3 (STOP), play in an
+-- outline for the others; the passed row has none. Read from the screen pixels
+-- of the 5x7 cell centred in the 52-pixel button at x 258.
+local function px(x,y) return ui.previous[y+1]:byte(x+1) end
+local function mark(row)
+ local x,y=258+23,58+(row-1)*21+6
+ local glyph,back=px(x,y),px(x+2,y)
+ if glyph==back then return 'none' end
+ if px(x+1,y+6)==glyph and px(x+3,y)==glyph and px(x+4,y+6)==glyph and back~=15 then return 'pause' end
+ if px(x,y+6)==glyph and px(x+3,y+3)==glyph and px(x+3,y)==back and px(x+4,y+3)==back and back==15 then return 'play' end
+end
+assert(mark(1)=='none' and mark(2)=='play' and mark(3)=='pause' and mark(4)=='play')
+assert(not hasText('STOP') and not hasText('THRU'))
+-- A button sends the opposite choice.
+local toggle=region('ap_waypoint_stop','index',3);assert(toggle.action.stop==false)
+local sent=tap(toggle);assert(sent.type=='ap_waypoint_stop' and sent.index==3 and sent.stop==false)
+-- Scrolling reaches the last waypoint, which reads END.
+for _=1,2 do tap(region('route_scroll','delta',1));draw() end
+assert(hasText('WP7') and hasText('END') and not hasText('WP2'))
+assert(mark(5)~='pause' and mark(5)~='play' and not region('ap_waypoint_stop','index',7),'the last waypoint ends on the anchor')
+assert(not region('route_scroll','delta',1).enabled,'the list ends at the last waypoint')
+-- DIRECT TO needs a selected row other than the current one.
+assert(not find('DIRECT TO').enabled)
+tap(region('route_select','index',6));draw()
+local direct=region('ap_direct','index',6);assert(direct and find('DIRECT TO 6').enabled)
+sent=tap(direct);assert(sent.type=='ap_direct' and sent.index==6)
+-- DETAILS shows the selected waypoint read-only; CLOSE or a touch outside closes it.
+assert(not find('ALL STOP') and not find('ALL THRU'))
+tap(region('route_details','index',6));assert(ui.routeDetails==6);draw()
+assert(hasText('WAYPOINT 6/7') and hasText('ALTITUDE Y') and hasText('SPEED B/S'))
+assert(hasText('6000.0') and hasText('210.0') and hasText('10.0'))
+assert(not region('ap_direct') and region('route_details','index',nil),'the box captures every touch but CLOSE')
+tap(region('route_details','index',nil));assert(ui.routeDetails==nil)
+ui.routeSelected=nil;draw();assert(region('route_details','index',2),'no selection: the current waypoint')
+tap(region('route_details','index',2));draw();assert(ui:touch(5,5,s)==nil and ui.routeDetails==nil)
+-- CONTINUE only while she waits.
+assert(not find('CONTINUE').enabled)
+s.autopilot.state='WAITING';s.autopilot.displayState='WAITING';s.autopilot.route.waiting=true
+ui.routeOffset=0;draw()
+assert(find('CONTINUE').enabled and tap(region('ap_continue')).type=='ap_continue')
+assert(hasText('WAIT') and not region('ap_waypoint_stop','index',2),'the current waypoint reads WAIT')
+-- An armed lift kill blocks CONTINUE and DIRECT TO, as it blocks engaging.
+s.emergencyLift={latched=true};ui.routeSelected=6;draw()
+assert(not find('CONTINUE').enabled and not find('DIRECT TO 6').enabled)
+s.emergencyLift=nil
+-- BACK returns to the AP page; the route ending closes the page.
+tap(region('ap_view','view',nil));assert(ui.apView==nil)
+ui:activate({localAction='ap_view',view='ROUTE'},s);s.autopilot.active=false;draw();assert(ui.apView==nil)
+-- Single destinations keep DESTINATION with no link.
+s.autopilot.active=true;s.autopilot.route={kind='single',index=1,entries={entries[1]}}
+draw();assert(hasText('DESTINATION') and not region('ap_view'))
 """)
 
     def test_stale_actions_and_resize_are_rejected(self):

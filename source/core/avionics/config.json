@@ -77,9 +77,9 @@
     "maximum_selected_speed": 30,
     "minimum_selected_speed": -20,
     "repeat_delay_seconds": 0.5,
-    "speed_selection_acceleration": 0,
+    "speed_selection_acceleration": 10,
     "speed_selection_blocks_per_second_per_second": 0.5,
-    "speed_selection_max_rate": 10
+    "speed_selection_max_rate": 5
   },
   "commissioning": {
     "confirm_supported": false,
@@ -157,7 +157,6 @@
   "network": {
     "broadcast_interval_seconds": 0.5,
     "commission_ack_seconds": 4,
-    "commission_wait_seconds": 5,
     "hello_interval_seconds": 1,
     "max_providers": 64,
     "max_sequence": 2147483647,
@@ -167,24 +166,6 @@
   },
   "protocol": "amaryllis.v1",
   "role": "core",
-  "role_labels": {
-    "chamber_bl": "chamber_bl",
-    "chamber_br": "chamber_br",
-    "chamber_fl": "chamber_fl",
-    "chamber_fr": "chamber_fr",
-    "core": "ama-core",
-    "heading-left": "ama-heading-left",
-    "heading-main": "ama-heading-main",
-    "heading-right": "ama-heading-right",
-    "navigator": "ama-bridge",
-    "primary_l": "primary_l",
-    "primary_r": "primary_r",
-    "state": "ama-state",
-    "thrust-lb": "thrust-lb",
-    "thrust-ls": "thrust-ls",
-    "thrust-rb": "thrust-rb",
-    "thrust-rs": "thrust-rs"
-  },
   "schema_version": 1,
   "thrust": {
     "command_ttl_seconds": 1,
@@ -272,6 +253,5 @@
     "enabled": true,
     "speed_step": 0.1
   },
-  "vent_startup_ack_seconds": 18,
   "vent_startup_enabled": true
 }

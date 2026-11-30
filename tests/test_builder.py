@@ -1,5 +1,7 @@
 """Disk Builder, bundling and the shared Lua test runtime."""
 
+import functools
+
 # ======================================================================
 # From test_runtime_bundling: Bundle loader, installed-file boundaries, library expansion and export tests.
 # ======================================================================
@@ -20,6 +22,23 @@ bundled_spec.loader.exec_module(bundled_builder)
 bundle = bundled_builder.bundling
 LOADER = (HOME / "assets/runtime-loader.lua").read_bytes()
 SOURCE = ROOT
+
+
+@functools.cache
+def collected_checkout():
+    """Collect and prepare this checkout's maintained sources once per test process.
+
+    Reads: everything builder.collect_project reads under ROOT. Produces (builder,
+    source, packed): the builder module, the collect_project result (with the
+    bundleCounts entry that bundling.prepare adds) and the prepare result. Test classes
+    that only read the collected sources share these; a test that edits sources works
+    on its own project copy instead. Callers must not modify the returned dicts.
+    """
+    import project
+    builder = project.builder_module()
+    source = builder.collect_project(project.ROOT)
+    packed = builder.bundling.prepare(source, builder.FOLDERS)
+    return builder, source, packed
 
 
 def table(lua, value):

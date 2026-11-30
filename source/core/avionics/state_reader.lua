@@ -217,7 +217,7 @@ local function network()
             end
         end
         local timer=os.startTimer(.2)
-        local event,a,b,c,d=os.pullEventRaw()
+        local event,a,b,_,d=os.pullEventRaw()
         pcall(os.cancelTimer,timer)
         if event=="modem_message" and a==side and b==Wire.STATE_CHANNEL and type(d)=="table" and d.kind=="state_update" then
             -- Core's web update asks this state reader to update itself

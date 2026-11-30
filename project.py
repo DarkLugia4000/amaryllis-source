@@ -12,7 +12,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 HOME = ROOT / "disk-builder"
 SUITES = ("tests.test_builder", "tests.test_state", "tests.test_displays", "tests.test_flight", "tests.test_route_guidance", "tests.test_propulsion_model",
-          "tests.test_installer", "tests.test_release")
+          "tests.test_installer", "tests.test_release", "tests.test_tuning_import")
+# project.py test --quick: display rendering, source quoting/readability and the
+# repository's compile, bundle round-trip and payload-layout checks. Worker integration
+# runs (tests.test_release.WorkerRecoveryTests) are in the full suite only.
 QUICK_SUITES = ("tests.test_displays.InformationTests", "tests.test_displays.NavigatorGraphicsTests",
                 "tests.test_builder.QuotingTests", "tests.test_builder.ReadableSourceTests",
                 "tests.test_release.RepositoryTests")
@@ -375,6 +378,11 @@ def main():
     analysis.add_argument("--stall-seconds", type=float, default=20)
     release = commands.add_parser("build")
     release.add_argument("--output", type=Path, default=ROOT / "output/installers")
+    tuning = commands.add_parser("import-tuning", help="Preview vessel tuning imports; optionally apply, commit and push")
+    tuning.add_argument("--source", type=Path, required=True, help="Save, ComputerCraft computer directory, numeric core folder or core config.json")
+    tuning.add_argument("--apply", action="store_true", help="Back up and update shipped tuning locally")
+    tuning.add_argument("--push", action="store_true", help="Import, commit and push; requires a clean checkout and an upstream branch")
+    tuning.add_argument("--no-learning", action="store_true", help="Skip saved hover and level calibration")
     upgrade = commands.add_parser("update", help="Build project source and preview an existing-ship update")
     upgrade.add_argument("--target", type=Path, required=True, help="Target save or numeric core folder")
     upgrade.add_argument("--output", type=Path, default=ROOT / ".cache/updates", help="Temporary update workspace parent")
@@ -397,6 +405,12 @@ def main():
         print(json.dumps({"rows": report["rows"], "output": str(args.output)}))
     elif args.command == "build":
         build(args.output)
+    elif args.command == "import-tuning":
+        from tools.tuning_import import run
+        try:
+            run(ROOT, args.source, args.apply, args.push, not args.no_learning)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
     elif args.command == "update":
         plan = update(args.target, args.output, args.backup, args.apply)
         plan.close()

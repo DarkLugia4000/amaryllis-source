@@ -412,6 +412,238 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
         self.assertEqual(second[0]['mode'], 'ALIGN')
         self.assertLess(second[0]['speed'], 2.5, 'she slows for the pivot')
 
+    def wait_and_continue(self, entries, *, choose=None, stops=None, wait_seconds=60, seconds=2400):
+        """Fly a route that stops at waypoints; continue each wait after wait_seconds.
+
+        choose(sim, at) returns True on the step that should mark every upcoming
+        waypoint before the last to stop; stops lists route indexes marked before
+        take-off; with neither, every waypoint before the last stops from the start. Returns the sim, its log, the
+        log messages and one record per continue (time, waypoint index, anchor
+        state before and after, continueRoute's result).
+        """
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, entries, snapshots=True)
+        # The autopilot logs only through a Lua function, so collect messages in Lua.
+        sim.lua.execute("LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end")
+        choice = sim.lua.eval('function(index) return SIM.ap:setWaypointStop(true,index) end')
+        last = len(entries)
+        for index in stops if stops is not None else (range(1, last) if choose is None else ()):
+            self.assertTrue(choice(index)[0])
+        resume = sim.lua.eval('function(at) return SIM.ap:continueRoute(SIM.io,SIM.controls,at) end')
+        anchor = sim.lua.eval("""function()
+            local a=SIM.io.positionAnchor
+            if not a then return false end
+            return a.active,a.point and a.point.x,a.point and a.point.z end""")
+        continues, waiting_since, chosen = [], {}, [choose is None]
+
+        step = plant.step
+
+        def hooked(*args):
+            at = (len(sim.log) + 1) * sim.dt
+            ap = sim.ap
+            if not chosen[0] and choose(sim, at):
+                for index in range(ap.route.index, last):
+                    self.assertTrue(choice(index)[0])
+                chosen[0] = True
+            if ap.active and ap.state == 'WAITING':
+                index = ap.route.index
+                since = waiting_since.setdefault(index, at)
+                if at - since >= wait_seconds:
+                    before = tuple(anchor())
+                    result = tuple(resume(at))
+                    continues.append(dict(t=at, index=index, before=before, after=tuple(anchor()), result=result))
+            return step(*args)
+        plant.step = hooked
+        log = sim.run(seconds)
+        return sim, log, list(sim.lua.globals().LOGS.values()), continues
+
+    def test_stop_and_wait_holds_at_waypoint_until_continued(self):
+        # A 20 degree turn is normally flown through (test_gentle_waypoint_turns_fly_through).
+        r = math.radians(20)
+        entries = [(2000, 0, 10), (2000 + 2000 * math.cos(r), 2000 * math.sin(r), 10)]
+        sim, log, messages, continues = self.wait_and_continue(entries)
+        waiting = [row for row in log if row['state'] == 'WAITING']
+        self.assertTrue(waiting, 'she waits at the first waypoint')
+        self.assertEqual({row['index'] for row in waiting}, {1}, 'the wait keeps the reached waypoint current')
+        self.assertEqual({row['displayState'] for row in waiting}, {'WAITING'})
+        self.assertEqual({row['target'] for row in waiting}, {0.0}, 'route guidance sends no demand while waiting')
+        first = waiting[0]
+        self.assertLessEqual(math.hypot(first['x'] - 2000, first['z']), 12 + 1, 'the wait starts within the arrival radius')
+        self.assertLess(waiting[-1]['speed'], 1.0)
+        self.assertIn('Core autopilot: WAYPOINT WP1; WAITING FOR CONTINUE', messages)
+        # One continue, after the 60 s wait, from the anchor on the waypoint.
+        self.assertEqual(len(continues), 1, continues)
+        resumed = continues[0]
+        self.assertEqual(resumed['result'], (True, 'CONTINUING TO WP2'))
+        self.assertEqual(resumed['before'], (True, 2000, 0), 'the anchor holds her on the waypoint')
+        self.assertFalse(resumed['after'][0], 'continue releases the anchor')
+        self.assertGreaterEqual(resumed['t'] - first['t'], 60)
+        after = [row for row in log if row['t'] >= resumed['t']]
+        self.assertEqual((after[0]['index'], after[0]['mode']), (2, 'ALIGN'), 'she aligns for the next leg')
+        self.assertNotIn('WAITING', {row['state'] for row in after})
+        self.assertTrue(self.anchor_handover(log), log[-1])
+
+    def test_stop_chosen_too_late_flies_through_and_stops_at_the_next(self):
+        # A 5 degree turn starts about 90 blocks before WP1, inside the 146-block glide
+        # from 10 b/s: chosen 120 blocks out, the stop applies from WP2.
+        r1, r2 = math.radians(5), math.radians(25)
+        wp2 = (2000 + 2000 * math.cos(r1), 2000 * math.sin(r1))
+        entries = [(2000, 0, 10), (*wp2, 10), (wp2[0] + 2000 * math.cos(r2), wp2[1] + 2000 * math.sin(r2), 10)]
+
+        def choose(sim, at):
+            return sim.ap.route.index == 1 and math.hypot(sim.plant.x - 2000, sim.plant.z) < 120
+        sim, log, messages, continues = self.wait_and_continue(entries, choose=choose, seconds=3000)
+        self.assertIn('Core autopilot: STOP AT WP1 CHOSEN TOO LATE TO STOP; FLYING THROUGH', messages)
+        second = [row for row in log if row['index'] == 2]
+        self.assertGreater(second[0]['speed'], 5, 'she keeps way on through WP1')
+        self.assertNotIn('ALIGN', {row['mode'] for row in second if row['t'] < continues[0]['t']})
+        self.assertEqual([c['index'] for c in continues], [2], 'the only wait is at WP2')
+        self.assertEqual(continues[0]['before'][:1], (True,))
+        self.assertAlmostEqual(continues[0]['before'][1], wp2[0], places=6)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+
+    def test_only_waypoints_marked_to_stop_wait(self):
+        # Three gentle turns; only WP2 is marked. WP1 and WP3 are flown through.
+        legs = [(2000, 0), (2000, 20), (2000, 40), (2000, 60)]
+        entries, x, z = [], 0.0, 0.0
+        for length, angle in legs:
+            x += length * math.cos(math.radians(angle)); z += length * math.sin(math.radians(angle))
+            entries.append((x, z, 10))
+        sim, log, messages, continues = self.wait_and_continue(entries, stops=[2], seconds=4000)
+        self.assertEqual([c['index'] for c in continues], [2])
+        self.assertEqual({row['index'] for row in log if row['state'] == 'WAITING'}, {2})
+        third = [row for row in log if row['index'] == 3]
+        self.assertEqual(third[0]['mode'], 'ALIGN', 'after CONTINUE')
+        fourth = [row for row in log if row['index'] == 4]
+        self.assertGreater(fourth[0]['speed'], 5, 'WP3 is flown through')
+        self.assertTrue(self.anchor_handover(log), log[-1])
+
+    def test_direct_to_skips_ahead_from_cruise(self):
+        entries = [(2000, 0, 10), (2000, 1500, 10), (4000, 0, 10)]
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, entries)
+        direct = sim.lua.eval('function(at) return SIM.ap:directTo(SIM.io,SIM.controls,at,3) end')
+        sent = []
+        step = plant.step
+
+        def hooked(*args):
+            at = (len(sim.log) + 1) * sim.dt
+            if not sent and at >= 120:
+                sent.append((at, tuple(direct(at)), plant.speed))
+            return step(*args)
+        plant.step = hooked
+        log = sim.run(2400)
+        at, result, speed = sent[0]
+        self.assertEqual(result, (True, 'DIRECT TO WP3'))
+        self.assertGreater(speed, 5, 'sent while cruising')
+        self.assertNotIn(2, {row['index'] for row in log}, 'WP2 is skipped')
+        after = [row for row in log if row['t'] >= at]
+        self.assertEqual((after[0]['index'], after[0]['mode']), (3, 'ALIGN'))
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        self.assertLess(math.hypot(log[-1]['x'] - 4000, log[-1]['z']), 13)
+
+    def test_waiting_survives_reboot_and_anchor_release_ends_the_route(self):
+        self.lua().execute("""
+local function waitingAtFirst()
+ local ap=course_fixture(90,0,0,{{2000,0,10},{4000,500,10}})
+ assert(ap:setWaypointStop(true,1))
+ sim_step(.5,0,0,90,0,0)
+ ap.course.mode='TRACK';ap.state='CRUISE'
+ assert(sim_step(1,1995,2,90,0,0))
+ assert(ap.active and ap.state=='WAITING' and ap.route.waiting==true and ap.route.index==1)
+ local anchor=SIM.io.positionAnchor
+ assert(anchor.active and anchor.point.x==2000 and anchor.point.z==0)
+ assert(ap:snapshot(SIM.io,SIM.controls,1).state=='WAITING')
+ return ap
+end
+
+-- Reboot without and with the anchor restored: the restored route waits at WP1.
+for _,anchorRestored in ipairs({false,true}) do
+ local ap=waitingAtFirst()
+ local saved=ap:checkpoint()
+ assert(saved.route.waiting==true and saved.route.entries[1].stop==true and saved.route.entries[2].stop==nil)
+ local again=AP.new(SIM.io.config)
+ assert(again:restore(saved))
+ SIM.ap=again;SIM.io.autopilot=again
+ if not anchorRestored then SIM.io.positionAnchor=nil end
+ assert(sim_step(2,1996,2,90,0,0))
+ assert(again.state=='WAITING' and again.route.index==1)
+ assert(SIM.io.positionAnchor.active and SIM.io.positionAnchor.point.x==2000)
+ local ok,why=again:continueRoute(SIM.io,SIM.controls,3)
+ assert(ok and why=='CONTINUING TO WP2' and again.route.index==2 and again.state=='ALIGN')
+ assert(not SIM.io.positionAnchor.active and again.route.waiting==nil)
+ assert(not again:continueRoute(SIM.io,SIM.controls,3),'continue only while waiting')
+end
+
+-- The pilot releases the anchor during the wait: the route ends, nothing re-anchors.
+local ap=waitingAtFirst()
+SIM.io.positionAnchor:cancel(SIM.controls)
+assert(sim_step(2,1996,2,90,0,0))
+assert(not ap.active and ap.reason=='ANCHOR RELEASED WHILE WAITING AT WP1')
+assert(not SIM.io.positionAnchor.active)
+
+-- Checkpoint validation: the choice is a boolean, and a wait needs a next waypoint.
+local saved=waitingAtFirst():checkpoint()
+local function restores(change) local c=clone(saved);change(c);return AP.new(SIM.io.config):restore(c) end
+assert(restores(function() end))
+assert(not restores(function(c) c.route.entries[1].stop='yes' end))
+assert(not restores(function(c) c.route.waiting=false end))
+assert(not restores(function(c) c.route.index=2 end),'no wait at the last waypoint')
+
+-- Per-waypoint choices: upcoming waypoints before the last only.
+local ap=course_fixture(90,0,0,{{2000,0,10},{4000,0,10},{6000,0,10},{8000,0,10}})
+for i=1,4 do assert(ap.route.entries[i].stop==nil,'a new route flies through every waypoint') end
+assert(not ap:setWaypointStop('yes',2))
+assert(not ap:setWaypointStop(true),'a waypoint index is required')
+assert(ap:setWaypointStop(true,2) and ap.route.entries[2].stop==true and ap.route.entries[1].stop==nil)
+assert(not ap:setWaypointStop(true,4),'the last waypoint always ends on the anchor')
+assert(not ap:setWaypointStop(true,1.5) and not ap:setWaypointStop(true,0))
+ap.route.index=2
+assert(not ap:setWaypointStop(true,1),'a passed waypoint cannot change')
+assert(ap:setWaypointStop(false,2) and ap.route.entries[2].stop==false)
+-- Choices belong to the route: the next route starts with none, from the saved playlist.
+ap:cancel(SIM.io,SIM.controls,'TEST')
+assert(ap:engage(SIM.io,SIM.controls,5,true) and ap.route.entries[2].stop==nil)
+assert(ap.playlist[2].stop==nil,'the saved playlist is not marked')
+ap:cancel(SIM.io,SIM.controls,'TEST')
+ap.draft=ap.playlist[1]
+assert(ap:engage(SIM.io,SIM.controls,6) and ap.route.entries[1].stop==nil,'single destinations never wait')
+
+-- DIRECT TO: any other waypoint, from her present position, re-aligning.
+local ap=course_fixture(90,0,0,{{2000,0,10},{4000,500,10},{6000,0,10}})
+sim_step(.5,0,0,90,0,0)
+ap.course.mode='TRACK';ap.state='CRUISE';ap.course.stopIndex=1
+sample(SIM.io,1,300,20,90,10,0)
+assert(not ap:directTo(SIM.io,SIM.controls,1,1),'not the current waypoint')
+assert(not ap:directTo(SIM.io,SIM.controls,1,4) and not ap:directTo(SIM.io,SIM.controls,1,'2'))
+local ok,why=ap:directTo(SIM.io,SIM.controls,1,3)
+assert(ok and why=='DIRECT TO WP3' and ap.route.index==3 and ap.state=='ALIGN')
+assert(ap.start.x==300 and ap.start.z==20 and ap.course.stopIndex==nil)
+assert(ap:directTo(SIM.io,SIM.controls,1,1) and ap.route.index==1,'earlier waypoints too')
+-- From a wait: the anchor is released and the wait ends.
+local ap=waitingAtFirst()
+local ok,why=ap:directTo(SIM.io,SIM.controls,2,2)
+assert(ok and ap.route.index==2 and ap.route.waiting==nil and not SIM.io.positionAnchor.active and ap.state=='ALIGN')
+
+-- Core's operator actions reach the autopilot through Flight:request.
+local ap=waitingAtFirst()
+local F=require('avionics.flight').new(SIM.io.config);F.controls=SIM.controls
+assert(F:request(SIM.io,{type='ap_waypoint_stop',index=1,stop=false},2) and ap.route.entries[1].stop==false)
+assert(not F:request(SIM.io,{type='ap_waypoint_stop',stop=true},2),'no route-wide choice')
+assert(not F:request(SIM.io,{type='ap_waypoint_stop',stop='no'},2))
+assert(not F:request(SIM.io,{type='ap_waypoint_stop',index=2,stop=true},2),'the last waypoint cannot stop')
+F.emergencyLiftLatched=true
+assert(select(2,F:request(SIM.io,{type='ap_continue'},2))=='SYSTEMS OPERATION IN PROGRESS' and ap.route.waiting)
+F.emergencyLiftLatched=nil
+local ok,why=F:request(SIM.io,{type='ap_continue'},2)
+assert(ok and why=='CONTINUING TO WP2' and ap.route.index==2)
+assert(select(2,F:request(SIM.io,{type='ap_continue'},2))=='NOT WAITING AT A WAYPOINT')
+F.emergencyLiftLatched=true
+assert(select(2,F:request(SIM.io,{type='ap_direct',index=1},2))=='SYSTEMS OPERATION IN PROGRESS' and ap.route.index==2)
+F.emergencyLiftLatched=nil
+assert(F:request(SIM.io,{type='ap_direct',index=1},2) and ap.route.index==1)
+""")
+
     def test_short_outage_resumes_tracking_and_long_outage_realigns(self):
         short_sim, short = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 153))
         modes = [r['mode'] for r in short if r['t'] > 153 and r['mode']]
@@ -570,7 +802,7 @@ class NavigatorPhaseTests(unittest.TestCase):
                 return sum(f.rows[34][x] == purple for x in range(5 + i * 84 + 12, 5 + i * 84 + 72)) > 20
             return [i for i in range(4) if filled(i)]
         expected = {'ALIGN': [0], 'ACCEL': [1], 'CRUISE': [1],
-                    'DECEL': [2], 'ARRIVAL': [3], 'ARRIVED': [3], 'RETRYING (2)': []}
+                    'DECEL': [2], 'ARRIVAL': [3], 'ARRIVED': [3], 'WAITING': [3], 'RETRYING (2)': []}
         for state, chevrons in expected.items():
             with self.subTest(state=state):
                 self.assertEqual(lit(state), chevrons)

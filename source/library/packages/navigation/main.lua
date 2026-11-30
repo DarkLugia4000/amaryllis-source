@@ -138,11 +138,13 @@ local priority={emergency_kill_lift=true,systems_stop=true,systems_stop_confirm=
 local shortLife={emergency_kill_lift=true,disarm_lift_kill=true,restart_systems=true,
     start_systems=true,recover_systems=true,level_reset=true,systems_stop=true,systems_stop_confirm=true,
     maintenance_confirm=true,maintenance_override=true,tuning_confirm=true,altitude_engage=true,
-    anchor_engage=true,ap_engage=true,ap_saved_engage=true,ap_route_engage=true,propulsion_enable=true,ap_current=true,ap_route_new=true,destination_save=true}
+    anchor_engage=true,ap_engage=true,ap_saved_engage=true,ap_route_engage=true,ap_continue=true,ap_direct=true,propulsion_enable=true,ap_current=true,ap_route_new=true,destination_save=true}
 local function coalesceKey(action)
     if action.type=="setting_update" and type(action.key)=="string" then return "setting:"..action.key end
     if action.type=="cockpit_mode" and type(action.axis)=="string" then return "mode:"..action.axis end
     if action.type=="destination_select" then return "destination_select" end
+    -- One pending choice per waypoint; a newer one replaces it.
+    if action.type=="ap_waypoint_stop" then return "ap_waypoint_stop:"..tostring(action.index) end
 end
 function Requests.new(coreId,protocol,boot,timeout)
     return setmetatable({coreId=coreId,protocol=protocol,boot=boot,timeout=timeout,

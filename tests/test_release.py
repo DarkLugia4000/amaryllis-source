@@ -27,6 +27,8 @@ class ProjectReleaseTests(unittest.TestCase):
         cls.output = cls.work / "releases"
         cls.output.mkdir()
         cls.media_parent, cls.report = b.build(ROOT, cls.output)
+        # Built on first use inside this class's work folder; see edited_release().
+        cls._edited_release = None
         cls.media, cls.release, cls.groups = u.read_media(cls.media_parent)
         cls.seed = cls.work / "seed/computercraft/computer"
         cls.seed.mkdir(parents=True)
@@ -91,6 +93,27 @@ class ProjectReleaseTests(unittest.TestCase):
         root = self.work / name
         shutil.copytree(ROOT / "source", root / "source")
         return root
+
+    # Appended to pid.lua by edited_release(); every role that bundles core avionics
+    # carries it, so a test can find it in installed files.
+    EDITED_MARKER = b"\n-- Project-source authority integration marker.\n"
+
+    @classmethod
+    def edited_release(cls):
+        """Build, once per class, a release from a project copy whose pid.lua ends with EDITED_MARKER.
+
+        Produces (media_parent, report) of b.build. The tests that use it only read the
+        release; preview, apply and restore write to each test's own target copy and
+        backup folder, so one build serves them all. setUpClass clears it, so a new work
+        folder gets a new build.
+        """
+        if cls._edited_release is None:
+            root = cls.work / "edited"
+            shutil.copytree(ROOT / "source", root / "source")
+            path = root / "source/core/avionics/pid.lua"
+            path.write_bytes(path.read_bytes() + cls.EDITED_MARKER)
+            cls._edited_release = b.build(root, cls.output)
+        return cls._edited_release
 
     def test_shared_source_edits_reach_every_mapped_role(self):
         """Edit each canonical shared file once and verify every mapped role package receives it, and no other."""
@@ -157,11 +180,8 @@ class ProjectReleaseTests(unittest.TestCase):
 
     def test_edited_project_code_changes_media_without_reading_installed_code(self):
         """Verify a maintained Lua edit reaches the bundled installer and changes its identity."""
-        root = self.project_copy("edited")
-        path = root / "source/core/avionics/pid.lua"
-        marker = b"\n-- Project-source authority integration marker.\n"
-        path.write_bytes(path.read_bytes() + marker)
-        release, report = b.build(root, self.output)
+        marker = self.EDITED_MARKER
+        release, report = self.edited_release()
         _, manifest, groups = u.read_media(release)
         self.assertNotEqual(manifest["releaseId"], self.release["releaseId"])
         self.assertNotEqual(report["source"]["sourceTreeSHA256"], self.report["source"]["sourceTreeSHA256"])
@@ -220,11 +240,8 @@ class ProjectReleaseTests(unittest.TestCase):
 
     def test_live_update_tolerates_files_running_computers_rewrite(self):
         """A running ship rewrites its status and data files between preview and apply; the update still succeeds."""
-        root = self.project_copy("live")
-        path = root / "source/core/avionics/pid.lua"
-        marker = b"\n-- Live update integration marker.\n"
-        path.write_bytes(path.read_bytes() + marker)
-        release, _ = b.build(root, self.output)
+        marker = self.EDITED_MARKER
+        release, _ = self.edited_release()
         computers = self.work / "live-target/computercraft/computer"
         shutil.copytree(self.seed, computers)
         core = computers / "600"
@@ -249,8 +266,9 @@ class ProjectReleaseTests(unittest.TestCase):
 
     def test_edit_during_preview_names_the_changed_file(self):
         """A real program or settings edit after preview still stops the update and says which file."""
-        root = self.project_copy("drift")
-        release, _ = b.build(root, self.output)
+        # The class release is built from unedited source; the edit under test is to
+        # the target computer after preview.
+        release = self.media_parent
         computers = self.work / "drift-target/computercraft/computer"
         shutil.copytree(self.seed, computers)
         core = computers / "600"
@@ -622,15 +640,13 @@ class WorldLockTests(unittest.TestCase):
 import json
 import unittest
 import project
-from tests.test_builder import LuaRuntime, table
+from tests.test_builder import LuaRuntime, collected_checkout, table
 
 class RepositoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        """Collect current maintained sources from the project checkout."""
-        cls.builder = project.builder_module()
-        cls.source = cls.builder.collect_project(project.ROOT)
-        cls.packed = cls.builder.bundling.prepare(cls.source, cls.builder.FOLDERS)
+        """Share the current maintained sources collected from the project checkout."""
+        cls.builder, cls.source, cls.packed = collected_checkout()
 
     def test_current_sources_compile_and_roundtrip(self):
         """Compile editable sources and verify their exact bundled recovery."""
@@ -663,6 +679,17 @@ class RepositoryTests(unittest.TestCase):
         for role, count in self.packed["bundleCounts"].items():
             if role not in ("core", "state"):
                 self.assertEqual(count["after"], 3)
+
+class WorkerRecoveryTests(unittest.TestCase):
+    """Run maintained chamber and propulsion workers through probe, rundown, lease and session-gap recovery.
+
+    These are integration runs of whole worker programs with simulated hardware, kept
+    apart from RepositoryTests so the quick suite holds only source and package checks.
+    """
+    @classmethod
+    def setUpClass(cls):
+        """Share the current maintained sources collected from the project checkout."""
+        cls.builder, cls.source, cls.packed = collected_checkout()
 
     def chamber_idle_runtime(self, quadrant, bundled=False):
         """Load a maintained chamber worker with controllable sampled hardware and probe outcomes."""

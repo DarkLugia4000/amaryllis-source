@@ -289,7 +289,26 @@ For a route with several stops, use **NAVIGATION → ADVANCED → WAYPOINT ROUTE
 waypoint adds one at the vessel's current position and saves it as a saved
 destination. **MOVE** reorders the selected waypoint with the arrows beside the
 list, then **CONFIRM**. **START ROUTE** engages AP along the route. Gentle turns
-are flown through on an arc; turns above 90 degrees stop and turn in place. If
+are flown through on an arc; turns above 90 degrees stop and turn in place.
+
+While a route runs, touch **WAYPOINT n/m** on the navigation screen to open the
+**ROUTE** page; **< BACK** returns. Each waypoint has a row with its remaining
+distance and time at its cruise speed (waits and turns not included); passed
+waypoints are gray and the current one is purple with **>**. **AT WP** on each
+upcoming waypoint before the last is a button showing its choice: play for fly
+through (every waypoint starts this way), pause on a white fill for stop and
+wait. Touching it switches. At a pause
+waypoint she glides to a stop and the anchor holds her there (**AP -
+WAITING**); **CONTINUE** releases the anchor and flies the next leg. Marked too
+late to stop, she flies through that waypoint. Touch a row, then **DIRECT TO**
+to fly straight to that waypoint (earlier or later) from where she is; she
+re-aligns first, and waypoints in between are skipped. **DETAILS** shows the
+selected waypoint's X and Z, altitude and selected speed (the current waypoint's
+when no row is selected); **CLOSE** or a touch outside closes it. While she waits, **CANCEL AP** ends the route
+and leaves the anchor holding her; releasing the anchor ends the route and
+returns the levers.
+
+If
 **ENGAGE AP**, **START ROUTE** or **GO TO** is unavailable, touching it shows a
 short reason on the button for 3 seconds, for example **RELEASE ANCHOR** while
 the anchor holds position.

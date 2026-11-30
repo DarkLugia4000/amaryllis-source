@@ -32,15 +32,16 @@ correction and the laterals only trim a steady drift.
 | TRACK | `ACCEL`, `CRUISE` or `DECEL` | selected speed | Steer along the leg; the speed request rises, holds or falls. |
 | FINAL (recorded `ap_guidance_mode`) | `DECEL` | selected speed | Gliding in to the destination or a pivot waypoint below `final_hold_speed`: heading holds the leg direction and the lateral drives close the offset. |
 | Anchor hand-over | `ARRIVAL`, then reported `ARRIVED` | anchor | The anchor brakes and translates to the destination; reported arrival requires the destination anchor to settle. |
+| Wait at a waypoint | `WAITING` | anchor | Stop-and-wait routes only: the anchor holds her on an intermediate waypoint until the pilot continues (see Waypoints). |
 
 The navigator's phase bar shows ALIGN › ACCEL/CRUISE › DECEL/FINAL › ARRIVAL. The
 third chevron and every AP status display (navigator header, heading displays,
 remote AP) read FINAL during final approach. They all show the AP snapshot's
 `displayState` (`AP:displayState`), which replaces DECEL with FINAL; the
-reported `state` stays DECEL. Model 1's
-ACQ and CAPTURE appear as ALIGN.
+reported `state` stays DECEL. WAITING lights ARRIVAL.
 
-ALIGN runs at engagement, after a sharp-turn waypoint, after a suspension
+ALIGN runs at engagement, after a sharp-turn waypoint, after CONTINUE from a
+waiting waypoint, after a suspension
 longer than `resume_seconds`, and when the heading error exceeds
 `realign_heading_deg` below 2 b/s. A suspension of up to `resume_seconds`
 resumes TRACK with the speed request restarting from measured speed.
@@ -192,6 +193,30 @@ For an intermediate waypoint the turn angle between the legs decides:
   turn started and she overshot the new leg.
 - **Stop and pivot**, when the angle exceeds `pivot_angle_deg` or the capped
   turn speed falls below `crawl_speed`: brake to the waypoint, ALIGN, continue.
+- **Stop and wait**, on an intermediate waypoint whose `entry.stop` is set
+  (navigator ROUTE page, opened from WAYPOINT n/m: the row's AT WP button set to pause; action
+  `ap_waypoint_stop` with `index`, `AP:setWaypointStop`). A new route starts with
+  every waypoint flown through. The turn plan becomes a pivot, so she glides to final
+  approach speed at the arrival radius as for a destination. Inside the radius
+  `route.waiting` is set and `R.wait` engages the anchor on the waypoint and
+  returns the pilot's controls, which the anchor replaces with its hold (the
+  anchor runs after route guidance in `Thrust:update`). State is WAITING; the
+  route index stays on the reached waypoint. CONTINUE on the ROUTE page
+  (`ap_continue`,
+  `AP:continueRoute`) releases the anchor without the neutral-lever latch,
+  advances the index, starts the next leg at her position and ALIGNs.
+  The choice applies to a waypoint while the glide from her present speed
+  still fits before the arrival radius, and is then kept for that waypoint;
+  chosen later, she flies through it (logged as CHOSEN TOO LATE) and stops at
+  the next. The checkpoint keeps each `entry.stop` and `waiting`, so after a
+  reboot or a suspension she resumes waiting and re-engages the anchor if it
+  was not restored. An anchor that goes off during the wait was released by
+  the pilot: the route ends (`ANCHOR RELEASED WHILE WAITING AT ...`). CANCEL AP
+  during the wait ends the route and leaves the anchor holding.
+- **Direct to.** DIRECT TO on the ROUTE page (`ap_direct`, `AP:directTo`) makes
+  any other waypoint current, earlier or later, from her present position: a
+  wait's anchor is released, the leg starts where she is and she ALIGNs as after
+  a long telemetry outage (primaries idle). Skipped waypoints keep their entries.
 
 At 10 b/s and 0.6 deg/s the radius is about 950 blocks, so a 60 degree turn
 starts about 550 blocks before the waypoint.
@@ -264,6 +289,10 @@ cascade. Results with the defaults:
 | 20 degree fly-through, 6–28 b/s | 1.6–7 blocks after the arc (10 degrees: 2.6–11) |
 | Short legs (turn speed below cruise), 20–60 degrees | 1.4–12 blocks; speed held at the turn speed on the arc |
 | 120 degree waypoint | stops and pivots |
+| 20 degree waypoint, stop and wait, 10 b/s | glides in from 156 blocks out; WAITING from 11.9 blocks at 0.24 b/s; after CONTINUE, ALIGN and the next leg |
+| Stop chosen 120 blocks before a 5 degree waypoint at 10 b/s | flies through it; waits at the next |
+| Four legs, only WP2 marked STOP | flies through WP1 and WP3; waits at WP2 |
+| DIRECT TO WP3 at 120 s while cruising to WP1 | ALIGN, WP2 skipped, anchors within 13 blocks of WP3 |
 | 3 s / 15 s telemetry outage | resumes tracking / re-aligns |
 
 These check guidance logic against an approximate plant, not physical flight.
@@ -281,16 +310,20 @@ Record each run on a debug disk.
 4. **Three-waypoint route with a 30–60 degree turn and a 120 degree turn.**
    Expect a fly-through arc on the first (source TURN before it) and a stop
    and pivot on the second.
-5. **Full-demand turns at cruise**, a few seconds each way, to measure yaw rate
+5. **Stop and wait** on the route from run 4, one waypoint marked STOP. Expect
+   a glide to it (source ARRIVAL), WAITING with the anchor settling on the
+   waypoint, and after CONTINUE an ALIGN for the next leg. Then DIRECT TO the
+   last waypoint from cruise: ALIGN, then tracking to it.
+6. **Full-demand turns at cruise**, a few seconds each way, to measure yaw rate
    at speed. Recorded data above 5 b/s is thin.
-6. **Selected-zero stops from 5, 10 and 15 b/s.** All recorded hard stops start
+7. **Selected-zero stops from 5, 10 and 15 b/s.** All recorded hard stops start
    at 25–29 b/s; these confirm the braking margin behind `glide_deceleration`
    at approach speeds.
-7. **Final approach:** on runs 1 and 2, `ap_guidance_mode` turns FINAL below
+8. **Final approach:** on runs 1 and 2, `ap_guidance_mode` turns FINAL below
    6 b/s, `heading_error` stays within a few degrees, `lateral_demand` follows
    `ap_lateral_demand` (yaw is not taking the laterals) and `cross_track` shrinks
    or holds until hand-over.
-8. **Glide check:** on runs 1 and 2, compare `forward_speed` with
+9. **Glide check:** on runs 1 and 2, compare `forward_speed` with
    `ap_speed_limit` while the source is ARRIVAL. She should follow the profile
    within about 0.5 b/s and reach the radius near `final_approach_speed`.
 
