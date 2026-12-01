@@ -151,11 +151,13 @@ local function validPath(path)
         and (path:match("^/avionics/") or path:match("^/packages/") or
             path:match("^/installer/") or path=="/startup.lua" or path=="/installer.lua")
 end
-function Setup.load(media)
-    local release=readJSON(fs.combine(media,"release.json"))
-    assert(release.schemaVersion==1 and type(release.releaseId)=="string","Unsupported release")
+function Setup.checkRelease(release)
+    assert(type(release)=="table" and release.schemaVersion==1 and type(release.releaseId)=="string","Unsupported release")
     assert(type(release.core)=="table" and type(release.bootstrap)=="table" and type(release.roles)=="table","Incomplete release")
     return release
+end
+function Setup.load(media)
+    return Setup.checkRelease(readJSON(fs.combine(media,"release.json")))
 end
 -- Summary: Read one release object, from the disk or through Setup.readObject, and verify it.
 local function payload(media,entry)
@@ -1073,22 +1075,19 @@ local function mergeSettings(defaults,stored)
     return result
 end
 Setup.mergeSettings=mergeSettings
--- Web update of an installed core or state reader, run with core's runtime
--- stopped. Every payload of the new release is downloaded and checked against
--- release.json before any file changes. Then the programs are replaced,
--- /avionics/config.json is merged (stored settings kept, new settings get their
--- defaults), learned calibration files that already exist are kept, and the
--- startup program is written last, to options.startup when given (core's
--- update writes it beside the update's boot program). options.beforeWrite runs
--- once, after every check and before the first file changes, so the caller can
--- record that the old programs are no longer intact. Finally the installation
--- record names the new release. Running it again on the same release rewrites
--- the same files, so an interrupted update can simply be repeated.
--- Summary: Replace an installed core or state reader's programs from a web release, keeping settings and calibration.
-function Setup.updateInstalled(media,release,role,id,options)
-    options=options or {}
+-- Inputs: media (release folder, or nil when Setup.readObject supplies the
+-- objects), the new release, the role ("core" or "state") and this computer's ID.
+-- Reads the installation record, which must name this role and ID as
+-- installed. Every payload object is read and checked against release.json.
+-- /avionics/config.json is merged: stored settings are kept and settings new
+-- to the release get their defaults, with this computer's identity enforced.
+-- Learned calibration files that already exist are left out (they are kept).
+-- Returns {files={{path,data}...} in release order, /startup.lua excluded,
+-- startup=new /startup.lua bytes or nil, journal=new installation record JSON,
+-- journalPath="/amaryllis-install.json"}. Writes nothing.
+-- Summary: Inputs: media (release folder, or nil when Setup.readObject supplies the objects), the new release, the role ("core" or "state") and this computer's ID. Reads the installation record, which must name this role and ID as installed. Every payload object is read and checked against release.json. /avionics/config.json is merged: stored settings are kept and settings new to the release get their defaults, with this computer's identity enforced. Learned calibration files that already exist are left out (they are kept). Returns {files={{path,data}...} in release order, /startup.lua excluded, startup=new /startup.lua bytes or nil, journal=new installation record JSON, journalPath="/amaryllis-install.json"}. Writes nothing.
+function Setup.updatePlan(media,release,role,id)
     assert(role=="core" or role=="state","Only core and the state reader update their own programs")
-    assert(not os.__amaryllisFleetRegistry,"Close core's runtime before updating")
     local journalPath="/amaryllis-install.json"
     assert(recordExists(journalPath),"This computer has no installation record")
     local journal=readJSON(journalPath)
@@ -1096,18 +1095,13 @@ function Setup.updateInstalled(media,release,role,id,options)
         "This computer's installation record does not match an installed "..title(role))
     local entries=role=="core" and coreEntries(media,release) or release.state
     assert(type(entries)=="table","Role payload missing from release")
-    local data,total,largest={},16384,0
+    local data={}
     for _,entry in ipairs(entries) do
         assert(validPath(entry.path),"Unsafe installation path")
         if not (entry.defaultsOnly==true and fs.exists(entry.path)) then
             data[entry.path]=payload(media,entry)
-            local oldBytes=fs.exists(entry.path) and fs.getSize(entry.path) or 0
-            total=total+math.max(0,entry.bytes-oldBytes)+512
-            largest=math.max(largest,entry.bytes+512)
         end
     end
-    local free=fs.getFreeSpace("/")
-    assert(free=="unlimited" or (type(free)=="number" and free>=total+largest),"Not enough computer space for the update")
     local configPath="/avionics/config.json"
     if data[configPath] and fs.exists(configPath) then
         local defaults=assert(textutils.unserializeJSON(data[configPath]),"Invalid configuration in release")
@@ -1122,20 +1116,52 @@ function Setup.updateInstalled(media,release,role,id,options)
         end
         data[configPath]=textutils.serializeJSON(config)
     end
-    if options.beforeWrite then options.beforeWrite() end
+    local files={}
     for _,entry in ipairs(entries) do
-        if data[entry.path] and entry.path~="/startup.lua" then write(entry.path,data[entry.path]) end
+        if data[entry.path] and entry.path~="/startup.lua" then files[#files+1]={path=entry.path,data=data[entry.path]} end
     end
-    if data["/startup.lua"] then write(options.startup or "/startup.lua",data["/startup.lua"]) end
     journal.releaseId=release.releaseId;journal.source=release.source
-    json(journalPath,journal)
+    return {entries=entries,files=files,startup=data["/startup.lua"],
+        journal=textutils.serializeJSON(journal),journalPath=journalPath}
 end
--- Write core's deployment record for a web update: the same assignments and
+-- Web update of an installed core or state reader, run with core's runtime
+-- stopped, in place on the computer's own drive. Every payload of the new
+-- release is downloaded and checked (Setup.updatePlan) before any file
+-- changes. The free space must cover each file's growth plus 512 bytes per
+-- file, 16 KiB and one copy of the largest file. Then the programs are
+-- replaced, the startup program is written last, to options.startup when
+-- given (core's update writes it beside the update's boot program).
+-- options.beforeWrite runs once, after every check and before the first file
+-- changes, so the caller can record that the old programs are no longer
+-- intact. Finally the installation record names the new release. Running it
+-- again on the same release rewrites the same files, so an interrupted update
+-- can simply be repeated.
+-- Summary: Replace an installed core or state reader's programs from a web release, keeping settings and calibration.
+function Setup.updateInstalled(media,release,role,id,options)
+    options=options or {}
+    assert(not os.__amaryllisFleetRegistry,"Close core's runtime before updating")
+    local plan=Setup.updatePlan(media,release,role,id)
+    local total,largest=16384,0
+    local sized=plan.startup and {{path="/startup.lua",data=plan.startup}} or {}
+    for _,file in ipairs(plan.files) do sized[#sized+1]=file end
+    for _,file in ipairs(sized) do
+        local oldBytes=fs.exists(file.path) and fs.getSize(file.path) or 0
+        total=total+math.max(0,#file.data-oldBytes)+512
+        largest=math.max(largest,#file.data+512)
+    end
+    local free=fs.getFreeSpace("/")
+    assert(free=="unlimited" or (type(free)=="number" and free>=total+largest),"Not enough computer space for the update")
+    if options.beforeWrite then options.beforeWrite() end
+    for _,file in ipairs(plan.files) do write(file.path,file.data) end
+    if plan.startup then write(options.startup or "/startup.lua",plan.startup) end
+    write(plan.journalPath,plan.journal)
+end
+-- Build core's deployment record for a web update: the same assignments and
 -- import state, under the new release, with the previous release added to
 -- releaseHistory (newest first, at most 16). The new release must define the
--- same roles with the same labels as the ship's assignments.
--- Summary: Write core's assignments under the new release and add the previous release to the history.
-function Setup.carryDeployment(media,release,previous)
+-- same roles with the same labels as the ship's assignments. Returns the record.
+-- Summary: Build core's deployment record for a web update: the same assignments and import state, under the new release, with the previous release added to releaseHistory (newest first, at most 16). The new release must define the same roles with the same labels as the ship's assignments. Returns the record.
+function Setup.carriedDeployment(release,previous)
     assert(type(previous)=="table" and previous.schemaVersion==1 and previous.imported==true and
         type(previous.computers)=="table","Import core's assignments before updating from the web")
     for role,entry in pairs(release.roles) do
@@ -1153,6 +1179,10 @@ function Setup.carryDeployment(media,release,previous)
     end
     local state={schemaVersion=1,releaseId=release.releaseId,computers=clone(previous.computers),
         assignmentRevision=previous.assignmentRevision or 0,imported=true,releaseHistory=history}
+    return state
+end
+function Setup.carryDeployment(media,release,previous)
+    local state=Setup.carriedDeployment(release,previous)
     json(fs.combine(media,"deployment.json"),state)
     return state
 end

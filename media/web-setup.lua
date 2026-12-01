@@ -7,28 +7,36 @@
 --   packages from the same web release.
 --   Every other computer: finds core over rednet, takes core's release, lets
 --   you pick its role, registers with core, then installs its payload.
-local base=...
+-- base: the release address the loader found; command "update" (core's panel,
+-- Tools > Update core) goes straight to core's update.
+local base,command=...
 local PROTOCOL="amaryllis.setup.v1"
 local CORE_MEDIA="/installer/web"
 local NODE_MEDIA="/amaryllis-web"
 local INDEX="download.json"
-local RELEASE_FILES={"release.json","library.json","setup.lua","web-setup.lua"}
+-- update-recovery.lua runs core's update transaction (Recovery.prepare) and
+-- becomes core's recovery launcher while that transaction is open.
+local RELEASE_FILES={"release.json","library.json","setup.lua","web-setup.lua","update-recovery.lua"}
 -- Until import, core boots into this registration screen; its own startup is kept here.
 local CORE_STARTUP=CORE_MEDIA.."/core-startup.lua"
 -- Reset installation runs after a reboot into the registration screen, with core's runtime stopped.
 local RESET_MARKER=CORE_MEDIA.."/reset-pending.json"
 local REGISTRATION_STARTUP='assert(loadfile("/installer/web/web-setup.lua",nil,_ENV))()\n'
--- Web update of an installed ship. Core downloads the new release into
--- CORE_NEXT before it restarts, records the update in UPDATE_MARKER and keeps
--- its own startup program in UPDATE_STARTUP. Its boot program then runs the new
--- release's web setup (from CORE_NEXT, or from CORE_MEDIA once the folders are
--- swapped), which finishes the update and puts core's startup back.
+-- Earlier web update of an installed ship, finished here when an earlier
+-- release's web setup started it. That setup downloaded the new release into
+-- CORE_NEXT, recorded the update in UPDATE_MARKER and kept core's startup
+-- program in UPDATE_STARTUP. Its boot program runs the new release's web setup
+-- (from CORE_NEXT, or from CORE_MEDIA once the folders are swapped), which
+-- finishes the update and puts core's startup back. New updates run as a
+-- transaction through an update disk (update-recovery.lua).
 local CORE_NEXT="/installer/web-next"
 local UPDATE_MARKER="/installer/web-update.json"
 local UPDATE_STARTUP="/installer/web-update-startup.lua"
-local UPDATE_BOOT='local p="/installer/web-next/web-setup.lua"\n'..
-    'if not fs.exists(p) then p="/installer/web/web-setup.lua" end\n'..
-    'assert(loadfile(p,nil,_ENV))()\n'
+-- Update transaction (update-recovery.lua): its folder, record and the boot
+-- program /startup.lua holds while the transaction is open.
+local UPDATE_FOLDER="/installer/update"
+local UPDATE_RECORD=UPDATE_FOLDER.."/record.json"
+local UPDATE_STUB='assert(loadfile("/installer/update/recovery.lua",nil,_ENV))(...)\n'
 -- The state reader's update is staged by its runtime (avionics/state_update.lua)
 -- when core asks for it over the wired state link.
 local STATE_MARKER=NODE_MEDIA.."/update.json"
@@ -76,30 +84,55 @@ local function validBase(text)
     return type(text)=="string" and text:match("^https://[%w%.%-]+/[%w%.%-_/]+/$")~=nil
 end
 
+-- "v4.0.0 (main 1a2b3c4)"; a build with uncommitted edits ends the commit
+-- with "*". A build from a folder outside Git is named from its release ID,
+-- "v4.0.0 (id 73037d18068e)"; a release lacking a version by the ID alone.
+-- Summary: "v4.0.0 (main 1a2b3c4)"; a build with uncommitted edits ends the commit with "*". A build from a folder outside Git is named from its release ID, "v4.0.0 (id 73037d18068e)"; a release lacking a version by the ID alone.
 local function releaseLabel(release)
-    return release.version and ("v"..release.version) or release.releaseId
+    if not release.version then return release.releaseId end
+    local source=type(release.source)=="table" and release.source or {}
+    if type(source.commit)~="string" or #source.commit<7 then
+        return "v"..release.version.." (id "..tostring(release.releaseId):gsub("^amaryllis%-","")..")"
+    end
+    return "v"..release.version.." (main "..source.commit:sub(1,7)..(source.dirty==true and "*" or "")..")"
 end
 
--- Fetch the release index and the release files into dir, each checked against the index.
--- Summary: Fetch the release index and the release files into dir, each checked against the index.
-local function loadRelease(releaseBase,dir)
+-- onFile(name, count done, file count, bytes done, total bytes), when given,
+-- runs before each download and once after the last. Returns the index and a
+-- table of file name -> bytes; writes nothing.
+-- Summary: onFile(name, count done, file count, bytes done, total bytes), when given, runs before each download and once after the last. Returns the index and a table of file name -> bytes; writes nothing.
+local function fetchRelease(releaseBase,onFile)
     local index=textutils.unserializeJSON(fetch(releaseBase..INDEX))
     assert(type(index)=="table" and index.schemaVersion==1 and type(index.files)=="table","Release index unavailable")
     local entries={};for _,f in ipairs(index.files) do entries[f.path]=f end
-    for _,name in ipairs(RELEASE_FILES) do
-        local entry=assert(entries[name],"Release index lacks "..name)
+    local total=0
+    for _,name in ipairs(RELEASE_FILES) do total=total+assert(entries[name],"Release index lacks "..name).bytes end
+    local files,done={},0
+    for i,name in ipairs(RELEASE_FILES) do
+        local entry=entries[name]
+        if onFile then onFile(name,i-1,#RELEASE_FILES,done,total) end
         local data=fetch(releaseBase..name)
         assert(#data==entry.bytes and adler(data)==entry.adler32,"Checksum mismatch for "..name)
-        writeFile(fs.combine(dir,name),data)
+        files[name]=data
+        done=done+#data
     end
-    local Setup=assert(loadfile(fs.combine(dir,"setup.lua"),nil,_ENV))()
-    -- Package objects come from the web release; the payload check in setup.lua
-    -- verifies each one against release.json.
+    if onFile then onFile(nil,#RELEASE_FILES,#RELEASE_FILES,done,total) end
+    return index,files
+end
+-- The payload check in setup.lua verifies each object against release.json.
+-- Summary: The payload check in setup.lua verifies each object against release.json.
+local function readObjectsFrom(Setup,releaseBase)
     local cache={}
     Setup.readObject=function(_,object)
         cache[object]=cache[object] or fetch(releaseBase.."objects/"..object)
         return cache[object]
     end
+    return Setup
+end
+local function loadRelease(releaseBase,dir)
+    local index,files=fetchRelease(releaseBase)
+    for _,name in ipairs(RELEASE_FILES) do writeFile(fs.combine(dir,name),files[name]) end
+    local Setup=readObjectsFrom(assert(loadfile(fs.combine(dir,"setup.lua"),nil,_ENV))(),releaseBase)
     return Setup,Setup.load(dir),index.releaseId
 end
 
@@ -109,6 +142,18 @@ local function openModems()
         if peripheral.getType(name)=="modem" then rednet.open(name);any=true end
     end
     return any
+end
+-- Summary: Wrap display text to the available character width.
+local function wrap(text,width)
+    local rows={}
+    while #text>width do
+        local cut=text:sub(1,width+1):match("^.*() ")
+        if not cut or cut<=1 then cut=width+1 end
+        rows[#rows+1]=text:sub(1,cut-1)
+        text=text:sub(cut):gsub("^ +","")
+    end
+    rows[#rows+1]=text
+    return rows
 end
 local function line(y,text,color)
     local w=term.getSize();term.setCursorPos(1,y);term.clearLine()
@@ -186,19 +231,84 @@ local function systemsRunning()
     local legacy=readJSONFile("/avionics/data/systems-intent.json")
     return legacy~=nil and legacy.active==true
 end
--- Start a web update of core: download and check the new release into
--- CORE_NEXT, record the update, keep core's startup in UPDATE_STARTUP and boot
--- into the new release's web setup, which finishes the update after the restart.
+-- Downloads and checks the new release files and every core payload object
+-- (in memory), builds the new file set (Setup.updatePlan: programs, merged
+-- configuration, calibration defaults new to core, installation record) plus
+-- the new /installer/web folder with the carried assignments and its
+-- source.json, and hands it to the new release's Recovery.prepare. That stages
+-- the new files and backups on the update disk, installs the recovery
+-- launcher and points /startup.lua at it. The preparation screen
+-- (Recovery.preparation) shows each step; downloads count files and bytes.
+-- Core's programs stay unchanged until the restart. Returns nil and the
+-- reason when preparation fails; on success core restarts after a key.
 -- Summary: Download the new release, record the update and boot core into the new web setup.
 local function startCoreUpdate(id,release,latest)
-    screen("AMARYLLIS WEB UPDATE | CORE #"..id);line(3,"Downloading "..latest.releaseId.."...")
-    if fs.exists(CORE_NEXT) then fs.delete(CORE_NEXT) end
-    local _,nextRelease=loadRelease(latest.base,CORE_NEXT)
-    writeFile(UPDATE_MARKER,textutils.serializeJSON({base=latest.base,releaseId=nextRelease.releaseId,from=release.releaseId}))
-    if not fs.exists(UPDATE_STARTUP) then fs.move("/startup.lua",UPDATE_STARTUP) end
-    writeFile("/startup.lua",UPDATE_BOOT)
-    message("Updating core",{"Core restarts and installs "..releaseLabel(nextRelease)..".",
-        "Settings, calibration and assignments stay."},YELLOW)
+    screen("AMARYLLIS CORE UPDATE | CORE #"..id)
+    line(2,releaseLabel(release).." -> "..latest.label,GRAY)
+    local ok,result=pcall(function()
+        local index,files=fetchRelease(latest.base,function(name,count,fileCount,done,total)
+            line(4,"> Download release files  "..count.."/"..fileCount.."  "..string.format("%.2f MB",done/1e6),YELLOW)
+        end)
+        local Recovery=assert(load(files["update-recovery.lua"],"=update-recovery.lua","t",_ENV))("library")
+        local Setup=readObjectsFrom(assert(load(files["setup.lua"],"=setup.lua","t",_ENV))(),latest.base)
+        local nextRelease=Setup.checkRelease(textutils.unserializeJSON(files["release.json"]))
+        assert(nextRelease.releaseId==index.releaseId,"Release index and manifest disagree")
+        local view=Recovery.preparation(id,releaseLabel(release),releaseLabel(nextRelease))
+        local releaseBytes=0
+        for _,name in ipairs(RELEASE_FILES) do releaseBytes=releaseBytes+#files[name] end
+        view.steps[1].note=#RELEASE_FILES.."  "..Recovery.mb(releaseBytes)
+        view:step(2)
+        -- Core's payload objects, counted as Setup.updatePlan reads them through Setup.readObject.
+        local objects={}
+        for _,entry in ipairs(nextRelease.core) do objects[entry.object]=entry end
+        for _,entry in ipairs(type(nextRelease.calibration)=="table" and nextRelease.calibration.files or {}) do
+            objects[entry.object]=entry
+        end
+        local objectCount,objectBytes=0,0
+        for _,entry in pairs(objects) do
+            objectCount=objectCount+1
+            objectBytes=objectBytes+entry.bytes
+        end
+        local read=Setup.readObject
+        local seen,count,bytes={},0,0
+        -- Read one object through the web reader and show it on the download step's progress row.
+        -- Summary: Read one object through the web reader and show it on the download step's progress row.
+        Setup.readObject=function(media,object)
+            local entry=objects[object]
+            if entry and not seen[object] then
+                view:progress(count.."/"..objectCount.."  "..Recovery.mb(bytes),entry.path,entry.bytes,
+                    objectBytes>0 and bytes/objectBytes or 0)
+            end
+            local data=read(media,object)
+            if entry and not seen[object] then
+                seen[object]=true
+                count=count+1
+                bytes=bytes+#data
+            end
+            return data
+        end
+        local plan=Setup.updatePlan(nil,nextRelease,"core",id)
+        view.steps[2].note=count.."  "..Recovery.mb(bytes)
+        local deployment=Setup.carriedDeployment(nextRelease,readJSONFile(fs.combine(CORE_MEDIA,"deployment.json")))
+        local targets={}
+        for _,file in ipairs(plan.files) do targets[#targets+1]=file end
+        for _,name in ipairs(RELEASE_FILES) do
+            targets[#targets+1]={path=fs.combine(CORE_MEDIA,name),data=files[name]}
+        end
+        targets[#targets+1]={path=fs.combine(CORE_MEDIA,"deployment.json"),data=textutils.serializeJSON(deployment)}
+        targets[#targets+1]={path=fs.combine(CORE_MEDIA,"source.json"),
+            data=textutils.serializeJSON({base=latest.base,releaseId=nextRelease.releaseId})}
+        targets[#targets+1]={path=plan.journalPath,data=plan.journal}
+        for _,target in ipairs(targets) do
+            if target.path:sub(1,1)~="/" then target.path="/"..target.path end
+        end
+        return Recovery.prepare({id=id,base=latest.base,releaseId=nextRelease.releaseId,from=release.releaseId,
+            fromLabel=releaseLabel(release),toLabel=releaseLabel(nextRelease),view=view,
+            files=targets,replace={CORE_MEDIA},startup=assert(plan.startup,"Release lacks core's startup"),
+            launcher=files["update-recovery.lua"]})
+    end)
+    if not ok then return nil,result end
+    os.pullEvent("key")
     os.reboot()
 end
 local function roleOrder(release)
@@ -212,7 +322,7 @@ end
 local function coreScreen(Setup,release,id,releaseBase,latest)
     assert(openModems(),"Attach a modem to core: the other computers register over rednet")
     local order=roleOrder(release);local selected=1
-    local notice=latest and ("W: update to "..latest.releaseId) or ""
+    local notice=latest and ("W: update to "..latest.label) or ""
     -- On an installed ship the other computers keep transmitting, and every
     -- message wakes this loop. The screen is drawn only after an event that can
     -- change it, and drawn line by line over the old one, so it holds steady.
@@ -263,8 +373,13 @@ local function coreScreen(Setup,release,id,releaseBase,latest)
         elseif event=="char" and a:lower()=="w" and latest then
             if state.imported~=true then notice="Import assignments before updating core"
             elseif systemsRunning() then notice="STOP SYSTEMS before updating core"
-            elseif confirm("Update core to "..latest.releaseId.."? Core restarts") then
-                return startCoreUpdate(id,release,latest)
+            elseif confirm("Update core to "..latest.label.."?") then
+                local _,issue=startCoreUpdate(id,release,latest)
+                local lines=wrap(tostring(issue),term.getSize()-1)
+                lines[#lines+1]="Core keeps its current programs."
+                message("UPDATE NOT STARTED",lines,RED)
+                notice="Update not started"
+                drawn=false
             end
         elseif event=="char" and a:lower()=="r" then
             if confirm("Reset installation? Every role registers again") then
@@ -566,11 +681,43 @@ local function updateStateReader(id,releaseBase)
     os.reboot()
 end
 
+-- latest: the newer release ({base, releaseId, label}) or nil when core runs
+-- the release the loader found. Refuses before import and while systems run
+-- (the checks of W on core's screen). On a failed preparation it shows the
+-- reason; on success core restarts into the update.
+-- Summary: latest: the newer release ({base, releaseId, label}) or nil when core runs the release the loader found. Refuses before import and while systems run (the checks of W on core's screen). On a failed preparation it shows the reason; on success core restarts into the update.
+local function updateCommand(Setup,release,id,latest)
+    if not latest then return message("NO NEWER RELEASE",{"Core runs "..releaseLabel(release).."."},GREEN) end
+    local state=Setup.deployment(CORE_MEDIA,release)
+    if state.imported~=true then
+        return message("UPDATE NOT STARTED",{"Import assignments before updating core."},RED)
+    end
+    if systemsRunning() then return message("UPDATE NOT STARTED",{"STOP SYSTEMS before updating core."},RED) end
+    screen("AMARYLLIS CORE UPDATE | CORE #"..id)
+    line(3,"Installed  "..releaseLabel(release))
+    line(4,"Newest     "..latest.label)
+    if not confirm("Update core to "..latest.label.."?") then return end
+    local _,issue=startCoreUpdate(id,release,latest)
+    local lines=wrap(tostring(issue),term.getSize()-1)
+    lines[#lines+1]="Core keeps its current programs."
+    return message("UPDATE NOT STARTED",lines,RED)
+end
+
 -- Summary: Continue core registration, or offer core install and computer registration.
 local function main()
     assert(http,"HTTP is disabled in the ComputerCraft config (http.enabled)")
     local id=os.getComputerID()
     local journal=readFile("/amaryllis-install.json");journal=journal and textutils.unserializeJSON(journal)
+    -- An open update transaction belongs to the recovery launcher that
+    -- /startup.lua runs. A record without that startup is left from a
+    -- preparation that never handed over (or a closed transaction's last
+    -- step) and is removed; core's programs were unchanged by it.
+    if type(journal)=="table" and journal.role=="core" and fs.exists(UPDATE_RECORD) then
+        if readFile("/startup.lua")==UPDATE_STUB then
+            return message("CORE UPDATE IN PROGRESS",{"Restart core to continue the update."},YELLOW)
+        end
+        fs.delete(UPDATE_FOLDER)
+    end
     if type(journal)=="table" and journal.role=="core" and fs.exists(UPDATE_MARKER) then
         local ok,issue=pcall(resumeCoreUpdate,id)
         if not ok then return coreUpdateFailed(id,issue) end
@@ -591,7 +738,12 @@ local function main()
         if validBase(base) and base~=source.base then
             local ok,index=pcall(function() return textutils.unserializeJSON(fetch(base..INDEX)) end)
             if ok and type(index)=="table" and type(index.releaseId)=="string" and index.releaseId~=release.releaseId then
-                latest={base=base,releaseId=index.releaseId}
+                latest={base=base,releaseId=index.releaseId,label=index.releaseId}
+                -- The newest release's manifest names its version and source commit.
+                local read,manifest=pcall(function() return textutils.unserializeJSON(fetch(base.."release.json")) end)
+                if read and type(manifest)=="table" and manifest.releaseId==index.releaseId then
+                    latest.label=releaseLabel(manifest)
+                end
             end
         end
         if fs.exists(RESET_MARKER) then
@@ -600,6 +752,7 @@ local function main()
             Setup.installCore(CORE_MEDIA,release,id)
             fs.delete(RESET_MARKER)
         end
+        if command=="update" then return updateCommand(Setup,release,id,latest) end
         return coreScreen(Setup,release,id,source.base,latest)
     end
     screen("AMARYLLIS WEB SETUP | #"..id)
