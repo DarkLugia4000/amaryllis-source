@@ -46,9 +46,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "9A6CBA66",
-      "bytes": 1661322,
-      "object": "9efdc5755717689cd311cc480197c0bcab68d2b9ba270bb2fdc6215840265cf5",
+      "adler32": "62394B3E",
+      "bytes": 1664023,
+      "object": "892a76817bcb304ef67593e6195e89b42e69ec8e796eb0f39569fdc1cd100b41",
       "path": "/avionics/main.lua"
     },
     {
@@ -58,9 +58,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "05D0F0DB",
+      "adler32": "71A5F11E",
       "bytes": 9832,
-      "object": "d24a41b28ee69188ba705b2b5450517d8d148312a01d3430d18185df6ac5a69d",
+      "object": "85968bee559cd13a8d130d5ea11e4440dd68d7dd1f135656575988a3021c3c10",
       "path": "/installer/library.json"
     },
     {
@@ -82,9 +82,9 @@
       "path": "/packages/chamber/bl/config.json"
     },
     {
-      "adler32": "93A0BA53",
-      "bytes": 471648,
-      "object": "42cb796b6dde110c56fb7c92c9b7506e0fc775739143db8031323807eb01cff5",
+      "adler32": "CDAE4C8C",
+      "bytes": 472082,
+      "object": "1878f2805ec9beb4a14b5845fe850e46d6fbbf4e289a60670f536bacac707026",
       "path": "/packages/chamber/bl/main.lua"
     },
     {
@@ -100,9 +100,9 @@
       "path": "/packages/chamber/br/config.json"
     },
     {
-      "adler32": "93A0BA53",
-      "bytes": 471648,
-      "object": "42cb796b6dde110c56fb7c92c9b7506e0fc775739143db8031323807eb01cff5",
+      "adler32": "CDAE4C8C",
+      "bytes": 472082,
+      "object": "1878f2805ec9beb4a14b5845fe850e46d6fbbf4e289a60670f536bacac707026",
       "path": "/packages/chamber/br/main.lua"
     },
     {
@@ -118,9 +118,9 @@
       "path": "/packages/chamber/fl/config.json"
     },
     {
-      "adler32": "93A0BA53",
-      "bytes": 471648,
-      "object": "42cb796b6dde110c56fb7c92c9b7506e0fc775739143db8031323807eb01cff5",
+      "adler32": "CDAE4C8C",
+      "bytes": 472082,
+      "object": "1878f2805ec9beb4a14b5845fe850e46d6fbbf4e289a60670f536bacac707026",
       "path": "/packages/chamber/fl/main.lua"
     },
     {
@@ -136,9 +136,9 @@
       "path": "/packages/chamber/fr/config.json"
     },
     {
-      "adler32": "93A0BA53",
-      "bytes": 471648,
-      "object": "42cb796b6dde110c56fb7c92c9b7506e0fc775739143db8031323807eb01cff5",
+      "adler32": "CDAE4C8C",
+      "bytes": 472082,
+      "object": "1878f2805ec9beb4a14b5845fe850e46d6fbbf4e289a60670f536bacac707026",
       "path": "/packages/chamber/fr/main.lua"
     },
     {
@@ -160,9 +160,9 @@
       "path": "/packages/heading/left/config.json"
     },
     {
-      "adler32": "EE9AF02E",
-      "bytes": 219766,
-      "object": "e3691020751ea77837ab45d155e3fe981f81aa35251b530b8955fd23ac93a4c0",
+      "adler32": "43F98267",
+      "bytes": 220200,
+      "object": "525e5622c8514f6a999ccb6f27b08995360c98e6d5aa50b74bc2f2042fef892d",
       "path": "/packages/heading/left/main.lua"
     },
     {
@@ -178,9 +178,9 @@
       "path": "/packages/heading/main/config.json"
     },
     {
-      "adler32": "EE9AF02E",
-      "bytes": 219766,
-      "object": "e3691020751ea77837ab45d155e3fe981f81aa35251b530b8955fd23ac93a4c0",
+      "adler32": "43F98267",
+      "bytes": 220200,
+      "object": "525e5622c8514f6a999ccb6f27b08995360c98e6d5aa50b74bc2f2042fef892d",
       "path": "/packages/heading/main/main.lua"
     },
     {
@@ -196,9 +196,9 @@
       "path": "/packages/heading/right/config.json"
     },
     {
-      "adler32": "EE9AF02E",
-      "bytes": 219766,
-      "object": "e3691020751ea77837ab45d155e3fe981f81aa35251b530b8955fd23ac93a4c0",
+      "adler32": "43F98267",
+      "bytes": 220200,
+      "object": "525e5622c8514f6a999ccb6f27b08995360c98e6d5aa50b74bc2f2042fef892d",
       "path": "/packages/heading/right/main.lua"
     },
     {
@@ -214,9 +214,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "8DF330C4",
-      "bytes": 272172,
-      "object": "890d7bd961f69a4257b9ec0190a3a684039a8d996a68db9b11364b1b2c5e8111",
+      "adler32": "9308C2EE",
+      "bytes": 272606,
+      "object": "399fe5e2fd7ba4c43e823330cae0bd77dc956bf44df7422674b80acd7a8885d1",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -232,9 +232,9 @@
       "path": "/packages/primary/left/config.json"
     },
     {
-      "adler32": "18160281",
-      "bytes": 210270,
-      "object": "4c62d580c0dd18a771d0dbda1f701d3ff3ba796da2ad893928d276ea799988d9",
+      "adler32": "840294AB",
+      "bytes": 210704,
+      "object": "172776424405b0429313dd2e958f45aeaef70160ad0455730cfd058aa81ed1e0",
       "path": "/packages/primary/left/main.lua"
     },
     {
@@ -250,9 +250,9 @@
       "path": "/packages/primary/right/config.json"
     },
     {
-      "adler32": "18160281",
-      "bytes": 210270,
-      "object": "4c62d580c0dd18a771d0dbda1f701d3ff3ba796da2ad893928d276ea799988d9",
+      "adler32": "840294AB",
+      "bytes": 210704,
+      "object": "172776424405b0429313dd2e958f45aeaef70160ad0455730cfd058aa81ed1e0",
       "path": "/packages/primary/right/main.lua"
     },
     {
@@ -268,9 +268,9 @@
       "path": "/packages/thrust/lb/config.json"
     },
     {
-      "adler32": "C8186FE1",
-      "bytes": 259010,
-      "object": "c55d7d06df98a9569ed60f01593d1f6a3d3f221965139ae99cbf408bbffcd332",
+      "adler32": "A3AA021A",
+      "bytes": 259444,
+      "object": "50546787a53ede4f544ced063129c8ab928229fab6b67a313aa25bd539f031ba",
       "path": "/packages/thrust/lb/main.lua"
     },
     {
@@ -286,9 +286,9 @@
       "path": "/packages/thrust/ls/config.json"
     },
     {
-      "adler32": "C8186FE1",
-      "bytes": 259010,
-      "object": "c55d7d06df98a9569ed60f01593d1f6a3d3f221965139ae99cbf408bbffcd332",
+      "adler32": "A3AA021A",
+      "bytes": 259444,
+      "object": "50546787a53ede4f544ced063129c8ab928229fab6b67a313aa25bd539f031ba",
       "path": "/packages/thrust/ls/main.lua"
     },
     {
@@ -304,9 +304,9 @@
       "path": "/packages/thrust/rb/config.json"
     },
     {
-      "adler32": "C8186FE1",
-      "bytes": 259010,
-      "object": "c55d7d06df98a9569ed60f01593d1f6a3d3f221965139ae99cbf408bbffcd332",
+      "adler32": "A3AA021A",
+      "bytes": 259444,
+      "object": "50546787a53ede4f544ced063129c8ab928229fab6b67a313aa25bd539f031ba",
       "path": "/packages/thrust/rb/main.lua"
     },
     {
@@ -322,9 +322,9 @@
       "path": "/packages/thrust/rs/config.json"
     },
     {
-      "adler32": "C8186FE1",
-      "bytes": 259010,
-      "object": "c55d7d06df98a9569ed60f01593d1f6a3d3f221965139ae99cbf408bbffcd332",
+      "adler32": "A3AA021A",
+      "bytes": 259444,
+      "object": "50546787a53ede4f544ced063129c8ab928229fab6b67a313aa25bd539f031ba",
       "path": "/packages/thrust/rs/main.lua"
     },
     {
@@ -334,9 +334,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "884ca8c7e6e77e18c92a907b347bb66165f1759cfa8a6ba0750d6eeb6fd9e15a",
+  "libraryId": "f739b47da30ef53ea70ab520c9ee7d57c3026e8d348887e8bbad378780d6f5fd",
   "minimumComputerSpaceBytes": 4000000,
-  "releaseId": "amaryllis-4b824531fbb4",
+  "releaseId": "amaryllis-9ffb7d08cfd3",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -406,10 +406,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "02aa07897f0741f8aa336119e21abf30c84a77eb",
+    "commit": "e1d222dfdfb758d43048c6265026fabe63325d69",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "5838f7f9f5a1486983b46efab3134c0bab8d74c743a037b11d55249cd25f8edb"
+    "sourceTreeSHA256": "70f0a8f06d2f443349c75eca3f7103bbc3a19ce26dde1272d1a1c652ca29b7b0"
   },
   "state": [
     {
