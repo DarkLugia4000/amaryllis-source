@@ -3,6 +3,97 @@
 Version entries describe the changes recorded for each release. See the
 [README](README.md) for current usage.
 
+## Unreleased
+
+- Waypoint turns whose arc does not fit the legs at a useful speed stop and
+  pivot. The autopilot still slows for a turn when the arc only fits slower, down
+  to a new minimum, NAV AUTOPILOT ADVANCED > TURNS > Fly-through minimum % of
+  speed (default 50% of the selected speed; previously down to 1 b/s). Below
+  it, or above the 90 degree pivot angle, the waypoint becomes a stop and pivot:
+  the AP log says why once (`STOP AND PIVOT AT WP3: ARC NEEDS 1055 BLOCKS, LEG
+  600`), the ROUTE page shows its AT WP as a stop that cannot be switched, and
+  touching it shows the reason at the top of the page. Fly-through is refused
+  for those waypoints.
+
+- Fly-through turns start 7 s of travel before their arc (was 5 s), and the
+  planned turn rate default is 0.45 deg/s (was 0.6) for new installations.
+  The 2026-12-01 turn-rate recording measured her heading response at 2, 6.4
+  and 20.5 b/s: the same 0.9 deg/s sustained and 6.5 s to reach 0.5 deg/s at
+  every speed. In simulation with that response, turns of 10-90 degrees at
+  10-28 b/s end at most 7.7 blocks off the new leg (was 14.0). Existing
+  installations keep their stored planned turn rate: set NAV AUTOPILOT
+  ADVANCED > TURNS > Planned turn rate to 0.45.
+- The route-guidance test plant turns at 0.88 deg/s per unit demand after a
+  2.5 s delay and a 4 s time constant when moving (2 b/s and above), fitted to
+  that recording; the 2026-11-28 at-rest fit stays below 1 b/s.
+
+- A destination entered on NAVIGATION > MAIN is named by its coordinates.
+  Picking a saved destination copied its name into the MAIN draft, and typing
+  a new X or Z afterwards kept that name on the new position (the AP page,
+  route and heading monitors then showed the old name). Entering X or Z, or
+  USE CURRENT POSITION, now clears the name so the coordinates are used, as
+  for a draft that never had one. Altitude and speed edits keep the name.
+
+- The navigator's settings keyboard works while Amaryllis is disassembled.
+  Every redraw used to close any open editor, so settings could be opened but
+  never typed into or saved, from the touch keys or a physical keyboard.
+  Settings editors now stay open; destination and waypoint editors still close
+  with the locked Navigation page.
+
+- Lift maintenance stays available while Amaryllis is disassembled. The
+  navigator's disassembly lock now passes probe reset, hardware recheck and
+  lift restart review/confirm. On a confirmed DISASSEMBLED reading (vessel
+  altitude unavailable) the core lifts the lift-restart altitude lock and
+  counts a restarted lift computer as reconnected on its new boot. Uncertain
+  assembly keeps the lock, and reassembly during a restart sequence restores
+  the lock and the full reconnect check for the remaining computers.
+
+- Heading monitors (graphics mode) show vertical-motion lines beside the
+  altitude tape, right of the current-altitude pointer. The gray lines are
+  14 pixels wide level with the pointer and curve to 8 pixels at the tape's
+  ends. They scroll down while climbing and up while descending, faster with
+  vertical speed (1.7 px/s at 0.1 b/s, 5.4 at 1 b/s, 12 at 5 b/s), and stand
+  still below 0.05 b/s.
+
+- Selected strafe settles on its target. The starting bias that lifts
+  selected-strafe thrust from rest now scales with remaining distance, reaching
+  its full 55 points at 6 blocks. The return after passing the target by a block
+  or two now builds a gentle push (0.27 from rest at 1.5 blocks, previously 0.58;
+  the recorded returns peaked at 0.92). The slow prop spin-down kept the
+  stronger push acting through the target and the swing grew each cycle.
+
+- Cruise altitude (on by default, Y 250). Routes climb in place after ALIGN
+  and leave once within 25 blocks of cruise, fly the route at cruise, and change
+  to each stopping point's Y (destination, stop-and-wait waypoints) from the
+  start of its approach glide; the anchor holds position while the change
+  finishes, and ARRIVED waits for the destination Y. After CONTINUE she climbs
+  back to cruise before leaving. ABORT DESCENT / ABORT CLIMB on the navigation
+  screen returns her to cruise on an approach (the change then finishes
+  vertically once anchored) or holds her present height once anchored. Off,
+  routes fly each leg at its waypoint's Y as before.
+- Settings > Nav > Autopilot now holds cruise altitude (ON / OFF, Y) and cruise
+  acceleration; ADVANCED ROUTE SETTINGS groups the other route settings into
+  ALIGNMENT (with the new depart margin), STEERING, TURNS, SPEED / TRACKING,
+  APPROACH / ARRIVAL and RECOVERY / DRIFT.
+
+- The AP-disconnect input releases the digital anchor when AP is off, as
+  RELEASE ANCHOR does (selections kept, levers act again once all read
+  neutral, propulsion stopped). While AP waits on a waypoint anchor, the first
+  press ends AP and the anchor keeps holding; a second press releases it.
+
+- Cancelling AP now settles her before handing over. A pilot cancel (CANCEL
+  AP, the AP-disconnect input or a remote cancel) starts AP - HANDOVER: altitude
+  hold aims for zero vertical speed and, once under 0.2 b/s for 2 s, holds the
+  altitude where she levelled; speed is brought to 0 (under 0.2 b/s for 2 s);
+  the turn is stopped and, under 0.3 deg/s for 2 s, that heading is held in SEL
+  HDG. With all three met the pilot takes over with SEL HDG on the locked
+  heading and a SEL speed target of 0. Every Navigator page shows a strip with
+  ALT, SPEED and HEADING (yellow while settling, green when met) that reads
+  COMPLETE and closes 2 s later. Its X, or a second cancel, hands over at once
+  (levers at their position). Safety cancels, a cancel while waiting on a
+  waypoint anchor and lost inputs during the handover hand over at once. A
+  handover is not restored after a reboot. New core action ap_handover_skip.
+
 ## 4.0.0
 
 - ROUTE page: the AT WP buttons show play (fly through) and pause on a white

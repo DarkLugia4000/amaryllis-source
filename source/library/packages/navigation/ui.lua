@@ -61,7 +61,7 @@ end
 local function allowed(s,a)
     if not live(s) then return false,'CORE STALE' end
     local stop={emergency_kill_lift=true,disarm_lift_kill=true,systems_stop=true,systems_stop_confirm=true,
-        systems_stop_cancel=true,ap_disengage=true,anchor_cancel=true,tuning_stop=true,tuning_cancel=true,
+        systems_stop_cancel=true,ap_disengage=true,ap_handover_skip=true,ap_altitude_abort=true,anchor_cancel=true,tuning_stop=true,tuning_cancel=true,
         maintenance_cancel=true,propulsion_disable=true}
     local kill=s.emergencyLift or {}
     if (a.type=='emergency_kill_lift' or a.type=='disarm_lift_kill') and (kill.pending or kill.disarming or kill.phase=='KILLING' or kill.phase=='RECHECKING AFTER REBOOT') then return false end
@@ -73,7 +73,11 @@ local function allowed(s,a)
         if (s.trimControl or {}).manualTrimAvailable~=true then return false end
     end
     if a.type=='cockpit_mode' and ((s.cockpitControl or {}).available~=true or (s.autopilot or {}).active or (s.anchorControl or {}).active) then return false end
-    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' then return false,'DISASSEMBLED' end
+    -- Disassembly leaves settings, debug mode and lift maintenance (probe reset,
+    -- hardware recheck, lift restart review and confirmation) available: they
+    -- act on the lift computers, which the core also allows while disassembled.
+    local maintenance=type(a.type)=='string' and a.type:match('^maintenance_')~=nil
+    if disassembled(s) and a.type~='setting_update' and a.type~='debug_mode' and not maintenance then return false,'DISASSEMBLED' end
     local fleet=s.fleetBoot or s.fleetStartup or {}
     if (fleet.blocked or fleet.ready==false) and not ({setting_update=true,debug_mode=true,maintenance_probe_cycle=true})[a.type] then return false,'FLEET NOT READY' end
     if (s.emergencyLift or {}).latched and ({start_systems=true,restart_systems=true,ap_engage=true,ap_route_engage=true,ap_continue=true,ap_direct=true})[a.type] then return false,'KILL LIFT ARMED' end
@@ -379,6 +383,29 @@ function UI:field(f,x,y,w,label,value,key,action,s)
     f:text(x,y,label,'cyan');f:button(x,y+11,w,22,'',localAction('edit',{key=key,label=label,value=value,commit=action}),live(s))
     f:text(x+6,y+18,number(value,1),'yellow',1,w-12)
 end
+-- Summary: Paint yellow status text from x 202, y, in lines of up to 22 characters broken at spaces.
+-- Returns the y below the last line.
+local function wrapStatus(f,text,y)
+    local remaining=tostring(text)
+    while remaining~='' do
+        local line=remaining
+        if #remaining>22 then
+            local cut=remaining:sub(1,23):match('^.*()%s') or 23
+            line=remaining:sub(1,cut-1);remaining=remaining:sub(cut):gsub('^%s+','')
+        else remaining='' end
+        f:text(202,y,line,'yellow',1,134);y=y+11
+    end
+    return y
+end
+-- Summary: The AP page's cruise altitude status line for core's altitudeChange.
+-- CLIMB_TO_CRUISE: climbing before leaving; APPROACH / ANCHORED: changing to a
+-- stopping point's Y; ABORTED: back at cruise until anchored.
+local function altitudeMessage(change)
+    local y=number(change.target,1)
+    if change.phase=='CLIMB_TO_CRUISE' then return 'CLIMBING TO CRUISE Y '..y end
+    if change.phase=='ABORTED' then return (change.direction=='CLIMB' and 'CLIMB' or 'DESCENT')..' ABORTED: CRUISE Y '..y end
+    return (change.direction=='CLIMB' and 'CLIMBING' or 'DESCENDING')..' TO Y '..y
+end
 -- Summary: Show dedicated AP progress in place of Navigation setup while active.
 -- Reads active route progress, paints phase chevrons and current and next destination data with cancellation.
 function UI:autopilot(f,s)
@@ -395,7 +422,8 @@ function UI:autopilot(f,s)
         f:line(width+10,49,width+13,52,'gray');f:line(width+13,52,width+10,55,'gray')
         f.regions[#f.regions+1]={x=2,y=46,w=width+17,h=13,action=localAction('ap_view',{view='ROUTE'}),enabled=true}
     else f:text(5,49,'DESTINATION','cyan') end
-    f:text(5,62,current.name or current.label or '--','white',2,ap.reason and 188 or 330)
+    local change=type(ap.altitudeChange)=='table' and ap.altitudeChange or nil
+    f:text(5,62,current.name or current.label or '--','white',2,(ap.reason or change) and 188 or 330)
     f:text(5,84,'X '..number(current.x,1)..' Z '..number(current.z,1),'purple',1,188)
     if ap.reason then
         -- Wrap controller detail into the free destination-side panel, leaving the next-waypoint row clear.
@@ -411,6 +439,13 @@ function UI:autopilot(f,s)
             f:text(202,62+(row-1)*11,line,'yellow',1,134)
             if not acquisition and remaining=='' then break end
         end
+    elseif change then
+        -- Cruise altitude status, with ABORT while a descent or climb can be stopped.
+        local y=wrapStatus(f,altitudeMessage(change),62)
+        if change.abortable then
+            self:button(f,202,y+1,134,17,change.direction=='CLIMB' and 'ABORT CLIMB' or 'ABORT DESCENT',
+                {type='ap_altitude_abort'},s,true,false,true)
+        end
     end
     if waypoints and nextEntry then f:text(5,98,'NEXT '..tostring(nextEntry.name or '--')..' X '..number(nextEntry.x,0)..' Z '..number(nextEntry.z,0),'white',1,330) end
     f:line(3,111,338,111)
@@ -425,7 +460,7 @@ function UI:autopilot(f,s)
     f:line(5,187,204,187)
     for x=5,205,20 do f:line(x,184,x,190) end
     if finite(ap.crossTrack) then f:rect(104+math.max(-99,math.min(99,ap.crossTrack*2)),181,3,11,'purple') end
-    self:button(f,227,174,108,15,'CANCEL AP',{type='ap_disengage'},s)
+    if ap.active then self:button(f,227,174,108,15,'CANCEL AP',{type='ap_disengage'},s) end
 end
 -- Summary: Format a remaining time in seconds as M:SS, or HhMM from 100 minutes.
 local function remainingTime(seconds)
@@ -452,7 +487,10 @@ end
 -- its waypoint's cruise speed and leaves out waits and turns. AT WP is a button per
 -- upcoming waypoint before the last showing its choice (stopMark): pause on a white
 -- fill for stop and wait, play in a gray outline for fly through; touching it sends
--- the other choice (ap_waypoint_stop with index). The current waypoint reads
+-- the other choice (ap_waypoint_stop with index). A waypoint core marks forcedStop
+-- (its turn stops and pivots: too sharp, or its arc too long for the legs) shows
+-- stop on a disabled button; touching it shows core's forcedReason in yellow in
+-- place of the page title for UNAVAILABLE_NOTICE_SECONDS. The current waypoint reads
 -- WAIT while she waits, the last END. Touching a row selects it
 -- (self.routeSelected) for DIRECT TO (ap_direct) and DETAILS (UI:waypointDetails;
 -- the current waypoint when none is selected). CONTINUE (ap_continue) is enabled
@@ -462,7 +500,14 @@ function UI:routeView(f,s)
     local index=route.index or 1;local count=#entries
     -- < BACK in the same place and style as the Settings sub-pages.
     f:button(5,24,58,15,'< BACK',localAction('ap_view',{}),true)
-    f:text(72,28,'ROUTE  WAYPOINT '..index..'/'..count,'cyan',1,260)
+    local notice=self.unavailableNotice
+    local noticeRoute=notice and type(notice.label)=='string' and notice.label:sub(1,6)=='ROUTE:'
+    if noticeRoute and os.clock()-notice.at<UI.UNAVAILABLE_NOTICE_SECONDS then
+        f:text(72,28,notice.text,'yellow',1,264)
+    else
+        if noticeRoute then self.unavailableNotice=nil end
+        f:text(72,28,'ROUTE  WAYPOINT '..index..'/'..count,'cyan',1,260)
+    end
     f:line(3,42,338,42)
     -- Remaining distance and time to each waypoint from here, along the route.
     local distance,time={},{}
@@ -495,6 +540,11 @@ function UI:routeView(f,s)
             f:text(204,y+6,passed and '--' or waiting and 'WAIT' or remainingTime(time[i]),tone,1,50)
             if i==count then f:center(258,y+6,toggleW,'END','gray')
             elseif waiting then f:center(258,y+6,toggleW,'WAIT','purple')
+            elseif e.forcedStop==true and not passed then
+                -- Guidance stops here whatever is chosen: stop shown, button disabled, reason on touch.
+                f:button(258,y,toggleW,19,'',{type='ap_waypoint_stop',index=i,stop=false},false)
+                f.regions[#f.regions].unavailable={label='ROUTE:'..i,text=tostring(e.name or i)..' STOPS: '..tostring(e.forcedReason or 'TURN')}
+                stopMark(f,258+math.floor((toggleW-5)/2),y+6,true,'gray')
             elseif not passed then
                 local stop=e.stop==true
                 local action={type='ap_waypoint_stop',index=i,stop=not stop}
@@ -519,6 +569,55 @@ function UI:routeView(f,s)
     self:button(f,5,172,104,18,direct and 'DIRECT TO '..selected or 'DIRECT TO',{type='ap_direct',index=selected},s,direct and true or false)
     self:button(f,113,172,104,18,'CONTINUE',{type='ap_continue'},s,route.waiting==true and entries[index+1]~=nil)
     f:button(221,172,115,18,'DETAILS',localAction('route_details',{index=selected or index}),entries[selected or index]~=nil)
+end
+-- Summary: Paint one handover condition mark in a 7x7 cell: green check when met, yellow ring while settling.
+local function handoverMark(f,x,y,done)
+    if done then
+        f:line(x,y+3,x+2,y+5,'green');f:line(x+2,y+5,x+6,y+1,'green')
+        f:line(x,y+4,x+2,y+6,'green');f:line(x+2,y+6,x+6,y+2,'green')
+    else
+        f:rect(x+1,y,5,1,'yellow');f:rect(x+1,y+6,5,1,'yellow')
+        f:rect(x,y+1,1,5,'yellow');f:rect(x+6,y+1,1,5,'yellow');f:rect(x+3,y+3,1,1,'yellow')
+    end
+end
+-- Summary: Paint the AP handover strip over the bottom of any page.
+-- Reads core's autopilot handover (AP:handoverSnapshot): each condition's done
+-- flag, live value and locked value, and complete. Paints a purple-outlined strip
+-- (x 3-338, y 146-195) with AP HANDOVER and SETTLING or COMPLETE, an X in a box
+-- that is always available (ap_handover_skip: hand over at once, or close a
+-- completed strip), and three chips: ALT (VS, then the locked Y), SPEED (b/s)
+-- and HEADING (yaw deg/s, then the locked SEL heading), yellow while settling and
+-- green when met. Touches on the page under the strip are removed.
+function UI:handoverStrip(f,s)
+    local h=(s.autopilot or {}).handover
+    if type(h)~='table' then return end
+    local top,bottom=146,196
+    local kept={}
+    for _,r in ipairs(f.regions) do
+        if r.y+r.h<=top or r.y>=bottom then kept[#kept+1]=r end
+    end
+    f.regions=kept
+    f:rect(3,top,336,50,'black');f:rect(3,top,336,50,'purple',true)
+    f:text(10,153,'AP HANDOVER','purple')
+    f:text(84,153,h.complete and 'COMPLETE' or 'SETTLING',h.complete and 'green' or 'gray',1,170)
+    -- X in a box: two-pixel strokes inside a 16x16 outline.
+    f:rect(318,149,16,16,'gray',true)
+    for d=0,1 do
+        f:line(322+d,153,329+d,160,'white');f:line(329+d,153,322+d,160,'white')
+    end
+    f.regions[#f.regions+1]={x=318,y=149,w=16,h=16,action={type='ap_handover_skip'},enabled=allowed(s,{type='ap_handover_skip'}) and true or false}
+    local alt,speed,heading=h.altitude or {},h.speed or {},h.heading or {}
+    local chips={
+        {'ALT',alt.done,alt.done and 'Y '..number(alt.locked,1) or 'VS '..number(alt.value,2,true)},
+        {'SPEED',speed.done,number(speed.value,1)..' B/S'},
+        {'HEADING',heading.done,heading.done and 'SEL '..number(heading.locked,1) or 'YAW '..number(heading.value,1)},
+    }
+    for i,chip in ipairs(chips) do
+        local x=8+(i-1)*111;local tone=chip[2] and 'green' or 'yellow'
+        f:rect(x,170,107,22,tone,true)
+        handoverMark(f,x+5,174,chip[2])
+        f:text(x+16,174,chip[1],'white',1,88);f:text(x+16,183,chip[3],tone,1,88)
+    end
 end
 -- Summary: Paint the DETAILS box over the ROUTE page for one waypoint.
 -- Reads the active route's entry at self.routeDetails: name, X and Z, the altitude
@@ -627,8 +726,10 @@ end
 -- Reads draft, library and playlist data into independent local lists and binds validated editing actions.
 function UI:navigation(f,s)
     local ap=s.autopilot or {}
-    if ap.active then self:autopilot(f,s);return end
-    self.apView=nil
+    if not ap.active then self.apView=nil end
+    -- After final arrival the AP page stays while the anchor holds her and the
+    -- altitude change finishes, so ABORT stays at hand; it returns once she is there.
+    if ap.active or type(ap.altitudeChange)=='table' then self:autopilot(f,s);return end
     local draft=ap.destination or {};local section=self.navSection or 'MAIN';local advanced=section=='ADVANCED'
     for i,name in ipairs({'MAIN','ADVANCED','ANCHOR'}) do
         f:button(64+(i-1)*74,24,66,15,name,localAction('nav_section',{view=name}),true,section==name)
@@ -756,13 +857,57 @@ local settingsGroups={
     PID={{'ALTITUDE PID / LIMITS','ALT PID'},{'VERTICAL SPEED PID','VS PID'},
         {'ACTUATOR / HOVER / TRIM','LIMITS'},{'STARTUP SHAPING','STARTUP'},{'TRIM PID','TRIM PID'},{'BOUNDED TESTS','TUNING'}},
     NAV={{'ANCHOR SETTINGS','NAV ANCHOR'},{'AUTOPILOT SETTINGS','NAV AUTOPILOT'}},
+    ['NAV AUTOPILOT ADVANCED']={{'ALIGNMENT','ALIGNMENT'},{'STEERING','STEERING'},{'TURNS','TURNS'},
+        {'SPEED / TRACKING','SPEED / TRACKING'},{'APPROACH / ARRIVAL','APPROACH / ARRIVAL'},{'RECOVERY / DRIFT','RECOVERY / DRIFT'}},
     ['PROP PID']={{'SPEED PID','PROP SPEED PID'},{'ACCELERATION PID','PROP ACCEL PID'},{'HEADING PID','PROP YAW PID'}},
 }
 local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENERAL',PROPULSION='GENERAL',MAINTENANCE='GENERAL',
     ISSUES='GENERAL',DEBUG='GENERAL',CREDITS='GENERAL',['PROP PID']='PROPULSION',['PROP LIMITS']='PROPULSION',
     ['GENERAL LIMITS']='TARGET',['TRIM PID']='PID',['SEL HEADING']='TARGET',['SEL THROTTLE']='TARGET',['INPUT ALTITUDE']='TARGET',['STRAFE SETTINGS']='TARGET',
     ['ALT PID']='PID',['VS PID']='PID',LIMITS='PID',STARTUP='PID',TUNING='PID',['NAV ANCHOR']='NAV',['NAV AUTOPILOT']='NAV',
-    ['PROP SPEED PID']='PROP PID',['PROP ACCEL PID']='PROP PID',['PROP YAW PID']='PROP PID'}
+    ['PROP SPEED PID']='PROP PID',['PROP ACCEL PID']='PROP PID',['PROP YAW PID']='PROP PID',
+    ['NAV AUTOPILOT ADVANCED']='NAV AUTOPILOT',ALIGNMENT='NAV AUTOPILOT ADVANCED',STEERING='NAV AUTOPILOT ADVANCED',
+    TURNS='NAV AUTOPILOT ADVANCED',['SPEED / TRACKING']='NAV AUTOPILOT ADVANCED',
+    ['APPROACH / ARRIVAL']='NAV AUTOPILOT ADVANCED',['RECOVERY / DRIFT']='NAV AUTOPILOT ADVANCED'}
+-- Advanced autopilot groups: each view lists these navigation.autopilot settings, in order.
+-- Cruise altitude, its Y and cruise acceleration are on the NAV AUTOPILOT page itself.
+local autopilotSettingGroups={
+    ALIGNMENT={'align_settle_seconds','align_tolerance_deg','realign_heading_deg','cruise_depart_margin'},
+    STEERING={'lookahead_seconds','lookahead_min_blocks','lookahead_max_blocks','intercept_limit_deg','predict_seconds'},
+    TURNS={'turn_rate_deg_s','pivot_angle_deg','fly_through_min_percent'},
+    ['SPEED / TRACKING']={'speed_lead','crawl_speed','quality_heading_deg','quality_heading_limit_deg',
+        'quality_offset_blocks','quality_offset_limit_blocks'},
+    ['APPROACH / ARRIVAL']={'arrival_radius','glide_deceleration','final_approach_speed','glide_response_seconds',
+        'final_hold_speed','final_lateral_seconds','final_lateral_speed'},
+    ['RECOVERY / DRIFT']={'resume_seconds','lateral_trim_gain'},
+}
+-- Summary: Paint one numeric setting row: -, the label and value (opens the editor), +.
+local function settingRow(self,f,s,y,e,label)
+    if not e then return end
+    local valid=finite(e.value)
+    local kind=e.localSetting and 'display_setting' or 'setting_update'
+    self:button(f,5,y,24,15,'-',{type=kind,key=e.key,value=valid and math.max(e.min,e.value-e.step)},s,valid)
+    f:button(35,y,270,15,label or ((e.label or e.key)..' '..number(e.value,3)),localAction('setting_edit',{entry=e}),live(s) and valid)
+    self:button(f,312,y,24,15,'+',{type=kind,key=e.key,value=valid and math.min(e.max,e.value+e.step)},s,valid)
+end
+-- Summary: Paint the general NAV AUTOPILOT settings page.
+-- Reads the nav_autopilot_ entries from core's settings: CRUISE ALTITUDE with ON
+-- and OFF (cruise_altitude_enabled 1 / 0, the active one filled), its Y, cruise
+-- acceleration (speed_ramp), then ADVANCED ROUTE SETTINGS for the grouped rest.
+function UI:autopilotSettings(f,s)
+    local byKey={}
+    for _,e in ipairs((s.settings or {}).entries or {}) do byKey[e.key]=e end
+    local switch=byKey.nav_autopilot_cruise_altitude_enabled
+    local on=switch~=nil and finite(switch.value) and switch.value>=.5
+    f:text(5,50,'CRUISE ALTITUDE','cyan')
+    self:button(f,5,60,159,17,'ON',{type='setting_update',key='nav_autopilot_cruise_altitude_enabled',value=1},s,switch~=nil,on)
+    self:button(f,178,60,157,17,'OFF',{type='setting_update',key='nav_autopilot_cruise_altitude_enabled',value=0},s,switch~=nil,switch~=nil and not on)
+    local y=byKey.nav_autopilot_cruise_altitude
+    settingRow(self,f,s,82,y,y and 'Y '..number(y.value,1))
+    settingRow(self,f,s,101,byKey.nav_autopilot_speed_ramp)
+    f:line(3,124,338,124)
+    f:button(5,131,330,20,'ADVANCED ROUTE SETTINGS',localAction('settings',{view='NAV AUTOPILOT ADVANCED'}),true)
+end
 -- Summary: Paint the approved builder plate and owner credits with core's reported build identity.
 -- Reads coreVersion and local scroll position. Clips content between the fixed
 -- page header and main navigation; Back and endpoint-gated scroll controls stay visible.
@@ -819,7 +964,8 @@ function UI:settings(f,s)
         f:button(5,24,58,15,'< BACK',localAction('settings',{view=settingParents[sub] or 'GENERAL'}),true)
     end
     local groups=settingsGroups[sub]
-    if groups then
+    if sub=='NAV AUTOPILOT' then self:autopilotSettings(f,s)
+    elseif groups then
         local offset=self:settingsPager(f,#groups,8,sub=='GENERAL' and 153 or 175)
         for i=1,8 do
             local entry=groups[offset+i]
@@ -867,7 +1013,14 @@ function UI:settings(f,s)
         end
     else
         local entries={}
-        for _,entry in ipairs((s.settings or {}).entries or {}) do if entry.group==(sub=='GENERAL LIMITS' and 'GENERAL' or sub) then entries[#entries+1]=entry end end
+        local keys=autopilotSettingGroups[sub]
+        if keys then
+            local byKey={}
+            for _,entry in ipairs((s.settings or {}).entries or {}) do byKey[entry.key]=entry end
+            for _,key in ipairs(keys) do entries[#entries+1]=byKey['nav_autopilot_'..key] end
+        else
+            for _,entry in ipairs((s.settings or {}).entries or {}) do if entry.group==(sub=='GENERAL LIMITS' and 'GENERAL' or sub) then entries[#entries+1]=entry end end
+        end
         if sub=='DISPLAY' then
             local prefs=s.displaySettings or {}
             entries={{key='speed_trend_filter_alpha',label='Speed trend filter',value=prefs.speed_trend_filter_alpha or .3,min=.05,max=1,step=.05,localSetting=true},
@@ -882,13 +1035,7 @@ function UI:settings(f,s)
         local top=sub=='PROPULSION' and 93 or 51
         local offset=self:settingsPager(f,#entries,math.min(6,math.floor((168-top)/19)))
         for i=1,self.settingsPageSize do
-            local e=entries[offset+i]
-            if e then
-                local y=top+(i-1)*19;local valid=finite(e.value)
-                self:button(f,5,y,24,15,'-',{type=e.localSetting and 'display_setting' or 'setting_update',key=e.key,value=valid and math.max(e.min,e.value-e.step)},s,valid)
-                f:button(35,y,270,15,(e.label or e.key)..' '..number(e.value,3),localAction('setting_edit',{entry=e}),live(s) and valid)
-                self:button(f,312,y,24,15,'+',{type=e.localSetting and 'display_setting' or 'setting_update',key=e.key,value=valid and math.min(e.max,e.value+e.step)},s,valid)
-            end
+            settingRow(self,f,s,top+(i-1)*19,entries[offset+i])
         end
     end
     -- Keep eleven blank pixels between the paging controls and the status text,
@@ -985,7 +1132,11 @@ function UI:draw(snapshot)
     if not ({FLIGHT=true,NAV=true,SHIP=true,SETTINGS=true})[self.page] then self.page='FLIGHT' end
     if disassembled(s) then
         if self.page=='NAV' then self.page='FLIGHT' end
-        self.editor=nil
+        -- Navigation editors (destination and waypoint names and drafts) close
+        -- with the locked NAV page. Settings editors stay open: their saves
+        -- (setting_update, display_setting) remain available while disassembled.
+        local editing=self.editor and (self.editor.action or {}).type
+        if editing~='setting_update' and editing~='display_setting' then self.editor=nil end
     end
     local now=os.clock()
     local f=P.new();self:header(f,s)
@@ -1003,6 +1154,7 @@ function UI:draw(snapshot)
     self:footer(f,s)
     if self.systemsMenu then self:menu(f,s)
     elseif self.routeDetails and self.page=='NAV' then self:waypointDetails(f,s) end
+    self:handoverStrip(f,s)
     self:review(f,s,now)
     self.propellerAt=now
     local ok,result,why=pcall(f.flush,f,self)
@@ -1102,7 +1254,8 @@ function UI:touch(x,y,s)
         if px>=r.x and px<r.x+r.w and py>=r.y and py<r.y+r.h then
             if not r.enabled then
                 self.actionNotice='ACTION UNAVAILABLE'
-                -- ENGAGE AP / START ROUTE / GO TO show their reason on the button (UI:engageButton).
+                -- ENGAGE AP / START ROUTE / GO TO show their reason on the button (UI:engageButton);
+                -- a forced-stop AT WP shows it in place of the ROUTE page title (UI:routeView).
                 if r.unavailable then self.unavailableNotice={label=r.unavailable.label,text=r.unavailable.text,at=os.clock()} end
                 return nil
             end

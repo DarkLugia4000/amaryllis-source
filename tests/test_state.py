@@ -519,9 +519,16 @@ check(f.controls.requireNeutral,"anchor release requires neutral")
 local io,f,p,clock=setup();selected(io,f,p,clock)
 local ap=f:ensureAutopilot(io);ap.active=true;io.autopilot=ap
 sample(io,clock,11,{"ap_disconnect",15});f.controls:update(io,11)
-check(not ap.active,"disconnect cancels AP")
-check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","disconnect keeps modes")
+check(ap.active and ap.state=="HANDOVER" and ap.handover,"disconnect starts the settling handover")
+check(f.controls.altitudeHandover==true,"the lift loop aims for zero vertical speed")
 check(f.controls.targets.speed==4,"disconnect sample is not reused as zero-speed shortcut")
+check(f.controls.disconnectLatch,"held disconnect click is latched")
+sample(io,clock,11.2,{"ap_disconnect",0});f.controls:update(io,11.2)
+sample(io,clock,11.4,{"ap_disconnect",15});f.controls:update(io,11.4)
+check(not ap.active and not ap.handover,"a second click hands over at once")
+check(f.controls.altitudeHandover==nil,"altitude hold returns to its target")
+check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","disconnect keeps modes")
+check(f.controls.targets.speed==4,"the second click is not the zero-speed shortcut")
 check(f.controls.request==0 and f.controls.disconnectLatch,"held disconnect click is latched")
 ''',
 'explicit_change':r'''
@@ -784,19 +791,49 @@ sample(io,clock,10.6,{"prop_forward",15});c:update(io,10.6)
 assert(c.request==1)
 """)
 
+    def test_disconnect_click_releases_the_anchor(self):
+        self.run_case(r"""
+local io,f,p,clock=setup();selected(io,f,p,clock)
+local c=f.controls
+local stops={}
+local function none() end
+io.thrust={stop=function(_,_,why) stops[#stops+1]=why end,resetSpeedLoop=none,resetHeadingLoop=none,resetManualAccelerationLoop=none}
+local anchor=Anchor.new(io.config);anchor.active=true;anchor.state="HOLD";io.positionAnchor=anchor
+sample(io,clock,11,{"ap_disconnect",15});c:update(io,11)
+assert(not anchor.active and anchor.reason=="ANCHOR RELEASED BY AP DISCONNECT","the click releases the anchor")
+assert(stops[1]=="ANCHOR RELEASED","propulsion stops as with RELEASE ANCHOR")
+assert(c.requireNeutral and c.disconnectLatch,"levers wait for neutral; the click is latched")
+assert(c.modes.heading=="SEL" and c.modes.throttle=="SEL" and c.targets.speed==4,"selections kept; not the zero-speed shortcut")
+sample(io,clock,11.2,{"ap_disconnect",0});c:update(io,11.2)
+sample(io,clock,11.4,{"ap_disconnect",15});c:update(io,11.4)
+assert(#stops==1 and c.targets.speed==0,"with the anchor released, a new click is the zero-speed shortcut")
+-- AP waiting on a waypoint anchor: the first click ends AP, the second releases the anchor.
+anchor=Anchor.new(io.config);anchor.active=true;anchor.state="HOLD";io.positionAnchor=anchor
+local ap=f:ensureAutopilot(io);ap.active=true;ap.route={kind='waypoints',index=1,waiting=true,entries={}};io.autopilot=ap
+sample(io,clock,12,{"ap_disconnect",0});c:update(io,12)
+sample(io,clock,12.2,{"ap_disconnect",15});c:update(io,12.2)
+assert(not ap.active and ap.handover==nil and anchor.active,"first click: AP off, anchor still holding")
+sample(io,clock,12.4,{"ap_disconnect",0});c:update(io,12.4)
+sample(io,clock,12.6,{"ap_disconnect",15});c:update(io,12.6)
+assert(not anchor.active,"second click releases the anchor")
+""")
+
     def test_disconnect_click_that_ends_autopilot_is_latched(self):
         self.run_case(r"""
 local io,f,p,clock=setup();selected(io,f,p,clock)
 local c=f.controls
 local ap=f:ensureAutopilot(io);ap.active=true;io.autopilot=ap
 sample(io,clock,11,{"ap_disconnect",15});c:update(io,11)
-assert(not ap.active and c.disconnectLatch)
+assert(ap.active and ap.state=="HANDOVER" and c.disconnectLatch,"the first click starts the handover")
 sample(io,clock,11.2,{"ap_disconnect",15});c:update(io,11.2)
-assert(c.targets.speed==4,"held click after disengaging keeps the selected speed")
+assert(ap.active and c.targets.speed==4,"a held click neither skips the handover nor zeroes speed")
 sample(io,clock,11.4,{"ap_disconnect",0});c:update(io,11.4)
 assert(not c.disconnectLatch)
 sample(io,clock,11.6,{"ap_disconnect",15});c:update(io,11.6)
-assert(c.targets.speed==0,"a new click is the zero-speed shortcut")
+assert(not ap.active and c.disconnectLatch and c.targets.speed==4,"a new click during the handover hands over at once")
+sample(io,clock,11.8,{"ap_disconnect",0});c:update(io,11.8)
+sample(io,clock,12,{"ap_disconnect",15});c:update(io,12)
+assert(c.targets.speed==0,"a new click with AP off is the zero-speed shortcut")
 """)
 
 

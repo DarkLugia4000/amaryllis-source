@@ -18,6 +18,8 @@ SIM_HARNESS = r"""
 function course_fixture(heading,x,z,entries)
     local config=clone(CONFIG);config.thrust.enabled=true
     assert(require('avionics.navigation_settings').ensure(config))
+    -- Horizontal-guidance fixtures fly at a fixed Y; tests of cruise altitude set CRUISE_ALTITUDE_ON.
+    config.navigation.autopilot.cruise_altitude_enabled=CRUISE_ALTITUDE_ON and 1 or 0
     local thrust=Thrust.new(config)
     thrust.controllerReady=function() return true end
     thrust.activationReady=function() return true end
@@ -34,7 +36,7 @@ function course_fixture(heading,x,z,entries)
         request=0,yaw=0,sideways=0,holds={},fresh=function() return true end}
     local ap=AP.new(config)
     local list={}
-    for i,e in ipairs(entries) do list[i]={name='WP'..i,x=e[1],z=e[2],altitude=160,cruiseSpeed=e[3] or 10} end
+    for i,e in ipairs(entries) do list[i]={name='WP'..i,x=e[1],z=e[2],altitude=e[4] or 160,cruiseSpeed=e[3] or 10} end
     if #list>1 then ap.playlist=list;assert(ap:engage(io,controls,0,true))
     else ap.draft=list[1];assert(ap:engage(io,controls,0)) end
     io.autopilot=ap
@@ -183,12 +185,17 @@ end
 assert(R.glideDistance(.8,1,t)==0 and R.glideLimit(-5,2,t)<2)
 """)
 
-    def fly_turn(self, angle, speed, leg=None):
-        """Fly two legs joined by a fly-through turn; log speed and whether the arc is active."""
+    def fly_turn(self, angle, speed, leg=None, minimum=None):
+        """Fly two legs joined by a fly-through turn; log speed and whether the arc is active.
+
+        minimum, when given, replaces fly_through_min_percent (percent of the selected speed).
+        """
         r = math.radians(angle)
         L = leg or max(3000, speed * 250)
         plant = PlanarPlant(heading=90)
         sim = Sim(self.lua(), plant, [(L, 0, speed), (L + L * math.cos(r), L * math.sin(r), speed)])
+        if minimum is not None:
+            sim.lua.globals().SIM.io.config.navigation.autopilot.fly_through_min_percent = minimum
         arcs = []
         step = plant.step
 
@@ -199,18 +206,19 @@ assert(R.glideDistance(.8,1,t)==0 and R.glideLimit(-5,2,t)<2)
         plant.step = hooked
         log = sim.run(4000)
         second = [x for x in log if x['index'] == 2]
-        peak = max(abs(x['cross']) for x in second if x['t'] > second[0]['t'] + angle / .6)
+        # Offset after the planned arc: it lasts angle / planned turn rate seconds.
+        rate = sim.lua.globals().SIM.io.config.navigation.autopilot.turn_rate_deg_s
+        peak = max(abs(x['cross']) for x in second if x['t'] > second[0]['t'] + angle / rate)
         return peak, log, arcs
 
     def test_shallow_turns_start_early_enough_to_meet_the_new_leg(self):
-        # Her heading answers about 8 s late. Triggered at the arc's tangent point, a
-        # 20 degree turn at 20 b/s spent its 25 s arc getting the turn started, met the
-        # new leg 6 degrees short and swung 12.5 blocks wide (10 degrees: 14.9). Turns
-        # now start 5 s of travel early: 5.5 and 8.8 blocks. 45-90 degree turns keep
-        # their 3.6-3.8 blocks.
-        self.assertLess(self.fly_turn(20, 20)[0], 7)
-        self.assertLess(self.fly_turn(10, 20)[0], 10.5)
-        self.assertLess(self.fly_turn(60, 20)[0], 4.5)
+        # Her heading answers about 6.5 s late (2026-12-01 turn-rate recording). With
+        # the arc planned at 0.6 deg/s and the turn started 5 s of travel early, turns
+        # at 20 b/s ended 10.7 (10 degrees), 11.9 (20) and 8.7 (60) blocks off the new
+        # leg. Planned at 0.45 deg/s and started 7 s early: 6.2, 5.7 and 4.9.
+        self.assertLess(self.fly_turn(20, 20)[0], 6.5)
+        self.assertLess(self.fly_turn(10, 20)[0], 7)
+        self.assertLess(self.fly_turn(60, 20)[0], 5.5)
 
     def test_full_speed_turns_are_entered_at_the_selected_speed(self):
         # The glide's response allowance commanded about 3 b/s below a full-speed turn's
@@ -221,11 +229,12 @@ assert(R.glideDistance(.8,1,t)==0 and R.glideLimit(-5,2,t)<2)
         self.assertGreater(min(around), 9.5)
 
     def test_turn_speed_is_held_while_the_arc_is_flown(self):
-        # On a 600-block leg a 45 degree turn is planned at 7.6 b/s (its arc must fit
-        # half the leg). The new leg's cruise limit used to take over at the waypoint
+        # On a 600-block leg a 45 degree turn is planned at 5.7 b/s (its arc must fit
+        # half the leg; 7.6 b/s when planned at 0.6 deg/s). With no fly-through minimum
+        # (the default 50% of 20 b/s makes this turn a stop and pivot). The new leg's cruise limit used to take over at the waypoint
         # switch, so she accelerated on the arc and swung 12.6 blocks wide (60 degrees:
         # 15.3, and 124 blocks for a 60 degree turn in a trace).
-        peak, log, arcs = self.fly_turn(45, 20, leg=600)
+        peak, log, arcs = self.fly_turn(45, 20, leg=600, minimum=0)
         on_arc = [x[0] for x in arcs if x[1]]
         self.assertTrue(on_arc)
         self.assertLess(max(on_arc), 8.2)
@@ -271,11 +280,62 @@ local p20=R.turnPlan(A,B,at(20),10,t);assert(not p20.pivot and math.abs(p20.angl
 local p60=R.turnPlan(A,B,at(60),10,t);assert(not p60.pivot and p60.speed==10)
 local lead=R.turnLead(p60,10);assert(math.abs(lead-10/math.rad(t.turn_rate_deg_s)*math.tan(math.rad(30)))<1e-6,'lead is radius times tan(half angle)')
 local p120=R.turnPlan(A,B,at(120),10,t);assert(p120.pivot and p120.speed==0)
--- A short following leg limits the lead, so the turn speed falls; below crawl it pivots.
-local short=R.turnPlan(A,B,{x=2000+200*math.cos(math.rad(60)),z=200*math.sin(math.rad(60)),cruiseSpeed=10},10,t)
-assert(not short.pivot and short.speed<10 and short.speed>=t.crawl_speed)
-local tiny=R.turnPlan(A,B,{x=2000+8,z=14,cruiseSpeed=10},10,t);assert(tiny.pivot)
+assert(p120.reason=='ANGLE' and R.turnReason(p120,t)=='TURN 120 DEG, PIVOT ABOVE 90')
+assert(R.turnReason(p60,t)==nil and p60.reason==nil)
+-- A short following leg limits the lead, so the turn speed falls. Down to
+-- fly_through_min_percent (50) of the selected 10 b/s she slows and flies
+-- through: a 1000-block leg fits a 60 degree arc at 6.8 b/s.
+local function after(length) local r=math.rad(60);return {x=2000+length*math.cos(r),z=length*math.sin(r),cruiseSpeed=10} end
+assert(t.fly_through_min_percent==50)
+local slow=R.turnPlan(A,B,after(1000),10,t)
+assert(not slow.pivot and math.abs(slow.speed-6.80)<.01 and slow.minimumSpeed==5,tostring(slow.speed))
+-- Below it the waypoint stops and pivots: a 200-block leg would need 1.4 b/s. A
+-- 5 b/s arc needs a 736-block shorter leg (2 x 5 / 0.45 deg/s x tan 30).
+local short=R.turnPlan(A,B,after(200),10,t)
+assert(short.pivot and short.speed==0 and short.reason=='ARC')
+assert(R.turnReason(short,t)=='ARC NEEDS 736 BLOCKS, LEG 200',R.turnReason(short,t))
+-- With no minimum it flies through down to crawl speed, as before.
+t.fly_through_min_percent=0
+short=R.turnPlan(A,B,after(200),10,t);assert(not short.pivot and short.speed<10 and short.speed>=t.crawl_speed)
+local tiny=R.turnPlan(A,B,{x=2000+8,z=14,cruiseSpeed=10},10,t);assert(tiny.pivot and tiny.reason=='ARC')
+local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot and R.turnReason(same,t)=='WAYPOINTS TOO CLOSE')
 """)
+
+    def test_turn_too_tight_to_fly_fast_enough_stops_and_pivots(self):
+        # 45 degrees at 20 b/s on 600-block legs fits only at 5.7 b/s, under half the
+        # selected speed: WP1 becomes a stop and pivot, said once in the log, marked in
+        # the snapshot for the ROUTE page, and fly-through is refused there.
+        r = math.radians(45)
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, [(600, 0, 20), (600 + 600 * math.cos(r), 600 * math.sin(r), 20)])
+        sim.lua.execute("LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end")
+        log = sim.run(900)
+        messages = list(sim.lua.globals().LOGS.values())
+        pivots = [m for m in messages if 'STOP AND PIVOT AT WP1' in m]
+        self.assertEqual(len(pivots), 1, messages)
+        self.assertRegex(pivots[0], r'^Core autopilot: STOP AND PIVOT AT WP1: ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        second = [row for row in log if row['index'] == 2]
+        self.assertEqual(second[0]['mode'], 'ALIGN', 'stopped at WP1 and pivots')
+        self.assertLess(min(row['speed'] for row in log if row['index'] == 1 and row['t'] > 20), 1.5)
+        self.assertTrue(self.anchor_handover(log), log[-1])
+        # A fresh engage: the snapshot marks WP1 and refuses fly-through.
+        sim = Sim(self.lua(), PlanarPlant(heading=90), [(600, 0, 20), (600 + 600 * math.cos(r), 600 * math.sin(r), 20)])
+        sim.run(1)
+        snap = sim.lua.eval("""function(at) local e=SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1]
+            return e.forcedStop,e.forcedReason end""")
+        forced, why = snap(1)
+        self.assertTrue(forced)
+        self.assertRegex(why, r'^ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        ok, message = sim.lua.eval('function() return SIM.ap:setWaypointStop(false,1) end')()
+        self.assertFalse(ok)
+        self.assertRegex(message, r'^CANNOT FLY THROUGH WP1: ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(true,1) end')()[0], 'stop stays available')
+        # A gentle turn on long legs still flies through and is not marked.
+        sim = Sim(self.lua(), PlanarPlant(heading=90), [(3000, 0, 20), (6000, 600, 20)])
+        sim.run(1)
+        self.assertIsNone(sim.lua.eval(
+            'function(at) return SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1].forcedStop end')(1))
+        self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(false,1) end')()[0])
 
     def test_aligned_start_reaches_cruise_tracks_the_line_and_anchors(self):
         sim, log = self.fly(PlanarPlant(heading=90), [(2000, 0, 10)])
@@ -484,14 +544,15 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
         self.assertTrue(self.anchor_handover(log), log[-1])
 
     def test_stop_chosen_too_late_flies_through_and_stops_at_the_next(self):
-        # A 5 degree turn starts about 90 blocks before WP1, inside the 146-block glide
-        # from 10 b/s: chosen 120 blocks out, the stop applies from WP2.
+        # A 5 degree turn starts about 121 blocks before WP1 (its arc lead plus 7 s of
+        # anticipation at 10 b/s), inside the 146-block glide from 10 b/s: chosen 135
+        # blocks out, the stop applies from WP2.
         r1, r2 = math.radians(5), math.radians(25)
         wp2 = (2000 + 2000 * math.cos(r1), 2000 * math.sin(r1))
         entries = [(2000, 0, 10), (*wp2, 10), (wp2[0] + 2000 * math.cos(r2), wp2[1] + 2000 * math.sin(r2), 10)]
 
         def choose(sim, at):
-            return sim.ap.route.index == 1 and math.hypot(sim.plant.x - 2000, sim.plant.z) < 120
+            return sim.ap.route.index == 1 and math.hypot(sim.plant.x - 2000, sim.plant.z) < 135
         sim, log, messages, continues = self.wait_and_continue(entries, choose=choose, seconds=3000)
         self.assertIn('Core autopilot: STOP AT WP1 CHOSEN TOO LATE TO STOP; FLYING THROUGH', messages)
         second = [row for row in log if row['index'] == 2]
@@ -541,6 +602,294 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
         self.assertEqual((after[0]['index'], after[0]['mode']), (3, 'ALIGN'))
         self.assertTrue(self.anchor_handover(log), log[-1])
         self.assertLess(math.hypot(log[-1]['x'] - 4000, log[-1]['z']), 13)
+
+    def cruise_flight(self, entries, *, stops=(), abort_on=None, seconds=3000):
+        """Fly a route with cruise altitude on (Y 250, depart within 25) from Y 160.
+
+        Altitude follows the autopilot's altitude target at up to 2 b/s. stops marks
+        waypoint indexes to stop at; abort_on(row) returns True on the step to press
+        ABORT. Each WAITING is continued 30 s after she reaches the waypoint's Y.
+        Returns the sim, its log (with altitude, target and altitude status per row)
+        and the log messages.
+        """
+        lua = self.lua()
+        lua.execute("CRUISE_ALTITUDE_ON=true;ALTITUDE=160;VERTICAL_SPEED=0")
+        plant = PlanarPlant(heading=90)
+        sim = Sim(lua, plant, entries)
+        lua.execute("LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end")
+        g = lua.globals()
+        for index in stops:
+            self.assertTrue(lua.eval('function(i) return SIM.ap:setWaypointStop(true,i) end')(index)[0])
+        status = lua.eval("""function(at) local c=SIM.ap:snapshot(SIM.io,SIM.controls,at).altitudeChange
+            if not c then return nil end return c.phase,c.target,c.direction,c.abortable end""")
+        abort = lua.eval('function() return SIM.ap:abortAltitudeChange(SIM.io,SIM.controls) end')
+        resume = lua.eval('function(at) return SIM.ap:continueRoute(SIM.io,SIM.controls,at) end')
+        rows, aborted, reached = [], [], {}
+        step = plant.step
+
+        def hooked(*args):
+            at = (len(sim.log) + 1) * sim.dt
+            target = g.SIM.controls.targets.altitude
+            altitude = g.ALTITUDE
+            move = max(-1.0, min(1.0, target - altitude))  # 2 b/s over 0.5 s
+            g.ALTITUDE, g.VERTICAL_SPEED = altitude + move, move / sim.dt
+            phase = status(at)
+            row = dict(t=at, altitude=g.ALTITUDE, target=target, phase=phase[0] if phase else None,
+                       abortable=phase[3] if phase else None, index=sim.ap.route.index, state=sim.ap.state,
+                       speed=plant.speed, x=plant.x, z=plant.z)
+            rows.append(row)
+            if abort_on and not aborted and abort_on(row):
+                aborted.append((at, tuple(abort())))
+            if sim.ap.active and sim.ap.state == 'WAITING':
+                if abs(g.ALTITUDE - target) <= 1:
+                    since = reached.setdefault(sim.ap.route.index, at)
+                    if at - since >= 30:
+                        resume(at)
+            return step(*args)
+        plant.step = hooked
+        sim.run(seconds)
+        return sim, rows, list(g.LOGS.values()), aborted
+
+    def test_cruise_altitude_climb_cruise_and_approach_descent(self):
+        # From Y 160: WP1 (marked STOP, Y 140), then the destination (Y 120), cruise 250.
+        sim, rows, messages, _ = self.cruise_flight([(3000, 0, 10, 140), (6000, 0, 10, 120)], stops=(1,))
+        moving = [r for r in rows if r['speed'] > 0.5]
+        first_move = moving[0]
+        self.assertGreaterEqual(first_move['altitude'], 225, 'leaves only within 25 blocks of cruise')
+        gate = [r for r in rows if r['t'] < first_move['t'] and r['phase'] == 'CLIMB_TO_CRUISE']
+        self.assertTrue(gate and all(not r['abortable'] for r in gate))
+        # The descent to WP1 starts with the approach glide, while moving.
+        approach = next(r for r in rows if r['index'] == 1 and r['target'] == 140)
+        cruise = [r for r in rows if r['index'] == 1 and r['speed'] > 9 and r['t'] < approach['t']]
+        self.assertTrue(cruise and {r['target'] for r in cruise} == {250}, 'cruise altitude en route')
+        self.assertGreater(approach['speed'], 5)
+        self.assertGreater(3000 - approach['x'], 100, 'well before the arrival radius')
+        self.assertEqual(approach['phase'], 'APPROACH')
+        self.assertTrue(approach['abortable'])
+        self.assertIn('Core autopilot: APPROACH WP1: ALTITUDE TO Y 140.0', messages)
+        # She waits at Y 140, then climbs back to cruise before leaving WP1.
+        waiting = [r for r in rows if r['state'] == 'WAITING']
+        self.assertTrue(waiting and {r['target'] for r in waiting} == {140})
+        self.assertLessEqual(abs(waiting[-1]['altitude'] - 140), 1)
+        leg2 = [r for r in rows if r['index'] == 2]
+        leave = next(r for r in leg2 if r['speed'] > 0.5)
+        self.assertGreaterEqual(leave['altitude'], 225)
+        self.assertEqual(leg2[0]['target'], 250)
+        # The final approach descends to Y 120; the anchor finishes it, then ARRIVED.
+        final = next(r for r in leg2 if r['target'] == 120)
+        self.assertGreater(final['speed'], 5)
+        g = sim.lua.globals()
+        self.assertFalse(sim.ap.active)
+        self.assertEqual(sim.ap.arrivalAltitude, 120)
+        self.assertEqual(g.SIM.controls.targets.altitude, 120)
+        g.SIM.io.positionAnchor.state = 'ANCHORED'
+        state = sim.lua.eval('function() return SIM.ap:reportedState(SIM.io) end')
+        change = sim.lua.eval('function() local c=SIM.ap:altitudeSnapshot(SIM.io) return c and c.phase,c and c.abortable end')
+        self.assertGreater(abs(g.SIM.io.vessel.altitude - 120), 1, 'arrived above the destination Y')
+        self.assertEqual(state(), 'ARRIVAL', 'not ARRIVED until at the destination Y')
+        self.assertEqual(tuple(change()), ('ANCHORED', True))
+        g.SIM.io.vessel.altitude = 120.4
+        self.assertEqual(state(), 'ARRIVED')
+        self.assertIsNone(change()[0])
+
+    def test_abort_descent_keeps_cruise_until_anchored(self):
+        sim, rows, messages, aborted = self.cruise_flight(
+            [(3000, 0, 10, 120)], abort_on=lambda r: r['phase'] == 'APPROACH' and r['altitude'] < 245)
+        at, result = aborted[0]
+        self.assertEqual(result, (True, 'DESCENT ABORTED'))
+        after = [r for r in rows if r['t'] > at and r['index'] == 1]
+        flying = [r for r in after if r['state'] != 'ARRIVAL']
+        self.assertTrue(flying and {r['target'] for r in flying} == {250}, 'back to cruise')
+        self.assertTrue(all(r['phase'] == 'ABORTED' and not r['abortable'] for r in flying))
+        self.assertIn('Core autopilot: DESCENT ABORTED; CRUISE Y 250.0 UNTIL ANCHORED', messages)
+        # Anchored over the destination: the descent is now vertical.
+        g = sim.lua.globals()
+        self.assertFalse(sim.ap.active)
+        self.assertEqual((g.SIM.controls.targets.altitude, sim.ap.arrivalAltitude), (120, 120))
+        self.assertGreater(g.ALTITUDE, 200, 'she arrived high and descends in place')
+
+    def test_altitude_abort_when_anchored_holds_height_and_other_rules(self):
+        self.lua().execute("""
+CRUISE_ALTITUDE_ON=true
+-- After final arrival: the anchor holds her; ABORT holds the present height.
+local ap=course_fixture(90,0,0,{{2000,0,10,120}})
+ALTITUDE=250;sim_step(.5,0,0,90,0,0);ap.course.mode='TRACK';ap.state='CRUISE'
+ALTITUDE=231;assert(sim_step(1,1995,0,90,0,0))
+assert(not ap.active and ap.arrivalAltitude==120 and SIM.controls.targets.altitude==120)
+local c=ap:altitudeSnapshot(SIM.io)
+assert(c.phase=='ANCHORED' and c.direction=='DESCENT' and c.target==120 and c.abortable)
+SIM.io.positionAnchor.state='ANCHORED';assert(ap:reportedState(SIM.io)=='ARRIVAL')
+ALTITUDE=201.5;sample(SIM.io,2,1995,0,90,0,0)
+local ok,why=ap:abortAltitudeChange(SIM.io,SIM.controls)
+assert(ok and why=='DESCENT HELD' and SIM.controls.targets.altitude==201.5 and ap.arrivalAltitude==201.5)
+assert(ap:reportedState(SIM.io)=='ARRIVED' and ap:altitudeSnapshot(SIM.io)==nil)
+assert(not ap:abortAltitudeChange(SIM.io,SIM.controls),'nothing left to abort')
+
+-- Waiting at a stop waypoint: ABORT holds her there; the wait keeps the held height.
+ALTITUDE=250
+ap=course_fixture(90,0,0,{{2000,0,10,140},{4000,0,10,120}})
+assert(ap:setWaypointStop(true,1));sim_step(.5,0,0,90,0,0);ap.course.mode='TRACK';ap.state='CRUISE'
+ALTITUDE=200;assert(sim_step(1,1995,0,90,0,0)) 
+assert(ap.state=='WAITING' and SIM.controls.targets.altitude==140)
+assert(ap:altitudeSnapshot(SIM.io).phase=='ANCHORED')
+assert(select(2,ap:abortAltitudeChange(SIM.io,SIM.controls))=='DESCENT HELD')
+ALTITUDE=199;sim_step(2,1995,0,90,0,0)
+assert(SIM.controls.targets.altitude==200 and ap.route.altitudeHold.y==200 and ap:altitudeSnapshot(SIM.io)==nil)
+-- The checkpoint keeps it; restore validates it.
+local saved=ap:checkpoint()
+assert(saved.route.altitudeHold.index==1 and AP.new(SIM.io.config):restore(saved))
+local function restores(change) local copy=clone(saved);change(copy);return AP.new(SIM.io.config):restore(copy) end
+assert(not restores(function(x) x.route.altitudeHold={index=1} end))
+assert(not restores(function(x) x.route.altitudeAbort=9 end))
+assert(restores(function(x) x.route.altitudeAbort=2 end))
+
+-- A destination above cruise: cruise en route, then ABORT CLIMB on the approach.
+ALTITUDE=250
+ap=course_fixture(90,0,0,{{3000,0,10,270}})
+sim_step(.5,0,0,90,0,0);ap.course.mode='TRACK';ap.state='CRUISE';ap.speedTarget=10
+assert(sim_step(1,1000,0,90,10,0) and SIM.controls.targets.altitude==250)
+assert(sim_step(1.5,2900,0,90,6,0) and SIM.controls.targets.altitude==270)
+c=ap:altitudeSnapshot(SIM.io);assert(c.phase=='APPROACH' and c.direction=='CLIMB')
+assert(select(2,ap:abortAltitudeChange(SIM.io,SIM.controls))=='CLIMB ABORTED' and SIM.controls.targets.altitude==250)
+
+-- Cruise above the ceiling is clamped to it; with cruise altitude off, the
+-- route flies at the entry's Y from the start, as before.
+local config=clone(CONFIG);assert(require('avionics.navigation_settings').ensure(config))
+config.navigation.autopilot.cruise_altitude=300
+assert(require('avionics.route_guidance').cruiseAltitude(config,config.navigation.autopilot)==config.altitude_control.altitude_ceiling)
+config.navigation.autopilot.cruise_altitude_enabled=0
+assert(require('avionics.route_guidance').cruiseAltitude(config,config.navigation.autopilot)==nil)
+CRUISE_ALTITUDE_ON=false;ALTITUDE=160
+ap=course_fixture(90,0,0,{{2000,0,10,180}})
+assert(SIM.controls.targets.altitude==180 and ap:altitudeSnapshot(SIM.io)==nil)
+ALTITUDE=nil
+""")
+
+    def test_cancel_settles_speed_rotation_and_altitude_before_handover(self):
+        # Cancel mid-turn at cruise: speed comes down to zero, the turn stops, the
+        # altitude locks, and only then does the pilot get control.
+        r = math.radians(20)
+        entries = [(2000, 0, 10), (2000 + 2000 * math.cos(r), 2000 * math.sin(r), 10)]
+        plant = PlanarPlant(heading=90)
+        sim = Sim(self.lua(), plant, entries)
+        sim.lua.execute("""LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end
+            SIM.controls.modes.throttle='SEL';SIM.controls.targets.speed=7""")
+        disengage = sim.lua.eval('function(at) return SIM.ap:disengage(SIM.io,SIM.controls,"AP CANCELLED FROM NAVIGATOR",at) end')
+        handover = sim.lua.eval('function(at) return SIM.ap:handoverSnapshot(at) end')
+        sent = []
+        step = plant.step
+
+        def hooked(*args):
+            at = (len(sim.log) + 1) * sim.dt
+            course = sim.ap.course
+            # Cancel once she is turning on the arc (planned at 0.45 deg/s) faster than 0.3 deg/s.
+            yaw = (sim.log[-1]['heading'] - sim.log[-2]['heading']) / sim.dt if len(sim.log) > 1 else 0
+            if not sent and course is not None and course.arc is not None and abs(yaw) > 0.3:
+                sent.append((at, tuple(disengage(at)), plant.speed, yaw))
+            return step(*args)
+        plant.step = hooked
+        log = sim.run(900)
+        at, result, speed, yaw = sent[0]
+        self.assertEqual(result, (True, 'HANDOVER STARTED'))
+        self.assertGreater(speed, 5, 'cancelled at cruise, during the turn arc')
+        during = [row for row in log if row['t'] > at and row['active']]
+        self.assertTrue(during and {row['state'] for row in during} == {'HANDOVER'})
+        self.assertEqual({row['target'] for row in during}, {0.0}, 'SEL speed 0 throughout')
+        last = log[-1]
+        self.assertFalse(last['active'], 'handed over')
+        self.assertLess(abs(last['speed']), 0.2)
+        self.assertLess(last['t'] - at, 60)
+        # Turn stopped: the last 2 s of heading change under 0.3 deg/s.
+        settled = [row['heading'] for row in log if row['t'] >= last['t'] - 2]
+        self.assertLess(abs(settled[-1] - settled[0]) / 2, 0.3)
+        controls = sim.lua.globals().SIM.controls
+        self.assertEqual(controls.modes.heading, 'SEL')
+        self.assertAlmostEqual(controls.targets.heading, last['heading'] % 360, delta=0.5)
+        self.assertEqual(controls.targets.speed, 0)
+        self.assertEqual((controls.targets.altitude, controls.altitudeHandover), (160, None))
+        messages = list(sim.lua.globals().LOGS.values())
+        self.assertIn('Core autopilot: HANDOVER: ALTITUDE LOCKED Y 160.0', messages)
+        self.assertTrue(any(m.startswith('Core autopilot: HANDOVER: HEADING LOCKED') for m in messages))
+        self.assertIn('Core autopilot: AP HANDED OVER; PILOT IN CONTROL', messages)
+        # COMPLETE stays in the snapshot for 2 s, then clears.
+        shown = handover(last['t'] + 1.9)
+        self.assertTrue(shown.complete and shown.altitude.done and shown.speed.done and shown.heading.done)
+        self.assertIsNone(handover(last['t'] + 2.1))
+
+    def test_handover_conditions_skip_and_early_end(self):
+        self.lua().execute("""
+local function start(vs)
+ local ap=course_fixture(90,0,0,{{2000,0,10},{4000,0,10}})
+ SIM.controls.targets.altitude=200
+ assert(select(2,ap:disengage(SIM.io,SIM.controls,'TEST',1))=='HANDOVER STARTED')
+ assert(ap.active and ap.state=='HANDOVER' and SIM.controls.altitudeHandover==true)
+ assert(ap:checkpoint()==nil,'a reboot does not resume a cancelled route')
+ return ap
+end
+local function step(ap,at,heading,vs,speed,altitude)
+ sample(SIM.io,at,0,0,heading,speed or 0,0)
+ SIM.io.vessel.verticalSpeed=vs or 0;SIM.io.vessel.altitude=altitude or 160
+ return ap:update(SIM.io,at,SIM.controls)
+end
+-- Altitude: vertical speed held under 0.2 b/s for 2 s locks her altitude. She
+-- turns at 1 deg/s and moves at 1 b/s meanwhile, so nothing else settles.
+local ap=start()
+local function turning(t) return 90+(t-2) end
+for _,x in ipairs({{2,.5},{3,.15},{4,.25},{4.5,.1},{6,.1}}) do step(ap,x[1],turning(x[1]),x[2],1) end
+assert(not ap.handover.altitude.done,'1.5 s under the limit is not enough')
+step(ap,6.5,turning(6.5),.1,1,163.4)
+assert(ap.handover.altitude.done and ap.handover.altitude.locked==163.4)
+assert(SIM.controls.targets.altitude==163.4 and SIM.controls.altitudeHandover==nil,'normal hold at the locked altitude')
+assert(not ap.handover.heading.done and not ap.handover.speed.done)
+-- Rotation: at 1 deg/s the heading target follows her; stopped for 2 s it locks.
+local proxy=step(ap,7,95,0,1)
+assert(math.abs(ap.handover.heading.value-1)<1e-9 and proxy.targets.heading==95 and not ap.handover.heading.done)
+for _,t in ipairs({7.5,8,9,9.5}) do step(ap,t,95,0,1) end
+assert(ap.handover.heading.done and ap.handover.heading.locked==95)
+-- Speed is still above the limit: no handover yet; the AP flies SEL 0 on the locked heading.
+proxy=step(ap,10,95,0,1)
+assert(ap.active and proxy.modes.throttle=='SEL' and proxy.targets.speed==0 and proxy.targets.heading==95)
+-- X hands over at once: pilot levers, selections kept, no locks added.
+local ok,why=ap:skipHandover(SIM.io,SIM.controls)
+assert(ok and why=='PILOT IN CONTROL' and not ap.active and ap.handover==nil and ap.reason=='HANDOVER SKIPPED; PILOT IN CONTROL')
+assert(not ap:skipHandover(SIM.io,SIM.controls),'nothing left to skip')
+
+-- X before the altitude locks: altitude hold returns to the route's target.
+ap=start();step(ap,2,90,.5)
+assert(ap:skipHandover(SIM.io,SIM.controls) and SIM.controls.targets.altitude==200 and SIM.controls.altitudeHandover==nil)
+
+-- A second cancel (Navigator CANCEL AP) during the handover hands over at once.
+ap=start()
+local F=require('avionics.flight').new(SIM.io.config);F.controls=SIM.controls
+assert(F:request(SIM.io,{type='ap_disengage'},2) and not ap.active and ap.handover==nil)
+-- ... and through Flight:request the first cancel starts one; the X action skips it.
+ap=start();ap:cancel(SIM.io,SIM.controls,'RESET')
+ap=course_fixture(90,0,0,{{2000,0,10},{4000,0,10}});F=require('avionics.flight').new(SIM.io.config);F.controls=SIM.controls
+assert(F:request(SIM.io,{type='ap_disengage'},1) and ap.state=='HANDOVER')
+assert(F:request(SIM.io,{type='ap_handover_skip'},2) and not ap.active)
+assert(not F:request(SIM.io,{type='ap_handover_skip'},2))
+
+-- Lost telemetry during a handover hands over at once instead of retrying.
+ap=start();SIM.io.identityReady=false
+local out=step(ap,2,90)
+assert(out==SIM.controls and not ap.active and ap.reason=='HANDOVER ENDED EARLY: CORE IDENTITY UNVERIFIED')
+SIM.io.identityReady=true
+
+-- Waiting on a waypoint anchor is already stopped and held: cancel is immediate.
+ap=course_fixture(90,0,0,{{2000,0,10},{4000,500,10}})
+assert(ap:setWaypointStop(true,1));sim_step(.5,0,0,90,0,0)
+ap.course.mode='TRACK';ap.state='CRUISE';assert(sim_step(1,1995,2,90,0,0)) 
+assert(ap.state=='WAITING')
+assert(ap:disengage(SIM.io,SIM.controls,'TEST',2) and not ap.active and ap.handover==nil)
+
+-- A completed handover: COMPLETE for 2 s, closable with X.
+ap=start()
+for t=2,5,.5 do step(ap,t,90) end
+assert(not ap.active and ap.handover.complete)
+assert(ap:snapshot(SIM.io,SIM.controls,6).handover.complete)
+local ok,why=ap:skipHandover(SIM.io,SIM.controls)
+assert(ok and why=='HANDOVER CLOSED' and ap:snapshot(SIM.io,SIM.controls,6).handover==nil)
+""")
 
     def test_waiting_survives_reboot_and_anchor_release_ends_the_route(self):
         self.lua().execute("""

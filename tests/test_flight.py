@@ -38,12 +38,15 @@ function sample(io,at,x,z,heading,vx,vz)
     io.vessel={valid=true,at=at,uuid='ship',position={x=x,y=160,z=z},
         linearVelocity={x=vx,y=0,z=vz},forwardDirection={x=math.sin(r),y=0,z=-math.cos(r)},
         heading=heading,forwardSpeed=vx*math.sin(r)-vz*math.cos(r),
-        altitude=160,verticalSpeed=0,geometryVerified=true,velocityFrameVerified=true,
+        -- ALTITUDE / VERTICAL_SPEED: optional globals for tests that model the climb.
+        altitude=ALTITUDE or 160,verticalSpeed=VERTICAL_SPEED or 0,geometryVerified=true,velocityFrameVerified=true,
         mass=200000,environment={airPressure=1,gravity={y=-9.8}}}
 end
 function fixture(heading,vx)
     local config=clone(CONFIG);config.thrust.enabled=true
     assert(require('avionics.navigation_settings').ensure(config))
+    -- Horizontal-guidance fixtures fly at a fixed Y; tests of cruise altitude set CRUISE_ALTITUDE_ON.
+    config.navigation.autopilot.cruise_altitude_enabled=CRUISE_ALTITUDE_ON and 1 or 0
     local thrust=Thrust.new(config)
     thrust.controllerReady=function() return true end
     thrust.activationReady=function() return true end
@@ -182,6 +185,23 @@ assert(ap:snapshot(io,c,10).destination.label=='10000, 0')
 sample(io,11,0,0,90,0,0)
 assert(ap:engage(io,c,11))
 assert(ap.route.entries[1].name=='10000, 0','the route carries the coordinate name')
+""",
+'main_tab_position_entry_drops_a_saved_name': r"""
+-- A saved destination picked earlier leaves its name on the draft (as
+-- destination_select does); entering X or Z on MAIN names it by coordinates.
+local ap,io,c=fixture();ap:cancel(io,c,'DISENGAGED')
+local function picked() ap.draft.name='VILL PLAIN';ap.draft.x=2384;ap.draft.z=3616 end
+picked()
+assert(ap:edit(io,c,{type='ap_edit',key='altitude',value=200},10) and ap.draft.name=='VILL PLAIN','altitude keeps the name')
+assert(ap:edit(io,c,{type='ap_edit',key='cruiseSpeed',value=20},10) and ap.draft.name=='VILL PLAIN','speed keeps the name')
+assert(ap:edit(io,c,{type='ap_edit',key='x',value=0},10) and ap.draft.name==nil,'a new X drops the name')
+assert(ap:snapshot(io,c,10).destination.label=='0, 3616',ap:snapshot(io,c,10).destination.label)
+picked();assert(ap:edit(io,c,{type='ap_edit',key='z',value=3616},10) and ap.draft.name==nil,'re-entering Z drops it too')
+picked();sample(io,11,40,-25,90,0,0)
+assert(ap:edit(io,c,{type='ap_current'},11) and ap.draft.name==nil,'USE CURRENT POSITION drops it')
+assert(ap:snapshot(io,c,11).destination.label=='40, -25',ap:snapshot(io,c,11).destination.label)
+sample(io,12,0,0,90,0,0);assert(ap:engage(io,c,12))
+assert(ap.route.entries[1].name=='40, -25','the route carries the coordinate name')
 """,
 'short_recovery_resumes_retained_course': r"""
 local ap,io,c=fixture();cruising(ap,io)
@@ -752,6 +772,65 @@ assert(math.abs(selected(-1,0)+.77)<1e-9)
 assert(math.abs(selected(1,.4)-.154)<1e-9,'bias fades as requested speed approaches')
 assert(math.abs(selected(-1,.4)+.154)<1e-9)
 assert(selected(1,.5)==0 and selected(-1,.5)==0,'starting bias disappears at requested speed')
+""")
+
+    def test_selected_strafe_starting_bias_scales_with_remaining_distance(self):
+        lua=self.runtime()
+        lua.execute("Lateral=require('avionics.lateral')")
+        lua.execute(r"""
+local function fromRest(offset,start)
+ local ap,io,c=fixture(90,0);io.autopilot=nil
+ local lateral=Lateral.new(io.config);c.lateral=lateral
+ assert(lateral:select('SEL',io,10))
+ lateral.pending=true;lateral.offset=offset
+ sample(io,10,0,0,90,0,0);lateral:evaluate(io,10,c,0)
+ -- Start beside the expected output so the 0.25-per-sample slew does not bind.
+ lateral.output=(offset>0 and 1 or -1)*start
+ sample(io,10.5,0,0,90,0,0)
+ return lateral:evaluate(io,10.5,c,0)
+end
+-- 1.5 blocks from rest: desired 0.375 b/s, proportional 0.15, integral 0.015
+-- and a quarter of the 0.55*0.75 bias, 0.103125.
+assert(math.abs(fromRest(1.5,.1)-.268125)<1e-9,tostring(fromRest(1.5,.1)))
+assert(math.abs(fromRest(-1.5,.1)+.268125)<1e-9)
+-- Six blocks and beyond keep the full bias: 0.2 + 0.02 + 0.55.
+assert(math.abs(fromRest(6,.75)-.77)<1e-9 and math.abs(fromRest(40,.75)-.77)<1e-9)
+""")
+
+    def test_selected_strafe_settles_a_drift_through_the_target(self):
+        lua=self.runtime()
+        lua.execute("Lateral=require('avionics.lateral')")
+        lua.execute(r"""
+-- Plant fitted to the 2026-11-30 tuning recording: props rise 0.10 and fall
+-- 0.07 of full output per second and pass through zero before reversing;
+-- 0.234 b/s^2 per unit output, 12 s drag, speed read in 0.0879 b/s steps.
+-- She starts on the target drifting away at 0.35 b/s, as recorded at 160 s.
+local ap,io,c=fixture(90,0);io.autopilot=nil
+local lateral=Lateral.new(io.config);c.lateral=lateral
+sample(io,10,0,0,90,0,0);assert(lateral:select('SEL',io,10))
+lateral.pending=true;lateral.offset=0
+local z,v,applied,t,worst=0,.35,0,10,0
+for i=1,300 do
+ sample(io,t,0,z,90,0,math.floor(v/.0879+.5)*.0879)
+ local u=lateral:evaluate(io,t,c,0)
+ for _=1,20 do
+  local step=.025
+  if applied~=0 and (u*applied<0 or u==0) then
+   applied=applied>0 and math.max(0,applied-.07*step) or math.min(0,applied+.07*step)
+  elseif math.abs(u)>math.abs(applied) then
+   applied=u>0 and math.min(u,applied+.1*step) or math.max(u,applied-.1*step)
+  else
+   applied=u>0 and math.max(u,applied-.07*step) or math.min(u,applied+.07*step)
+  end
+  v=v+(.234*applied-v/12)*step;z=z+v*step
+ end
+ t=t+.5;worst=math.max(worst,math.abs(z))
+ if not lateral.pending and t>20 then break end
+end
+assert(not lateral.pending,'selected strafe settles: '..tostring(z))
+assert(t<60,'settled within 50 s: '..tostring(t))
+assert(worst<1.5,'drift stays bounded: '..tostring(worst))
+assert(math.abs(z)<=.25,'settles on the target: '..tostring(z))
 """)
 
     def test_strafe_noise_and_release_braking_status(self):
@@ -1398,6 +1477,54 @@ return reached or -1,speed,opposing
             # Far from the target the trim never opposes the error by more than a
             # small residue (the old back-calculation drove it to the 100 limit).
             self.assertLess(opposing,10,'%s -> %s trim opposed the error by %.0f'%(start,selected,opposing))
+
+    def test_handover_aims_altitude_hold_at_zero_vertical_speed(self):
+        # A READY hold climbing towards 275: the AP handover flag replaces the
+        # altitude loop's command with zero vertical speed, keeps its integral, and
+        # she levels off where she is instead of continuing to the target.
+        persistence.PersistenceTests.setUpClass()
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+        lua.execute(r"""
+Flight=require('avionics.flight')
+F=Flight.new(CONFIG);F.controls={targets={altitude=275},altitudeHandover=false}
+RUN={phase='READY',target=275,responseLagSeconds=2,lastAckWaitSeconds=.5,dynamics={sampleSeconds=.5,verticalAcceleration=0}}
+IO={nodes={},nodeFresh=function() return true end,vessel={environment={gravity={y=-11}}}}
+local gas,strength=next(F.config.verified_gas_lift_strengths)
+function controller(y,vs,raw,applied,p,mass,at)
+ IO.vessel.altitude=y;IO.vessel.verticalSpeed=vs;IO.vessel.mass=mass
+ IO.vessel.environment.airPressure=p
+ for _,q in ipairs({'FL','FR','BL','BR'}) do
+  IO.nodes[q]={balloon={gasMixValid=true,gasMix={[gas]=raw/(4*strength)}},
+   providers={bulk={controlRole='bulk',gasTypeValid=true,gasType=gas,gasOutputValid=true,
+    gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
+ end
+ local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
+ assert(ratio,why);return ratio,F.verticalTarget,F.outer.i,RUN.speedLimiter
+end
+""")
+        p=Plant(altitude=250,gas_lag=2);applied=p.raw_lift;g=lua.globals()
+
+        def fly(ticks,start):
+            nonlocal applied
+            out=None
+            for tick in range(ticks):
+                out=g.controller(p.altitude,p.vertical_speed,p.raw_lift,applied,p.air_pressure(),p.mass,(start+tick)*.5)
+                applied=min(p.maximum_raw_lift,out[0]*p.mass/max(p.air_pressure(),1e-9))
+                p.step(applied,0,.5)
+            return out
+        fly(40,0)
+        self.assertGreater(p.vertical_speed,0.3,'climbing towards 275 before the handover')
+        flagged_at=p.altitude
+        before=lua.eval('F.outer.i')
+        g.F.controls.altitudeHandover=True
+        ratio,vertical,integral,limiter=fly(1,40)
+        self.assertEqual((vertical,limiter),(0,'HANDOVER'))
+        self.assertEqual(integral,before,'the altitude integral is held')
+        fly(200,41)
+        self.assertLess(abs(p.vertical_speed),0.2,'level')
+        self.assertLess(p.altitude,270,'stopped well short of the old target')
+        self.assertLess(abs(p.altitude-flagged_at),8)
 
     def test_closed_loop_maintained_acquisition_and_hold(self):
         # Five acquisition/hold scenarios, each flown with the source modules and with
@@ -2573,6 +2700,64 @@ check(f.maintenanceStatus=="GAS MIX FIX COMPLETE",tostring(f.maintenanceStatus))
 check(f.maintenanceJob==nil,"job finished")
 return checks
 '''
+
+
+DISASSEMBLED_RESTART = r"""
+local io,f,p,clock=setup()
+local sent={}
+io.nodes={};for _,q in ipairs({"FL","FR","BL","BR"}) do io.nodes[q]={boot="boot-"..q,id=({FL=14,FR=9,BL=13,BR=10})[q]} end
+io.config.node_ids={FL=14,FR=9,BL=13,BR=10}
+io.session="core-session"
+function io:nodeFresh() return true end
+function io:sendLiftMaintenance(q,operation) sent[#sent+1]=q..":"..operation;return true,#sent end
+f.enabled=false;f.startupPending=nil;f.systemsRun=nil;f.tuningRun=nil;f.maintenanceJob=nil
+-- Confirmed disassembly: the core holds the vessel reading invalid.
+local gate={false,"VESSEL DISASSEMBLED: PHYSICS ASSEMBLER REPORTS DISASSEMBLED",{state="DISASSEMBLED",assembled=false}}
+function io:assemblyGate() return gate[1],gate[2],gate[3] end
+io.vessel={valid=false,at=10,reason="VESSEL DISASSEMBLED"}
+local state=f:maintenanceState(io,10)
+check(state.disassembled==true and state.locked==false,"disassembly lifts the restart altitude lock")
+check(f:maintenanceRequest(io,{type="maintenance_review",scope="FL"},10),"review")
+local ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},10)
+check(ok and why=="RESTART QUEUED",tostring(why))
+check(sent[1]=="FL:restart","FL asked to restart")
+-- The node comes back with a new boot and no balloon reading.
+io.nodes.FL.boot="boot-FL-2"
+f:updateMaintenance(io,12)
+check(f.maintenanceStatus=="FL RECONNECTED",tostring(f.maintenanceStatus))
+f:updateMaintenance(io,13)
+check(f.maintenanceStatus=="RESTART COMPLETE" and f.maintenanceJob==nil,tostring(f.maintenanceStatus))
+-- Uncertain assembly keeps the lock.
+gate={false,"ASSEMBLY STATE UNKNOWN",{state="ASSEMBLED",assembled=true,verified=false}}
+state=f:maintenanceState(io,20)
+check(state.disassembled==false and state.locked==true,"uncertain assembly stays locked")
+check(f:maintenanceRequest(io,{type="maintenance_review",scope="FR"},20),"review while uncertain")
+ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},20)
+check(not ok and why=="FRESH CoM ALTITUDE REQUIRED",tostring(why))
+-- Reassembly part-way through an ALL restart, above the 165 limit, stops the rest.
+gate={false,"VESSEL DISASSEMBLED",{state="DISASSEMBLED",assembled=false}}
+sent={}
+for _,q in ipairs({"FL","FR","BL","BR"}) do io.nodes[q].boot="boot-"..q end
+check(f:maintenanceRequest(io,{type="maintenance_review",scope="ALL"},30),"review all")
+ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},30)
+check(ok and sent[1]=="FL:restart",tostring(why))
+io.nodes.FL.boot="boot-FL-3"
+gate={true,nil,{state="ASSEMBLED",assembled=true,verified=true}}
+io.vessel={valid=true,at=31,altitude=200}
+f:updateMaintenance(io,31)
+check(f.maintenanceStatus=="FL WAITING FOR RECONNECT","reassembled FL needs a full reconnect: "..tostring(f.maintenanceStatus))
+io.nodes.FL.startReady=true;io.nodes.FL.altitude={valid=true};io.nodes.FL.balloon={hasBalloonValid=true,hasBalloon=true}
+f:updateMaintenance(io,32);f:updateMaintenance(io,33)
+check(f.maintenanceStatus=="ALTITUDE LOCK CHANGED; REMAINING RESTARTS STOPPED",tostring(f.maintenanceStatus))
+check(#sent==1,"FR, BL and BR stay running")
+return checks
+"""
+
+
+class CoreDisassembledRestartTests(unittest.TestCase):
+    def test_disassembly_lifts_the_restart_altitude_lock(self):
+        lua = runtime()
+        self.assertGreater(lua.execute(fixture_source() + "\n" + DISASSEMBLED_RESTART), 0)
 
 
 class CoreGasMixFixTests(unittest.TestCase):

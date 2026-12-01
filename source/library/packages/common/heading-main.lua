@@ -1072,6 +1072,48 @@ function Pixel.deviation(image, left, right, middle, height, small, displacement
     Pixel.text(image, middle, height - 7 * small, detail, index, small, "center", right - left)
 end
 
+-- Section: Vertical motion | Scrolling lines beside the altitude tape.
+-- Scroll offset in logical pixels and the os.clock time of the last advance.
+-- Each heading computer drives one monitor, so the column keeps one phase.
+local verticalMotionPhase,verticalMotionAt=0,nil
+-- Summary: Draw the vertical-motion lines in the altitude column, right of the
+-- current-altitude pointer, and advance their scroll by elapsed real time.
+-- Inputs: image; left and right, the column's pixel span; top, bottom and
+-- middle, the altitude tape's rows; small, the integer instrument scale;
+-- verticalSpeed in b/s, or nil while the sensor reading is unavailable.
+-- State: verticalMotionPhase advances by the scroll rate times the elapsed
+-- seconds, capped at 1 s per frame; verticalMotionAt records this frame's clock.
+-- Result: 1-pixel gray lines every 5 pixels (times small) between top and
+-- bottom. A nil vertical speed leaves the column empty and clears the clock,
+-- so the scroll resumes from where it stood when the reading returns.
+function Pixel.verticalMotion(image, left, right, top, bottom, middle, small, verticalSpeed)
+    local now = os.clock()
+    -- An empty column marks a missing reading; a still column means level.
+    if not finiteDisplay(verticalSpeed) then verticalMotionAt = nil; return end
+    -- Scroll rate in pixels per second: still below 0.05 b/s, then
+    -- 12/sqrt(5)*sqrt(|vs|) up to the 5 b/s vertical limit: 1.7 px/s at
+    -- 0.1 b/s, 5.4 at 1 b/s, 12 at 5 b/s. The square root keeps slow drifts
+    -- visible. Climbing is positive, which moves the lines down the screen,
+    -- the same way the tape's numbers travel.
+    local magnitude = math.min(math.abs(verticalSpeed), 5)
+    local rate = magnitude < 0.05 and 0 or 12 / math.sqrt(5) * math.sqrt(magnitude) * small
+    if verticalSpeed < 0 then rate = -rate end
+    local elapsed = verticalMotionAt and math.max(0, math.min(1, now - verticalMotionAt)) or 0
+    verticalMotionAt = now
+    local spacing = 5 * small
+    verticalMotionPhase = (verticalMotionPhase + rate * elapsed) % spacing
+    local centre = (left + right) / 2
+    local half = math.max(1, (bottom - top) / 2)
+    for y = top + math.floor(verticalMotionPhase), bottom, spacing do
+        -- Width: 14 pixels level with the pointer, following a cosine curve
+        -- to 8 pixels at the tape's top and bottom rows. Even widths keep
+        -- each line centred on the column while it scrolls.
+        local distance = math.min(1, math.abs(y - middle) / half)
+        local width = 2 * math.floor((8 + 6 * math.cos(distance * math.pi / 2)) * small / 2 + 0.5)
+        Pixel.rect(image, math.floor(centre - width / 2 + 0.5), y, width, 1, 7)
+    end
+end
+
 -- Summary: Build the approved tapes or disassembled emblem from a validated
 -- snapshot. Return nil for smaller monitors and blocked/error states so their
 -- existing wrapped messages remain available through the raster backend.
@@ -1230,6 +1272,11 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
         end
     end
     Pixel.triangle(image, axis + 6 * small, midY, 3 * small, "left", 0)
+    -- Vertical-motion lines fill the column from 14 pixels right of the tape
+    -- axis (clear of the current-altitude pointer) to 2 pixels inside the
+    -- altitude section's right margin, over the tape's rows.
+    local verticalSpeed = actual and sensorValid(vessel, "verticalSpeed") and vessel.verticalSpeed or nil
+    Pixel.verticalMotion(image, axis + 14 * small, altitudeRight - 2 * small, top, bottom, midY, small, verticalSpeed)
     Pixel.text(image, altitudeMiddle, height - 20 * small, shown(altitudeTarget, 1, false),
         targetIndex, headingScale, "center", width - split - margin)
     local footerY = height - 7 * small

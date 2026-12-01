@@ -33,6 +33,7 @@ correction and the laterals only trim a steady drift.
 | FINAL (recorded `ap_guidance_mode`) | `DECEL` | selected speed | Gliding in to the destination or a pivot waypoint below `final_hold_speed`: heading holds the leg direction and the lateral drives close the offset. |
 | Anchor hand-over | `ARRIVAL`, then reported `ARRIVED` | anchor | The anchor brakes and translates to the destination; reported arrival requires the destination anchor to settle. |
 | Wait at a waypoint | `WAITING` | anchor | Stop-and-wait routes only: the anchor holds her on an intermediate waypoint until the pilot continues (see Waypoints). |
+| Pilot handover | `HANDOVER` | selected speed 0 | After a pilot cancel: altitude, speed and rotation settle before the pilot takes over (see Cancelling). |
 
 The navigator's phase bar shows ALIGN › ACCEL/CRUISE › DECEL/FINAL › ARRIVAL. The
 third chevron and every AP status display (navigator header, heading displays,
@@ -187,12 +188,30 @@ For an intermediate waypoint the turn angle between the legs decides:
   radius × tan(angle ÷ 2) before the waypoint. That lead may use at most half of
   either leg, which caps the turn speed. The path becomes line, arc tangent to
   both legs, line; look-ahead steering follows the arc and on into the next leg.
-  The turn starts 5 s of travel at the turn speed before the arc (fixed
+  The turn starts 7 s of travel at the turn speed before the arc (fixed
   `TURN_ANTICIPATION_SECONDS` in route_guidance.lua), because her heading answers
-  about 8 s late; triggered at the arc itself, a short arc was spent getting the
-  turn started and she overshot the new leg.
-- **Stop and pivot**, when the angle exceeds `pivot_angle_deg` or the capped
-  turn speed falls below `crawl_speed`: brake to the waypoint, ALIGN, continue.
+  late; triggered at the arc itself, a short arc was spent getting the turn
+  started and she overshot the new leg. The 2026-12-01 turn-rate recording
+  measured the same response at 2, 6.4 and 20.5 b/s: 0.88 deg/s per unit yaw
+  demand after a 2.5 s delay and a 4 s time constant (0.5 deg/s reached 6.5 s
+  after full demand, about 0.9 deg/s sustained). Turn rate does not change with
+  speed; the turn radius grows with it. Planning near that sustained rate leaves
+  no room for the delay: in simulation 0.75 deg/s and 0.9 deg/s gave larger
+  offsets than 0.6. A 0.45 deg/s plan with 7 s of anticipation gave the lowest
+  worst-case offset after 10-90 degree turns at 10-28 b/s (7.7 blocks, from 14.0
+  with 0.6 deg/s and 5 s).
+- **Stop and pivot**, when the angle exceeds `pivot_angle_deg` (reason ANGLE) or
+  the capped turn speed falls below `fly_through_min_percent` of the selected
+  speed, never below `crawl_speed` (reason ARC): brake to the waypoint, ALIGN,
+  continue. Slowing for a turn is accepted down to that minimum. The core logs
+  `STOP AND PIVOT AT <name>: <reason>` once per waypoint; `R.turnReason` words
+  it (`TURN 120 DEG, PIVOT ABOVE 90`, `ARC NEEDS 1055 BLOCKS, LEG 600`: the
+  shorter leg a fly-through at the minimum speed needs, and the shorter leg the
+  route has). `R.turnCheck` plans any upcoming waypoint as guidance will; the AP
+  snapshot marks those that pivot with `forcedStop` and `forcedReason`,
+  `AP:setWaypointStop(false, i)` refuses them (`CANNOT FLY THROUGH <name>:
+  <reason>`), and the navigator ROUTE page shows their AT WP as a disabled stop
+  that names the reason in place of the page title when touched.
 - **Stop and wait**, on an intermediate waypoint whose `entry.stop` is set
   (navigator ROUTE page, opened from WAYPOINT n/m: the row's AT WP button set to pause; action
   `ap_waypoint_stop` with `index`, `AP:setWaypointStop`). A new route starts with
@@ -218,17 +237,89 @@ For an intermediate waypoint the turn angle between the legs decides:
   wait's anchor is released, the leg starts where she is and she ALIGNs as after
   a long telemetry outage (primaries idle). Skipped waypoints keep their entries.
 
-At 10 b/s and 0.6 deg/s the radius is about 950 blocks, so a 60 degree turn
-starts about 550 blocks before the waypoint.
+At 10 b/s and 0.45 deg/s the radius is about 1,270 blocks, so a 60 degree turn
+starts about 735 blocks before the waypoint (plus 70 blocks of anticipation).
+
+## Cancelling
+
+A pilot cancel (navigator CANCEL AP `ap_disengage`, the AP-disconnect input,
+remote AP cancel) calls `AP:disengage`, which starts a handover: state
+HANDOVER, route guidance off, the AP still flying through `guidanceControls`.
+`AP:handoverStep` runs each update after the usual input checks:
+
+- **Altitude.** `controls.altitudeHandover` makes the READY hold
+  (`acquisitionVerticalDemand`) command zero vertical speed instead of the
+  outer loop's demand, with the outer integral held and the target approach
+  skipped. When vertical speed has stayed under `AP.HANDOVER_VERTICAL_SPEED`
+  (0.2 b/s) for `AP.HANDOVER_SETTLE_SECONDS` (2 s), the altitude target becomes
+  her altitude (within the ceiling) and the flag clears: normal hold resumes
+  there.
+- **Speed.** SEL speed 0 until forward speed has stayed under
+  `AP.HANDOVER_SPEED` (0.2 b/s) for 2 s.
+- **Rotation.** The heading target follows her heading, which commands the turn
+  to stop. Yaw rate is the heading change between samples; under
+  `AP.HANDOVER_YAW_RATE` (0.3 deg/s) for 2 s the heading locks.
+
+A met condition stays met. With all three met, heading mode becomes SEL on the
+locked heading, a SEL speed target becomes 0 and `AP:cancel` hands over. The
+snapshot's `handover` (`AP:handoverSnapshot`) feeds the navigator strip and
+reads complete for `AP.HANDOVER_COMPLETE_SECONDS` (2 s). There is no time limit.
+
+Handed over at once instead (`AP:cancel`): a second pilot cancel, the strip's X
+(`ap_handover_skip`, `AP:skipHandover`; it also closes a completed strip), a
+cancel while waiting on a waypoint anchor (the anchor keeps holding), an input
+that would otherwise suspend the route (logged `HANDOVER ENDED EARLY: ...`),
+and every safety cancel (impact, identity change, disassembly, propulsion
+disabled, STOP SYSTEMS, kill lift). A handover is not checkpointed, so a reboot
+does not resume the cancelled route.
+
+## Cruise altitude
+
+`cruise_altitude_enabled` (default on) makes routes fly at `cruise_altitude`
+(default Y 250, clamped at use to `altitude_control.altitude_ceiling` and
+`minimum_world_y`; `R.cruiseAltitude`). Off, each leg flies at its entry's Y from
+the start, as before. On, route guidance sets the altitude target each update:
+
+- **Leaving.** Engage sets the target to cruise. After each ALIGN (engage, pivot,
+  CONTINUE, DIRECT TO, realign) the speed limit is 0 (source CLIMB) until she is
+  within `cruise_depart_margin` (default 25) below cruise (`s.climbGate`); she
+  finishes the climb moving. Above cruise she leaves at once.
+- **En route.** Cruise. Fly-through waypoints do not change it.
+- **Approach.** At a stopping point (the destination, or a waypoint stopping
+  here) the target becomes the entry's Y once the approach glide begins: the
+  glide distance from her speed to `final_approach_speed` reaches the distance
+  left to the arrival radius (`s.approachIndex`, logged `APPROACH <name>:
+  ALTITUDE TO Y`). Above cruise she climbs on the approach.
+- **Anchored.** The anchor holds position only; the lift finishes the change.
+  WAITING keeps the waypoint's Y and CONTINUE climbs back to cruise. At the
+  destination `ap.arrivalAltitude` is the entry's Y, and ARRIVED needs her
+  within `AP.ALTITUDE_REACHED_BLOCKS` (1) of it as well as a settled anchor.
+- **Abort** (`ap_altitude_abort`, `AP:abortAltitudeChange`, offered while
+  `altitudeChange.abortable`). On an approach: the target returns to cruise
+  (`route.altitudeAbort`) and the anchor finishes the change vertically after
+  arrival. Anchored (waiting or after final arrival): the target becomes her
+  present Y (`route.altitudeHold`, or `ap.arrivalAltitude` with `arrivalHeld`).
+  Both are checkpointed and validated on restore.
+
+The snapshot's `altitudeChange` (`AP:altitudeSnapshot`) carries `phase`
+(CLIMB_TO_CRUISE, APPROACH, ABORTED, ANCHORED), `target`, `direction` and
+`abortable` for the navigator's status line and ABORT DESCENT / ABORT CLIMB.
 
 ## Settings
 
-All under `navigation.autopilot`; editable in the navigator's NAV AUTOPILOT group.
+All under `navigation.autopilot`. The navigator's Settings > Nav > Autopilot page
+holds cruise altitude (ON / OFF and Y) and cruise acceleration (`speed_ramp`);
+ADVANCED ROUTE SETTINGS holds the rest in six groups: ALIGNMENT (with
+`cruise_depart_margin`), STEERING, TURNS, SPEED / TRACKING, APPROACH / ARRIVAL and
+RECOVERY / DRIFT.
 The defaults below live only in `navigation_settings.lua`; `config.json` ships no
 navigation section, and a ship's saved values are kept through updates.
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |
+| `cruise_altitude_enabled` | 1 | Cruise altitude on (1) or off (0) |
+| `cruise_altitude` | 250 | Cruise altitude Y, within the ceiling and minimum world Y |
+| `cruise_depart_margin` | 25 | Leave once within this many blocks below cruise |
 | `align_settle_seconds` | 3 | Fresh heading settling interval before acceleration |
 | `lookahead_seconds` | 10 | Look-ahead distance in seconds of travel |
 | `lookahead_min_blocks` | 40 | Shortest look-ahead |
@@ -237,8 +328,9 @@ navigation section, and a ship's saved values are kept through updates.
 | `intercept_limit_deg` | 30 | Largest angle the aim heading may make with the leg |
 | `align_tolerance_deg` | 4 | ALIGN settles within this heading error |
 | `realign_heading_deg` | 60 | Heading error that returns to ALIGN below 2 b/s |
-| `turn_rate_deg_s` | 0.6 | Planned turn rate for waypoint arcs |
+| `turn_rate_deg_s` | 0.45 | Planned turn rate for waypoint arcs (new installations; existing ones keep their stored value) |
 | `pivot_angle_deg` | 90 | Sharper turns stop and pivot |
+| `fly_through_min_percent` | 50 | Lowest fly-through turn speed, percent of the selected speed; turns that fit only slower stop and pivot |
 | `crawl_speed` | 1 | Lowest tracking speed and smallest fly-through turn speed |
 | `glide_deceleration` | 0.75 | Approach glide deceleration, b/s² |
 | `final_approach_speed` | 1 | Speed the glide reaches at the arrival radius, b/s |
@@ -294,6 +386,10 @@ cascade. Results with the defaults:
 | Four legs, only WP2 marked STOP | flies through WP1 and WP3; waits at WP2 |
 | DIRECT TO WP3 at 120 s while cruising to WP1 | ALIGN, WP2 skipped, anchors within 13 blocks of WP3 |
 | 3 s / 15 s telemetry outage | resumes tracking / re-aligns |
+| Cancel at 10 b/s on a 20 degree arc, turning 0.5 deg/s | HANDOVER; hands over 15 s later at -0.05 b/s, heading locked in SEL |
+| Handover flag on a READY hold climbing 0.58 b/s towards 275 (gas lag 2 s) | vertical command 0, integral held; levels at 269.3, 3.0 blocks above the flag point |
+| Cruise 250 from Y 160, WP1 STOP at Y 140, destination Y 120, 10 b/s, 2 b/s vertical | speed 0 until Y 226; descent starts 156 blocks out; arrives at Y 183, anchor finishes; climbs to 226 before leaving WP1; ARRIVED only at Y 120 |
+| ABORT DESCENT on the final approach | target back to 250 until the anchor holds her, then 120 vertically |
 
 These check guidance logic against an approximate plant, not physical flight.
 
@@ -326,6 +422,15 @@ Record each run on a debug disk.
 9. **Glide check:** on runs 1 and 2, compare `forward_speed` with
    `ap_speed_limit` while the source is ARRIVAL. She should follow the profile
    within about 0.5 b/s and reach the radius near `final_approach_speed`.
+10. **Cancel handover:** cancel at cruise while climbing and while turning.
+    Expect HANDOVER, vertical speed to zero and the altitude locked near where
+    she levels, speed to zero, the turn stopping and SEL HDG on that heading,
+    then COMPLETE. Repeat once with the strip's X: immediate handover.
+11. **Cruise altitude** from low ground to a low destination over high ground.
+    Expect a climb in place to within 25 of cruise, cruise en route, the descent
+    from the start of the approach glide, and the anchor finishing it. Repeat
+    with ABORT DESCENT on the approach (back to cruise, vertical descent once
+    anchored) and once anchored (holds her height).
 
 Afterwards compare `cross_track` and the heading response with the simulation,
 and adjust `predict_seconds`, `lookahead_seconds` and `turn_rate_deg_s` first.

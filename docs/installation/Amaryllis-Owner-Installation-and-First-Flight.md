@@ -81,9 +81,15 @@ For a Create `.nbt` schematic:
 4. After placing, inspect for missing blocks, disconnected machinery and unintended attachments
    to surrounding structures.
 
+For a Sable schematic:
+
+1. Place the file in the instance's `Sable-Schematics\` folder.
+2. Use the Sable Blueprint Tool to select it. 
+3. Look in the sky, and place the blueprint. 
+
 ## 3. Identify the computers
 
-Every computer aboard Amaryllis is marked with a sign showing the label to
+Every computer aboard Amaryllis is labelled with a sign, specifiying the role to
 select in the installer.
 
 Facing the bow, left is port and right is starboard. FL/FR are the bow chambers;
@@ -123,7 +129,7 @@ core use that core's release, even if a newer release is available elsewhere.
 
 ### Install core first
 
-1. On the computer marked core, run the command.
+1. On the computer labelled core, run the command first.
 2. Choose **1 Install core on this computer**.
 3. Check and confirm the displayed computer ID.
 4. Wait for the download and installation to finish. Core opens its registration
@@ -165,8 +171,7 @@ core. Web installation does not require leaving an installer floppy inserted.
 ## 5. Correct registration mistakes
 
 For a commissioning screen, hold **Ctrl+T** to return to the shell, then rerun
-`pastebin run bn1RbWtb`. Avoid terminating an operating flight controller merely
-to inspect setup; perform maintenance with the vessel supported and systems stopped.
+`pastebin run bn1RbWtb`.
 
 | Situation | Recovery |
 |---|---|
@@ -177,28 +182,18 @@ to inspect setup; perform maintenance with the vessel supported and systems stop
 | Uninstall core before import | Press **U** on core's setup screen and confirm deletion of core's files. Imported installations require a reset before this action. |
 | Core/state role change is refused | Read the refusal and use the installer removal/reset path; these roles cannot be moved through the ordinary auxiliary role-change operation. |
 
-After corrections, review all 16 assignments again. Never resolve a role conflict
-by assigning the same ComputerCraft ID to multiple physical computers.
+After corrections, review all 16 assignments again. Ensure you do not duplicate computers (e.g. by placing multiple, breaking the initial computers, or spawning another Amaryllis.)
 
 ## 6. Check machinery and hardware bindings
 
-Before assembly or starting lift:
+On Deck 0 (Cargo & Machinery): 
+Ensure at least one biodiesel tank has fuel present. 
 
-- Check diesel fuel, lava/heat supply, boiler water and required mechanical power.
-  Trace feeds to both sides; a healthy combined fuel total does not prove that
-  each engine or chamber has supply.
-- Inspect each chamber's balloon and gas hardware. The reference arrangement uses
-  **32 steam vents and one trim burner per chamber**; compare discovery with the
-  hardware configuration shipped with the vessel.
-- Verify each thrust controller discovers its transmissions and corner altitude
-  sensor, and each primary reader discovers the intended bearing.
-- Check that the four corner altitude readings reach core through their relays.
-- Confirm the cockpit bridge and its nine frequency pairs are readable on state.
-- Check bridge and heading monitors show advancing information.
+On Deck 1 (Lift): Find the room labeled "Auxillary Engine Control". 
+Follow the Instructions on the signs until the engines start. Check Max Engine Throttle (Analog Lever 0),
+and ensure you have at least 800k-1m SU total. 
+Ensure the "Propulsion Ready" lamp is lit. If not, flick the Overstress Lever a couple times.
 
-Resolve missing hardware, ambiguous discovery, supply faults and conflicting
-frequencies before commissioning. Software bindings do not verify that a fuel
-valve is open or a propeller's physical direction is correct.
 
 ## 7. Assemble and verify controls
 
@@ -220,10 +215,10 @@ and hold rates, so use the configured values rather than assuming a fixed step.
 | Control mode | Input behavior |
 |---|---|
 | Heading MANUAL | Steering requests a turn directly. |
-| Heading SEL | Steering changes the retained heading target. Holding both heading inputs for the configured centering time selects the measured heading. |
-| Throttle MAN | Forward/reverse inputs request acceleration or deceleration. |
-| Throttle SEL | Inputs change the retained signed speed target. Set it to zero to request braking. |
-| Throttle DIRECT | Inputs request drive output within configured limits. |
+| Heading SEL | Steering changes a heading target. Holding both heading inputs returns the target to the current heading. |
+| Throttle MAN | Moving the throttle lever (Mouse UP/DOWN) increases or decreases an acceleration value. |
+| Throttle SEL | Moving the throttle lever changes a speed target. Pressing the mouse button resets the target to 0 |
+| Throttle DIRECT | Inputs shaft output directly, similar to a throttle lever bound to a redstone link. |
 | Strafe MANUAL | Strafe input requests sideways thrust while held. |
 | Strafe SEL | Input changes a sideways offset; both inputs brake and return to manual strafe. |
 | Altitude | Up/down changes the retained altitude target, with configured tap and hold behavior. |
@@ -268,10 +263,14 @@ After onboard manual checks pass:
 1. Open **NAVIGATION → MAIN** and enter the destination X/Z, **ALTITUDE** and
    **SPEED B/S** (cruise speed). **USE CURRENT POSITION** copies the vessel's
    position; **SAVED DESTINATIONS** opens the saved list under **ADVANCED**.
+   A destination entered here is named by its coordinates (for example
+   `704, 704`) on the AP page, the route and the heading monitors. A saved
+   destination keeps its name until X or Z is entered or **USE CURRENT
+   POSITION** is pressed; altitude and speed changes keep it.
 2. Review coordinate signs, altitude, speed and clearance for the full hull.
 3. Choose a short, unobstructed low-speed route for the first AP test. Release
-   an active digital anchor (**NAVIGATION → ANCHOR → RELEASE ANCHOR**) and return
-   controls to neutral.
+   an active digital anchor (**NAVIGATION → ANCHOR → RELEASE ANCHOR**, or the
+   AP-disconnect input) and return controls to neutral.
 4. Select **ENGAGE AP** and resolve any displayed blocking reason.
 5. Observe the phase bar: **ALIGN → ACCEL / CRUISE → DECEL → ARRIVAL**. ALIGN
    turns her onto the route heading before powered travel. ACCEL and CRUISE
@@ -291,13 +290,30 @@ destination. **MOVE** reorders the selected waypoint with the arrows beside the
 list, then **CONFIRM**. **START ROUTE** engages AP along the route. Gentle turns
 are flown through on an arc; turns above 90 degrees stop and turn in place.
 
+With **CRUISE ALTITUDE** on (**SETTINGS → NAV / ANCHOR → AUTOPILOT SETTINGS**,
+default on at Y 250), she climbs in place after aligning and leaves once within
+25 blocks of cruise (**ADVANCED ROUTE SETTINGS → ALIGNMENT**), flies the route
+at cruise, and changes to each stopping point's Y from the start of its approach
+glide; the anchor holds her while the change finishes. Destinations below the
+terrain on the way can then be entered at their own Y. The navigation screen
+shows the climb or descent beside the destination; **ABORT DESCENT** (or
+**ABORT CLIMB**) on the approach returns her to cruise and the change finishes
+vertically once anchored; once anchored it holds her present height. She reports
+**ARRIVED** at the destination Y. Turn it off to fly each leg at its waypoint's
+Y, as before.
+
 While a route runs, touch **WAYPOINT n/m** on the navigation screen to open the
 **ROUTE** page; **< BACK** returns. Each waypoint has a row with its remaining
 distance and time at its cruise speed (waits and turns not included); passed
 waypoints are gray and the current one is purple with **>**. **AT WP** on each
 upcoming waypoint before the last is a button showing its choice: play for fly
 through (every waypoint starts this way), pause on a white fill for stop and
-wait. Touching it switches. At a pause
+wait. Touching it switches. A waypoint whose turn she cannot fly through
+(sharper than 90 degrees, or an arc too long for its legs at half the
+waypoint's speed; **NAV AUTOPILOT ADVANCED > TURNS**) shows a gray pause
+that cannot be switched: touching it shows why in yellow at the top of the
+page, for example `WP3 STOPS: ARC NEEDS 1055 BLOCKS, LEG 600`. She stops
+there, turns, and continues by herself. At a pause
 waypoint she glides to a stop and the anchor holds her there (**AP -
 WAITING**); **CONTINUE** releases the anchor and flies the next leg. Marked too
 late to stop, she flies through that waypoint. Touch a row, then **DIRECT TO**
@@ -314,9 +330,19 @@ short reason on the button for 3 seconds, for example **RELEASE ANCHOR** while
 the anchor holds position.
 
 Use **CANCEL AP** on the navigation screen, or the configured AP-disconnect
-input, to cancel AP. The digital anchor uses active propulsion for horizontal positioning;
+input, to cancel AP. AP then settles her before handing over (**AP -
+HANDOVER**): she stops climbing or sinking and holds the altitude where she
+levels off, brakes to a stop, and lets any turn stop, then holds that heading
+in **SEL HDG**. A strip at the bottom of every Navigator page shows **ALT**,
+**SPEED** and **HEADING**, each turning green when settled for 2 seconds; it
+reads **COMPLETE** at handover and closes 2 seconds later. The **X** on the
+strip, or a second cancel, hands over at once with the levers acting at their
+current position. While she waits on a waypoint anchor, cancel hands over at
+once and the anchor keeps holding. The digital anchor uses active propulsion for horizontal positioning;
 altitude control still supplies lift. Release the anchor and neutralize inputs
-before resuming cockpit commands.
+before resuming cockpit commands. With AP off, the AP-disconnect input releases
+the anchor as **RELEASE ANCHOR** does; while AP waits on a waypoint anchor, the
+first press ends AP and a second press releases the anchor.
 
 AP does not plan terrain clearance or automatic landing. Impact/obstruction
 warnings react to measured behavior. Monitor route deviation and actual motion;

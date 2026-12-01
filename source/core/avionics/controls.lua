@@ -280,10 +280,23 @@ function Controls:update(io,now)
     if self.disconnectLatch and not pressed(raw,"ap_disconnect") then self.disconnectLatch=false end
     local anchorActive=io.positionAnchor and io.positionAnchor.active
     local apActive=io.autopilot and io.autopilot.active
-    if apActive and pressed(raw,"ap_disconnect") then
-        io.autopilot:cancel(io,self,"PILOT DISENGAGED AUTOPILOT; SELECTED MODES RETAINED")
+    if apActive and pressed(raw,"ap_disconnect") and not self.disconnectLatch then
+        -- Starts the settling handover; a new press during it (released first)
+        -- hands over at once. A held click stays latched and does nothing more.
+        io.autopilot:disengage(io,self,"AP CANCELLED FROM FLIGHT CONTROLS",now)
         self.disconnectLatch=true
         return -- Do not consume the disconnect sample again as a manual command.
+    end
+    if anchorActive and not apActive and pressed(raw,"ap_disconnect") and not self.disconnectLatch then
+        -- With AP off and the anchor holding her, the disconnect input releases the
+        -- anchor as the Navigator's RELEASE ANCHOR does: selections are kept, the
+        -- levers act again once every one reads neutral, and propulsion stops.
+        -- (While AP waits on a waypoint anchor, the first press ends AP and the
+        -- anchor keeps holding; a second press releases it.)
+        io.positionAnchor:cancel(self,"ANCHOR RELEASED BY AP DISCONNECT")
+        if io.thrust then io.thrust:stop(io,"ANCHOR RELEASED") end
+        self.disconnectLatch=true
+        return
     end
     local disconnectHeld=pressed(raw,"ap_disconnect") and not self.disconnectLatch
     -- With AP inactive, the disconnect input requests zero selected speed.

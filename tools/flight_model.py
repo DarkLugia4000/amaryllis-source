@@ -150,9 +150,13 @@ def calibrate(recording):
 class PlanarPlant:
     """Horizontal Amaryllis motion for route-guidance scenarios.
 
-    Yaw follows a first-order response to yaw demand after a transport delay:
-    2 s delay, 6 s time constant, 1.05 deg/s per unit demand (fit to the
-    2026-11-28 ALIGN recording, RMS error 0.028 deg/s over a 100 s turn).
+    Yaw follows a first-order response to yaw demand after a transport delay.
+    At rest (below 1 b/s): 2 s delay, 6 s time constant, 1.05 deg/s per unit
+    demand (fit to the 2026-11-28 ALIGN recording, RMS error 0.028 deg/s over a
+    100 s turn). Moving (2 b/s and above): 2.5 s delay, 4 s time constant,
+    0.88 deg/s per unit demand (fit to the 2026-12-01 turn-rate recording,
+    45-50 degree turns at 2, 6.4 and 20.5 b/s, RMS error 0.052 deg/s; the at-rest
+    values give 0.115 there). The two blend linearly between 1 and 2 b/s.
     Forward motion uses the propulsion chain measured from main-bearing readings
     (source/core/avionics/propulsion_model.lua): thrust lags 1.22e6 x output by
     1.5 s rising and 2.5 s falling; hull acceleration is 5.04e-6 x thrust - v/4.8 s.
@@ -175,6 +179,9 @@ class PlanarPlant:
     yaw_gain: float=1.05
     yaw_delay: float=2.0
     yaw_tau: float=6.0
+    yaw_gain_moving: float=.88
+    yaw_delay_moving: float=2.5
+    yaw_tau_moving: float=4.0
     output: float=None
     thrust: float=None
     thrust_per_output: float=1.22e6
@@ -233,9 +240,14 @@ class PlanarPlant:
         self.side_history.append((self.time,max(-1,min(1,side_demand))))
         n=max(1,math.ceil(dt/.05));h=dt/n
         for _ in range(n):
-            u=self._delayed(self.yaw_history,self.yaw_delay)
-            goal=self.yaw_gain*u
-            self.yaw_rate=goal+(self.yaw_rate-goal)*math.exp(-h/self.yaw_tau)
+            # Blend the at-rest and moving yaw fits over 1-2 b/s of forward speed.
+            m=max(0.0,min(1.0,abs(self.speed)-1.0))
+            gain=self.yaw_gain+(self.yaw_gain_moving-self.yaw_gain)*m
+            delay=self.yaw_delay+(self.yaw_delay_moving-self.yaw_delay)*m
+            tau=self.yaw_tau+(self.yaw_tau_moving-self.yaw_tau)*m
+            u=self._delayed(self.yaw_history,delay)
+            goal=gain*u
+            self.yaw_rate=goal+(self.yaw_rate-goal)*math.exp(-h/tau)
             self.heading=(self.heading+self.yaw_rate*h)%360
             self._forward(speed_target,h)
             s=self._delayed(self.side_history,self.side_delay)

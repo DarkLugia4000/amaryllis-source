@@ -113,7 +113,7 @@ function Ops:execute(item,now)
     local ap=f:ensureAutopilot(io)
     if p.action=="ap_cancel" then
         if not ap.active or ap.remoteOwner~=item.pair then return false,"THIS REMOTE DOES NOT OWN THE ACTIVE ROUTE" end
-        ap:cancel(io,f.controls,"AP DISENGAGED")
+        ap:disengage(io,f.controls,"AP CANCELLED FROM REMOTE",now)
         self.owner=nil;return true,"AP DISENGAGED"
     end
     if ap.active then return false,"AUTOPILOT ALREADY ACTIVE; ROUTE REPLACEMENT REFUSED" end

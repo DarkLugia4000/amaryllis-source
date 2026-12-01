@@ -627,6 +627,90 @@ assert(value==-1.8 and colour==0 and label:find('DEV ',1,true),'AP owns shared s
 PIXEL.deviation=original
 ''')
 
+    def test_vertical_motion_lines_curve_and_scroll_with_vertical_speed(self):
+        self.lua.execute('''
+local clock=0;local realClock=os.clock;os.clock=function() return clock end
+-- Draw one frame of the column (x 10-40, tape rows 5-35, pointer row 20)
+-- after advancing the clock, and list each gray line's row, width and centre.
+local function lines(vs,step,small)
+ clock=clock+(step or 0)
+ local image=PIXEL.new(80,80)
+ PIXEL.verticalMotion(image,10,40,5,35,20,small or 1,vs)
+ local found={}
+ for y=1,80 do
+  local first,last
+  for x=1,80 do if image.rows[y][x]==string.char(7) then first=first or x;last=x end end
+  if first then found[#found+1]={y=y-1,width=last-first+1,centre=(first+last)/2} end
+ end
+ return found
+end
+local function rows(found) local out={} for i,l in ipairs(found)do out[i]=l.y end return table.concat(out,',') end
+local function widthAt(found,y) for _,l in ipairs(found)do if l.y==y then return l.width end end end
+assert(#lines(nil,0)==0,'empty without a vertical speed')
+-- Lines every 5 rows inside the tape span, sharing one centre.
+local level=lines(0,0)
+assert(#level>=6,'lines fill the tape span')
+for i,l in ipairs(level)do
+ assert(l.y>=5 and l.y<=35,'inside the tape rows')
+ assert(l.centre==level[1].centre,'one centre for every width')
+ if i>1 then assert(l.y-level[i-1].y==5,'5 pixels apart') end
+end
+local still=rows(level)
+assert(rows(lines(0,10))==still,'level flight stands still')
+assert(rows(lines(.04,10))==still,'below 0.05 b/s stands still')
+assert(rows(lines(-.04,10))==still,'below 0.05 b/s descending stands still')
+-- 1 b/s scrolls 12/sqrt(5) = 5.37 px/s: 0.75 s climbing moves the lines
+-- 4 rows down (one row up, modulo the 5-pixel spacing); the same descent
+-- brings them back.
+local climbed=lines(1,.75)
+assert(climbed[1].y==level[1].y-1 or climbed[1].y==level[1].y+4,'climb moves the lines down: '..rows(climbed))
+assert(rows(lines(-1,.75))==still,'descent moves them back up')
+-- Widths: 14 level with the pointer (row 20), 8 on the end rows.
+local probe;local guard=0
+repeat probe=lines(.3,.25);guard=guard+1 until widthAt(probe,20) or guard>200
+assert(widthAt(probe,20)==14,'14 pixels level with the pointer')
+guard=0;repeat probe=lines(.3,.25);guard=guard+1 until widthAt(probe,5) or guard>200
+assert(widthAt(probe,5)==8,'8 pixels on the top row')
+for _,l in ipairs(probe)do assert(l.width>=8 and l.width<=14 and l.width%2==0,'even widths 8-14') end
+-- 50 b/s scrolls at the 5 b/s rate (12 px/s); a 30 s pause advances 1 s.
+local start=lines(0,0)[1].y
+local fast=lines(50,1)[1].y
+local capped=lines(0,0);local pause=lines(-5,0);pause=lines(-5,30)[1].y
+assert((fast-start)%5==12%5,'5 b/s cap: '..start..' to '..fast)
+assert((pause-fast)%5==(-12)%5,'a long pause advances 1 s: '..fast..' to '..pause)
+-- Integer scale 2 doubles widths and spacing.
+local big=lines(0,0,2)
+for i,l in ipairs(big)do if i>1 then assert(l.y-big[i-1].y==10,'10 pixels apart at scale 2') end end
+local wide=0;for _,l in ipairs(big)do wide=math.max(wide,l.width)end
+assert(wide>=24 and wide<=28,'scale 2 lines reach 28 pixels: '..wide)
+os.clock=realClock
+''')
+
+    def test_vertical_motion_column_sits_beside_the_altitude_tape(self):
+        self.lua.execute('''
+local original=PIXEL.verticalMotion
+local args
+PIXEL.verticalMotion=function(image,left,right,top,bottom,middle,small,vs)
+ args={left=left,right=right,top=top,bottom=bottom,middle=middle,small=small,vs=vs}
+ return original(image,left,right,top,bottom,middle,small,vs)
+end
+SNAP.vessel.verticalSpeed=1.5
+assert(PIXEL.frame(SNAP,'center',57,10,342,90))
+-- 342 px: altitude axis at 226, current-altitude pointer to 232, the
+-- altitude section's right margin at 268.
+assert(args.left==240 and args.right==266,'column right of the pointer: '..args.left..'-'..args.right)
+assert(args.top==30 and args.bottom==64 and args.middle==47,'tape rows')
+assert(args.vs==1.5 and args.small==1)
+-- The centre monitor shows its error screen without vertical speed; a side
+-- heading monitor keeps its tapes and passes nil, leaving the column empty.
+SNAP.vessel.verticalSpeedValid=false
+assert(PIXEL.frame(SNAP,'left',57,10,342,90));assert(args.vs==nil,'invalid reading passes nil')
+SNAP.vessel.verticalSpeedValid=nil;SNAP.vessel.altitude=nil
+assert(PIXEL.frame(SNAP,'left',57,10,342,90));assert(args.vs==nil,'missing altitude passes nil')
+SNAP.vessel.altitude=160;SNAP.vessel.verticalSpeed=0
+PIXEL.verticalMotion=original
+''')
+
     def test_native_layout_bounds_for_all_modes_and_monitor_sizes(self):
         self.lua.execute('''
 for _,size in ipairs({{240,80},{342,90},{480,144},{684,180},{960,300}})do
@@ -1045,6 +1129,64 @@ local page=ui:touch(210,207,s)
 assert(page and page.page=='SHIP','Ship remains accessible')
 """)
 
+    def test_disassembled_vessel_keeps_lift_maintenance(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+s.assembly={state='DISASSEMBLED',assembled=false}
+s.maintenance={disassembled=true,locked=false}
+ui.settingsView='MAINTENANCE'
+local BUTTONS={}
+local button=UI.Pixel.button
+UI.Pixel.button=function(self,x,y,w,h,label,action,enabled,...)
+ BUTTONS[label]=enabled~=false
+ return button(self,x,y,w,h,label,action,enabled,...)
+end
+assert(ui:draw(s))
+-- Probe reset, hardware recheck and every lift restart scope stay enabled.
+for _,label in ipairs({'PROBE RESET','HARDWARE RECHECK','ALL','FL','FR','BL','BR'}) do
+ assert(BUTTONS[label]==true,label..' enabled while disassembled')
+end
+local function region(kind,field,value)
+ for _,r in ipairs(ui.regions) do
+  if r.action.type==kind and (field==nil or r.action[field]==value) then return r end
+ end
+end
+local sent=ui:touch(region('maintenance_probe_cycle').x+5,region('maintenance_probe_cycle').y+5,s)
+assert(sent and sent.type=='maintenance_probe_cycle','probe reset is sent')
+sent=ui:touch(region('maintenance_review','scope','FL').x+5,region('maintenance_review','scope','FL').y+5,s)
+assert(sent and sent.type=='maintenance_review' and sent.scope=='FL','restart review is sent')
+-- The restart confirmation goes straight to confirm: the altitude lock is lifted.
+s.maintenance.review={token='7:1',scope='FL'}
+assert(ui:draw(s));assert(hasText('CONFIRM LIFT RESTART'))
+local confirm;for _,r in ipairs(ui.regions) do if r.action.type=='maintenance_confirm' then confirm=r end end
+assert(confirm and not region('maintenance_override'),'confirm without override')
+-- Actions that create lift or thrust stay locked.
+s.maintenance.review=nil;assert(ui:draw(s))
+UI.Pixel.button=button
+""")
+
+    def test_disassembled_vessel_keeps_the_settings_keyboard(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+s.assembly={state='DISASSEMBLED',assembled=false}
+local entry={key='target_speed',label='Target speed',value=5,min=0,max=10}
+ui:activate({localAction='setting_edit',entry=entry},s)
+assert(ui:draw(s));assert(ui.editor and hasText('SAVE'),'settings keyboard stays open while disassembled')
+-- Touch keys and the physical keyboard both type into it; a redraw keeps it.
+ui:activate({localAction='key',key='CLEAR'},s);ui:activate({localAction='key',key='7'},s)
+assert(ui:draw(s));ui:input('char','.');ui:input('char','5')
+assert(ui:draw(s));assert(ui.editor and ui.editor.buffer=='7.5',tostring(ui.editor and ui.editor.buffer))
+local saved=ui:activate({localAction='key',key='SAVE'},s)
+assert(saved and saved.type=='setting_update' and saved.key=='target_speed' and saved.value==7.5,'setting saved')
+-- A local display setting stays open too.
+ui:activate({localAction='setting_edit',entry={key='brightness',label='Brightness',value=1,min=0,max=2,localSetting=true}},s)
+assert(ui:draw(s));assert(ui.editor,'display setting editor stays open')
+ui.editor=nil
+-- A navigation editor closes with the locked NAV page.
+ui:openEditor('name','NAME','HOME',{type='destination_edit',index=1,key='name'})
+assert(ui:draw(s));assert(ui.editor==nil,'navigation editor closes while disassembled')
+""")
+
     def test_disassembled_ship_shows_saved_gas_and_probe_only(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'SHIP')
@@ -1063,6 +1205,149 @@ s.displayStale=true;assert(ui:draw(s))
 assert(not hasText('GAS 43210') and not hasText('TGT 44000'))
 s.displayStale=false;s.assembly={state='ASSEMBLED',assembled=true}
 ui.shipView='PROP';assert(ui:draw(s));assert(hasText('MAIN ENGINES'))
+""")
+
+    def test_cruise_altitude_settings_and_abort(self):
+        nav=(project.ROOT/'source/core/avionics/navigation_settings.lua').read_text(encoding='utf-8')
+        lua=self.runtime()
+        lua.execute('NAVSET=(function() '+nav+' end)()')
+        lua.execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+s.settings=s.settings or {};s.settings.entries={}
+for _,f in ipairs(NAVSET.fields) do
+ s.settings.entries[#s.settings.entries+1]={key='nav_'..f.group..'_'..f.key,label=f.label,value=f.default,
+  min=f.min,max=f.max,step=f.step,group=f.group=='anchor' and 'NAV ANCHOR' or 'NAV AUTOPILOT'}
+end
+local SELECTED={}
+local button=UI.Pixel.button
+UI.Pixel.button=function(self,x,y,w,h,label,action,enabled,selected,danger,...)
+ SELECTED[label]={selected=selected==true,danger=danger==true,enabled=enabled~=false}
+ return button(self,x,y,w,h,label,action,enabled,selected,danger,...)
+end
+local function region(field,value,extra,extraValue)
+ for _,r in ipairs(ui.regions) do
+  local a=r.action
+  if (a[field]==value) and (extra==nil or a[extra]==extraValue) then return r end
+ end
+end
+local function tap(r) return ui:touch(r.x+5,r.y+5,s) end
+-- General page: CRUISE ALTITUDE with ON / OFF, its Y and cruise acceleration.
+ui.settingsView='NAV AUTOPILOT';SELECTED={};assert(ui:draw(s))
+assert(hasText('CRUISE ALTITUDE') and hasText('Y 250.0') and hasText('Cruise acceleration b/s^2 0.500'))
+assert(SELECTED.ON.selected and not SELECTED.OFF.selected,'on by default')
+local off=tap(region('key','nav_autopilot_cruise_altitude_enabled','value',0))
+assert(off.type=='setting_update' and off.value==0)
+assert(ui:draw(s))
+local up=tap(region('key','nav_autopilot_cruise_altitude','value',255));assert(up and up.type=='setting_update','+ raises the cruise Y by its 5-block step')
+assert(not hasText('Alignment settling'),'the advanced settings are on their own pages')
+-- ADVANCED ROUTE SETTINGS: six groups; ALIGNMENT carries the depart margin.
+tap(region('view','NAV AUTOPILOT ADVANCED'));assert(ui:draw(s))
+for _,g in ipairs({'ALIGNMENT','STEERING','TURNS','SPEED / TRACKING','APPROACH / ARRIVAL','RECOVERY / DRIFT'}) do assert(hasText(g)) end
+tap(region('view','ALIGNMENT'));assert(ui:draw(s))
+assert(hasText('Depart within blocks of cruise 25.000') and hasText('Alignment tolerance'))
+-- Every autopilot setting but the three on the general page sits in exactly one group.
+local seen={}
+for _,g in ipairs({'ALIGNMENT','STEERING','TURNS','SPEED / TRACKING','APPROACH / ARRIVAL','RECOVERY / DRIFT'}) do
+ ui.settingsView=g
+ for page=0,3 do ui.settingsOffset=page*6;assert(ui:draw(s))
+  for _,r in ipairs(ui.regions) do if r.action.localAction=='setting_edit' then
+   local key=r.action.entry.key;assert(not seen[key] or seen[key]==g,key);seen[key]=g end end
+ end
+end
+local count=0
+for _,f in ipairs(NAVSET.fields) do if f.group=='autopilot' then
+ local key='nav_autopilot_'..f.key
+ if ({cruise_altitude_enabled=true,cruise_altitude=true,speed_ramp=true})[f.key] then assert(not seen[key],key)
+ else assert(seen[key],key..' is in no group');count=count+1 end
+end end
+assert(count==27)
+-- BACK climbs the hierarchy.
+ui.settingsView='APPROACH / ARRIVAL';assert(ui:draw(s));tap(region('view','NAV AUTOPILOT ADVANCED'))
+assert(ui.settingsView=='NAV AUTOPILOT ADVANCED');assert(ui:draw(s));tap(region('view','NAV AUTOPILOT'))
+assert(ui.settingsView=='NAV AUTOPILOT')
+
+-- AP page: the altitude status, and ABORT while a change can be stopped.
+s.page='NAV';s.autopilot.active=true;s.autopilot.state='DECEL'
+s.autopilot.route={kind='single',index=1,entries={{name='LOW HARBOUR',x=1200,z=-3400,altitude=120,cruiseSpeed=10}}}
+s.autopilot.altitudeChange={phase='APPROACH',target=120,direction='DESCENT',abortable=true}
+SELECTED={};assert(ui:draw(s))
+assert(hasText('DESCENDING TO Y 120.0') and SELECTED['ABORT DESCENT'].danger)
+local abort=region('type','ap_altitude_abort');assert(abort and abort.enabled)
+assert(tap(abort).type=='ap_altitude_abort')
+s.emergencyLift={latched=true};s.fleetBoot={ready=false};assert(ui:draw(s))
+assert(region('type','ap_altitude_abort').enabled,'always available');s.emergencyLift=nil;s.fleetBoot=nil
+s.autopilot.altitudeChange={phase='APPROACH',target=270,direction='CLIMB',abortable=true}
+SELECTED={};assert(ui:draw(s));assert(hasText('CLIMBING TO Y 270.0') and SELECTED['ABORT CLIMB'])
+s.autopilot.altitudeChange={phase='ABORTED',target=250,direction='DESCENT',abortable=false}
+assert(ui:draw(s));assert(hasText('DESCENT ABORTED:') and hasText('CRUISE Y 250.0') and not region('type','ap_altitude_abort'))
+s.autopilot.altitudeChange={phase='CLIMB_TO_CRUISE',target=250,direction='CLIMB',abortable=false}
+assert(ui:draw(s));assert(hasText('CLIMBING TO CRUISE Y') and not region('type','ap_altitude_abort'))
+-- Anchored after final arrival (AP off): the AP page stays with ABORT, without CANCEL AP.
+s.autopilot.active=false;s.autopilot.state='ARRIVAL'
+s.autopilot.altitudeChange={phase='ANCHORED',target=120,direction='DESCENT',abortable=true}
+assert(ui:draw(s));assert(hasText('LOW HARBOUR') and region('type','ap_altitude_abort') and not region('type','ap_disengage'))
+-- Once she is at the destination Y, the usual destination page returns.
+s.autopilot.altitudeChange=nil;assert(ui:draw(s));assert(hasText('ENGAGE AP') and not region('type','ap_altitude_abort'))
+""")
+
+    def test_ap_handover_strip(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.autopilot.active=true;s.autopilot.state='HANDOVER';s.autopilot.displayState='HANDOVER'
+s.autopilot.handover={reason='AP CANCELLED FROM NAVIGATOR',complete=false,
+ altitude={done=false,value=.42},speed={done=false,value=12.4},heading={done=false,value=1.8}}
+local function region(kind)
+ for _,r in ipairs(ui.regions) do if r.action.type==kind or r.action.localAction==kind then return r end end
+end
+assert(ui:draw(s))
+assert(hasText('AP - HANDOVER') and hasText('AP HANDOVER') and hasText('SETTLING'))
+assert(hasText('VS +0.42') and hasText('12.4 B/S') and hasText('YAW 1.8'))
+local x=region('ap_handover_skip');assert(x and x.enabled and x.x==318 and x.y==149)
+for _,r in ipairs(ui.regions) do
+ assert(r==x or r.y+r.h<=146 or r.y>=196,'no page touch under the strip')
+end
+assert(ui:touch(x.x+8,x.y+8,s).type=='ap_handover_skip')
+-- Locked values replace the live ones as each condition is met.
+s.autopilot.handover.altitude={done=true,value=.04,locked=271.3}
+s.autopilot.handover.heading={done=true,value=.1,locked=209}
+assert(ui:draw(s));assert(hasText('Y 271.3') and hasText('SEL 209.0') and hasText('SETTLING'))
+-- COMPLETE after the handover; the X still answers (it closes the strip).
+s.autopilot.active=false;s.autopilot.handover.complete=true;s.autopilot.handover.speed={done=true,value=0}
+assert(ui:draw(s));assert(hasText('COMPLETE') and region('ap_handover_skip').enabled)
+-- Always available: an armed lift kill, a fleet not ready or another page do not block it.
+s.emergencyLift={latched=true};s.fleetBoot={ready=false};s.page='SETTINGS'
+assert(ui:draw(s));assert(region('ap_handover_skip').enabled)
+-- No handover: no strip.
+s.autopilot.handover=nil;assert(ui:draw(s));assert(not hasText('AP HANDOVER') and not region('ap_handover_skip'))
+""")
+
+    def test_route_page_holds_forced_stops(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'NAV')
+local entries={}
+for i=1,6 do entries[i]={name='WP'..i,x=i*1000,z=0,altitude=210,cruiseSpeed=10} end
+entries[3].forcedStop=true;entries[3].forcedReason='ARC NEEDS 1055 BLOCKS, LEG 600'
+s.autopilot.active=true;s.autopilot.state='CRUISE';s.autopilot.distance=500;s.autopilot.cruiseSpeed=10
+s.autopilot.route={kind='waypoints',index=2,entries=entries}
+ui.apView='ROUTE';ui.routeOffset=0;assert(ui:draw(s))
+local function region(kind,field,value)
+ for _,r in ipairs(ui.regions) do
+  local a=r.action
+  if (a.type==kind or a.localAction==kind) and (field==nil or a[field]==value) then return r end
+ end
+end
+-- WP3's AT WP shows stop (two gray bars) on a disabled button; WP4's still toggles.
+local function px(x,y) return ui.previous[y+1]:byte(x+1) end
+local x,y=258+23,58+2*21+6
+assert(px(x,y)==7 and px(x+1,y+6)==7 and px(x+3,y)==7 and px(x+4,y+6)==7 and px(x+2,y+3)~=7,'pause bars')
+local forced=region('ap_waypoint_stop','index',3);assert(forced and not forced.enabled)
+assert(region('ap_waypoint_stop','index',4).enabled)
+-- Touching it sends nothing and shows why in place of the page title.
+assert(ui:touch(forced.x+5,forced.y+5,s)==nil);assert(ui:draw(s))
+assert(hasText('WP3 STOPS: ARC NEEDS 1055 BLOCKS, LEG 600') and not hasText('ROUTE  WAYPOINT 2/6'))
+-- The notice ends after UNAVAILABLE_NOTICE_SECONDS.
+ui.unavailableNotice.at=os.clock()-UI.UNAVAILABLE_NOTICE_SECONDS-1;assert(ui:draw(s))
+assert(hasText('ROUTE  WAYPOINT 2/6') and not hasText('WP3 STOPS') and ui.unavailableNotice==nil)
 """)
 
     def test_en_route_waypoint_page(self):

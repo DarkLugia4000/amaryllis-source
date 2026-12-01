@@ -11,6 +11,18 @@ local RouteGuidance=require("avionics.route_guidance")
 local finite = Mathx.finite
 local function copy(v) if type(v)~="table" then return v end;local r={};for k,x in pairs(v) do r[k]=copy(x) end;return r end
 local clamp = Mathx.clamp
+-- Signed smallest difference between two headings, degrees in [-180, 180).
+local function wrap(angle) return (angle+180)%360-180 end
+-- Pilot-cancel handover (AP:disengage): each condition must hold continuously for
+-- HANDOVER_SETTLE_SECONDS. Vertical speed and forward speed in b/s, yaw rate in
+-- deg/s. The Navigator shows COMPLETE for HANDOVER_COMPLETE_SECONDS afterwards.
+AP.HANDOVER_VERTICAL_SPEED=.2
+AP.HANDOVER_SPEED=.2
+AP.HANDOVER_YAW_RATE=.3
+AP.HANDOVER_SETTLE_SECONDS=2
+AP.HANDOVER_COMPLETE_SECONDS=2
+-- An altitude change counts as done within this many blocks of its target Y.
+AP.ALTITUDE_REACHED_BLOCKS=1
 -- Section: Route guidance | Destination acquisition, cruise and arrival control.
 -- Summary: Calculate a normalized compass bearing from horizontal displacement.
 local function bearing(x,z)
@@ -215,9 +227,16 @@ function AP:edit(io,controls,action,now)
         local sample,why=Anchor.new(self.config):telemetry(io,now)
         if not sample then return false,why end
         candidate.x=sample.position.x;candidate.z=sample.position.z
+        -- A position entered on the MAIN tab is named by its coordinates
+        -- (AP.label); a saved destination's name stays with its own location.
+        candidate.name=nil
     elseif action.type=="ap_edit" then
         if action.key~="x" and action.key~="z" and action.key~="name" and action.key~="cruiseSpeed" and action.key~="altitude" then return false,"UNKNOWN DESTINATION FIELD" end
         candidate[action.key]=action.value
+        -- Entering X or Z, even the same value, names the draft by its
+        -- coordinates: a name picked from the saved destinations stays with
+        -- that destination's position. Altitude and speed keep the name.
+        if action.key=="x" or action.key=="z" then candidate.name=nil end
         -- A blank name removes it; the destination is then named by its coordinates.
         if action.key=="name" and (type(action.value)~="string" or not action.value:match("%S")) then candidate.name=nil end
     elseif action.type=="destination_select" then
@@ -268,8 +287,11 @@ function AP:engage(io,controls,now,usePlaylist)
     self.reason=nil;self.since=nil;self.recoveryAttempts=0;self.nextRecoveryAttemptAt=nil
     self.routeHeading=self.headingTarget
     self:resetGuidance("ALIGN")
-    local ceiling=Controls.altitudeCeiling(self.config.altitude_control)
-    controls.targets.altitude=finite(ceiling) and math.min(destination.altitude,ceiling) or destination.altitude
+    -- Climb (or descend) to cruise altitude first when it is on; otherwise fly at the
+    -- first entry's Y, as before. Route guidance keeps the target from here.
+    local cruiseY=RouteGuidance.cruiseAltitude(self.config,NavigationSettings.values(self.config,"autopilot"))
+    controls.targets.altitude=cruiseY or RouteGuidance.entryAltitude(self,entries[1])
+    self.arrivalAltitude=nil;self.arrivalHeld=nil;self.altitudeStatus=nil
     io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
     log(self,"ENGAGED: "..AP.label(destination));return true,"AUTOPILOT ENGAGED"
 end
@@ -285,6 +307,12 @@ function AP:setWaypointStop(stop,index)
     if not route or route.kind~="waypoints" then return false,"NO WAYPOINT ROUTE ACTIVE" end
     if not finite(index) or index%1~=0 or index<route.index or index>=#route.entries then
         return false,"CHOOSE AN UPCOMING WAYPOINT BEFORE THE LAST"
+    end
+    -- A turn guidance will stop and pivot at (too sharp, or its arc too long for
+    -- the legs at the minimum fly-through speed) cannot be set to fly through.
+    if not stop then
+        local plan,why=RouteGuidance.turnCheck(self,index,NavigationSettings.values(self.config,"autopilot"))
+        if plan and plan.pivot then return false,"CANNOT FLY THROUGH "..tostring(route.entries[index].name)..": "..why end
     end
     route.entries[index].stop=stop
     local message=(stop and "STOP AND WAIT" or "FLY THROUGH").." AT "..tostring(route.entries[index].name)
@@ -347,6 +375,9 @@ function AP:handHeadingToPilot(io,controls)
 end
 -- Summary: End route guidance and hand live demands back to the pilot's levers at their current position.
 function AP:cancel(io,controls,reason,brake)
+    -- Any cancel ends a handover in progress and returns altitude hold to its target.
+    self.handover=nil;self.altitudeStatus=nil
+    if controls then controls.altitudeHandover=nil end
     -- End a one-off remote command without retaining its destination.
     if self.remoteOwner then self.route=nil end
     self.remoteOwner=nil
@@ -367,6 +398,101 @@ function AP:cancel(io,controls,reason,brake)
         end
     end
     if active then log(self,reason or "AP DISENGAGED") end
+end
+-- Summary: Pilot cancel: start the settling handover, or end one in progress at once.
+-- Reads the active autopilot, the pilot controls and the clock. Starts a handover
+-- (state HANDOVER, self.handover) in which AP:handoverStep settles altitude, speed
+-- and rotation before the pilot takes over; sets controls.altitudeHandover so the
+-- lift loop aims for zero vertical speed. A second cancel during the handover, a
+-- cancel while waiting on a waypoint anchor (already stopped and held), or one
+-- without controls or a clock hands over at once (AP:cancel). Returns true and a
+-- message, or false when the autopilot is not active.
+function AP:disengage(io,controls,reason,now)
+    if not self.active then return false,"AUTOPILOT NOT ACTIVE" end
+    local waiting=self.route and self.route.waiting==true
+    if self.handover or waiting or not controls or not finite(now) then
+        self:cancel(io,controls,reason);return true,reason or "AP DISENGAGED"
+    end
+    self.handover={reason=reason,startedAt=now,altitude={},speed={},heading={}}
+    self.altitudeStatus=nil
+    self.state="HANDOVER";self.course=nil;self.since=nil;self.reason=nil
+    self.primaryIdle=false;self.speedTarget=0;self.sideways=0;self.crossDemand=0
+    controls.altitudeHandover=true
+    log(self,"HANDOVER STARTED: "..tostring(reason or "AP DISENGAGED"))
+    return true,"HANDOVER STARTED"
+end
+-- Summary: Advance the handover one sample: settle each condition, then hand over.
+-- Reads the vessel sample v (vertical speed, forward speed, heading at v.at).
+-- ALTITUDE: the lift loop aims for zero vertical speed; held below
+-- HANDOVER_VERTICAL_SPEED, the altitude target becomes her altitude (within the
+-- ceiling) and normal altitude hold resumes. SPEED: SEL speed 0 until forward speed
+-- is held below HANDOVER_SPEED. HEADING: the heading target follows her heading,
+-- which commands the turn to stop; yaw rate (heading change between samples) held
+-- below HANDOVER_YAW_RATE locks that heading. Each condition, once met, stays met.
+-- When all are met: heading mode SEL on the locked heading, a SEL speed target of 0,
+-- AP:cancel, and the handover kept as complete for the Navigator. Returns the
+-- route-style controls to fly, or the pilot's controls after the handover.
+function AP:handoverStep(io,now,controls,v)
+    local h=self.handover
+    local function settled(stage,value,limit)
+        if stage.done then return false end
+        if finite(value) and math.abs(value)<limit then
+            stage.since=stage.since or now
+            if now-stage.since>=AP.HANDOVER_SETTLE_SECONDS then stage.done=true;return true end
+        else stage.since=nil end
+        return false
+    end
+    h.altitude.value=v.verticalSpeed
+    if settled(h.altitude,v.verticalSpeed,AP.HANDOVER_VERTICAL_SPEED) then
+        local ceiling=Controls.altitudeCeiling(self.config.altitude_control)
+        h.altitude.locked=ceiling and math.min(v.altitude,ceiling) or v.altitude
+        controls.targets.altitude=h.altitude.locked;controls.altitudeHandover=nil
+        log(self,string.format("HANDOVER: ALTITUDE LOCKED Y %.1f",h.altitude.locked))
+    end
+    h.speed.value=v.forwardSpeed
+    settled(h.speed,v.forwardSpeed,AP.HANDOVER_SPEED)
+    -- Yaw rate from the heading change between distinct samples, at most 3 s apart.
+    if finite(v.at) and v.at~=h.headingAt then
+        if finite(h.headingAt) and v.at>h.headingAt and v.at-h.headingAt<=3 then
+            h.heading.value=wrap(v.heading-h.previousHeading)/(v.at-h.headingAt)
+        end
+        h.previousHeading=v.heading;h.headingAt=v.at
+    end
+    if settled(h.heading,h.heading.value,AP.HANDOVER_YAW_RATE) then
+        h.heading.locked=v.heading%360
+        log(self,string.format("HANDOVER: HEADING LOCKED %.1f",h.heading.locked))
+    end
+    self.headingTarget=h.heading.done and h.heading.locked or v.heading%360
+    self.speedTarget=0;self.primaryIdle=false;self.sideways=0;self.crossDemand=0
+    self.state="HANDOVER";self.distance=nil
+    if h.altitude.done and h.speed.done and h.heading.done then
+        controls.modes.heading="SEL"
+        if controls.modes.throttle=="SEL" then controls.targets.speed=0 end
+        self:cancel(io,controls,"AP HANDED OVER; PILOT IN CONTROL")
+        h.complete=true;h.completedAt=now;self.handover=h
+        return controls
+    end
+    return self:guidanceControls(controls)
+end
+-- Summary: X on the handover strip: hand over at once, or close a completed handover.
+-- A handover in progress ends with AP:cancel (pilot levers at their position, pilot
+-- selections kept, altitude hold back on its target). A completed one is cleared
+-- so the Navigator closes the strip. Returns true and a message, or false when
+-- there is no handover.
+function AP:skipHandover(io,controls)
+    local h=self.handover
+    if not h then return false,"NO HANDOVER IN PROGRESS" end
+    if h.complete then self.handover=nil;return true,"HANDOVER CLOSED" end
+    self:cancel(io,controls,"HANDOVER SKIPPED; PILOT IN CONTROL")
+    return true,"PILOT IN CONTROL"
+end
+-- Summary: Handover progress for the Navigator, cleared HANDOVER_COMPLETE_SECONDS after completion.
+function AP:handoverSnapshot(now)
+    local h=self.handover
+    if not h then return nil end
+    if h.complete and finite(now) and now-h.completedAt>AP.HANDOVER_COMPLETE_SECONDS then self.handover=nil;return nil end
+    local function stage(x) return {done=x.done==true,value=x.value,locked=x.locked} end
+    return {reason=h.reason,complete=h.complete==true,altitude=stage(h.altitude),speed=stage(h.speed),heading=stage(h.heading)}
 end
 -- Summary: Sequence number of the latest POSSIBLE IMPACT from the motion monitor, 0 when none.
 function AP.impactSeq(io)
@@ -445,9 +571,16 @@ function AP:update(io,now,controls)
     if self.since and self.nextRecoveryAttemptAt and now<self.nextRecoveryAttemptAt and self.recoveryObservedAt==(io.vessel or {}).at then return nil,self.reason end
     self.recoveryObservedAt=(io.vessel or {}).at
     self.updatedAt=now
+    -- During a handover a missing input hands over at once instead of retrying:
+    -- the pilot asked for control.
+    local function unavailable(why)
+        if not self.handover then return self:suspend(now,why) end
+        self:cancel(io,controls,"HANDOVER ENDED EARLY: "..tostring(why))
+        return controls
+    end
     if (self.config.thrust or {}).enabled~=true then self:cancel(io,controls,"PROPULSION DISABLED",false);return nil,self.reason end
-    if io.identityReady~=true then return self:suspend(now,"CORE IDENTITY UNVERIFIED") end
-    if type(io.routeAllowed)=="function" then local ok,why=io:routeAllowed();if not ok then return self:suspend(now,why) end end
+    if io.identityReady~=true then return unavailable("CORE IDENTITY UNVERIFIED") end
+    if type(io.routeAllowed)=="function" then local ok,why=io:routeAllowed();if not ok then return unavailable(why) end end
     if type(io.assemblyGate)=="function" then
         local assembled,why,detail=io:assemblyGate(now)
         if not assembled then
@@ -455,32 +588,34 @@ function AP:update(io,now,controls)
                 self:cancel(io,controls,"VESSEL DISASSEMBLED; RE-ENGAGEMENT REQUIRED",false)
                 return nil,self.reason
             end
-            return self:suspend(now,why)
+            return unavailable(why)
         end
     end
     local currentID=(io.vessel or {}).uuid
     if currentID and self.uuid and currentID~=self.uuid then self:cancel(io,controls,"VESSEL IDENTITY CHANGED",false);return nil,self.reason end
-    local v,reason=Anchor.new(self.config):telemetry(io,now);if not v then return self:suspend(now,reason) end
+    local v,reason=Anchor.new(self.config):telemetry(io,now);if not v then return unavailable(reason) end
     if v.uuid~=self.uuid then self:cancel(io,controls,"VESSEL IDENTITY CHANGED",false);return nil,self.reason end
-    if not controls or controls.available~=true then return self:suspend(now,"COCKPIT INPUTS UNAVAILABLE") end
-    for _,role in ipairs(io.thrust.CONTROLLERS) do local ok,issue=io.thrust:controllerReady(role,now);if not ok then return self:suspend(now,role..": "..tostring(issue)) end end
+    if not controls or controls.available~=true then return unavailable("COCKPIT INPUTS UNAVAILABLE") end
+    for _,role in ipairs(io.thrust.CONTROLLERS) do local ok,issue=io.thrust:controllerReady(role,now);if not ok then return unavailable(role..": "..tostring(issue)) end end
     for _,role in ipairs(io.thrust.UNITS) do
         local node=io.thrust.units[role]
         if not io.thrust:fresh(node,now) or not node.status or node.status.available~=true or #node.status.readings==0 then
-            return self:suspend(now,role..": SHAFT SPEED TELEMETRY UNAVAILABLE")
+            return unavailable(role..": SHAFT SPEED TELEMETRY UNAVAILABLE")
         end
         for _,reading in ipairs(node.status.readings) do
             if not reading.validity or reading.validity.speedRaw~=true or not finite(reading.speedRaw) then
-                return self:suspend(now,role..": SHAFT SPEED TELEMETRY INVALID")
+                return unavailable(role..": SHAFT SPEED TELEMETRY INVALID")
             end
         end
     end
+    if self.handover then return self:handoverStep(io,now,controls,v) end
     local tuning=NavigationSettings.values(self.config,"autopilot")
     return RouteGuidance.update(self,io,now,controls,v,tuning,AP)
 end
 function AP:checkpoint()
-    -- Remote CMD has no persistent route checkpoint.
-    if not self.active or self.remoteOwner then return nil end
+    -- Remote CMD has no persistent route checkpoint. Nor does a handover: the
+    -- pilot cancelled, so a reboot must not resume the route.
+    if not self.active or self.remoteOwner or self.handover then return nil end
     return {route=copy(self.route),cruiseSpeed=self.cruiseSpeed,uuid=self.uuid,start=copy(self.start),
         headingTarget=self.headingTarget,remoteOwner=self.remoteOwner}
 end
@@ -497,6 +632,11 @@ function AP:restore(state)
     local kind=state.route.kind
     if kind~=nil and kind~="single" and kind~="waypoints" then return false end
     if kind~="waypoints" and (#state.route.entries~=1 or state.route.index~=1) then return false end
+    -- An altitude abort names a route index; a held height names an index and a Y.
+    local abort,hold=state.route.altitudeAbort,state.route.altitudeHold
+    if abort~=nil and (not finite(abort) or abort%1~=0 or not state.route.entries[abort]) then return false end
+    if hold~=nil and (type(hold)~="table" or not finite(hold.index) or hold.index%1~=0 or
+        not state.route.entries[hold.index] or not finite(hold.y)) then return false end
     -- Each waypoint's stop choice is a boolean; a wait needs a next waypoint to continue to.
     for _,e in ipairs(state.route.entries) do
         if e.stop~=nil and type(e.stop)~="boolean" then return false end
@@ -524,7 +664,53 @@ function AP:reportedState(io)
     local point=anchor and anchor.point
     if not anchor or not anchor.active or not entry or not point or
         point.x~=entry.x or point.z~=entry.z then return "OFF" end
-    return anchor.state=="ANCHORED" and "ARRIVED" or "ARRIVAL"
+    if anchor.state~="ANCHORED" then return "ARRIVAL" end
+    -- Arrived once the anchor has settled and the lift has reached the arrival Y.
+    local y=io.vessel and io.vessel.altitude
+    if finite(self.arrivalAltitude) and finite(y) and math.abs(y-self.arrivalAltitude)>AP.ALTITUDE_REACHED_BLOCKS then return "ARRIVAL" end
+    return "ARRIVED"
+end
+-- Summary: The altitude change the Navigator shows, with whether ABORT is offered.
+-- While the autopilot flies, route guidance's latest status (CLIMB_TO_CRUISE,
+-- APPROACH, ABORTED, ANCHORED while waiting). After final arrival, ANCHORED while
+-- the anchor holds her at the destination and her Y is more than
+-- ALTITUDE_REACHED_BLOCKS from the arrival Y (abortable unless already held).
+-- Returns {phase,target,direction,abortable} or nil.
+function AP:altitudeSnapshot(io)
+    if self.active then return self.handover==nil and copy(self.altitudeStatus) or nil end
+    local anchor=io and io.positionAnchor
+    local entry=self.route and self.route.entries and self.route.entries[self.route.index or 1]
+    local y=io and io.vessel and io.vessel.altitude
+    if self.state~="ARRIVAL" or not finite(self.arrivalAltitude) or not finite(y) or
+        not anchor or not anchor.active or not anchor.point or not entry or
+        anchor.point.x~=entry.x or anchor.point.z~=entry.z or
+        math.abs(y-self.arrivalAltitude)<=AP.ALTITUDE_REACHED_BLOCKS then return nil end
+    return {phase="ANCHORED",target=self.arrivalAltitude,direction=y>self.arrivalAltitude and "DESCENT" or "CLIMB",
+        abortable=self.arrivalHeld~=true}
+end
+-- Summary: ABORT DESCENT / ABORT CLIMB: return to cruise on an approach, or hold her height when anchored.
+-- On an approach (phase APPROACH) the route keeps cruise altitude for this waypoint
+-- (route.altitudeAbort) and the anchor finishes the change vertically once she
+-- arrives. Anchored (waiting, or after final arrival) the altitude target becomes
+-- her present Y (route.altitudeHold, or the arrival Y). Returns true and a
+-- message, or false when no abortable change is in progress.
+function AP:abortAltitudeChange(io,controls)
+    local status=self:altitudeSnapshot(io)
+    if not status or status.abortable~=true then return false,"NO ALTITUDE CHANGE TO ABORT" end
+    local word=status.direction=="CLIMB" and "CLIMB" or "DESCENT"
+    if status.phase=="APPROACH" then
+        local cruiseY=RouteGuidance.cruiseAltitude(self.config,NavigationSettings.values(self.config,"autopilot"))
+        self.route.altitudeAbort=self.route.index;self.altitudeStatus=nil
+        if controls and cruiseY then controls.targets.altitude=cruiseY end
+        log(self,string.format("%s ABORTED; CRUISE Y %.1f UNTIL ANCHORED",word,cruiseY or 0))
+        return true,word.." ABORTED"
+    end
+    local y=io.vessel.altitude
+    if controls then controls.targets.altitude=y end
+    if self.active then self.route.altitudeHold={index=self.route.index,y=y};self.altitudeStatus=nil
+    else self.arrivalAltitude=y;self.arrivalHeld=true end
+    log(self,string.format("%s HELD AT Y %.1f",word,y))
+    return true,word.." HELD"
 end
 -- Every AP status display (navigator, heading displays, remote AP) shows this, so
 -- they always agree: FINAL replaces DECEL during course guidance's final approach.
@@ -559,12 +745,23 @@ function AP:snapshot(io,controls,now)
     end
     local draft=copy(self.draft);draft.altitude=draft.altitude or controls.targets.altitude
     draft.label=AP.label(draft)
+    -- Upcoming waypoints guidance will stop and pivot at carry forcedStop and the
+    -- reason, so the ROUTE page holds their AT WP choice on stop and says why.
+    local route=copy(self.route)
+    if self.active and type(route)=="table" and route.kind=="waypoints" and type(route.entries)=="table" then
+        local tuning=NavigationSettings.values(self.config,"autopilot")
+        for i=route.index or 1,#route.entries-1 do
+            local plan,turnWhy=RouteGuidance.turnCheck(self,i,tuning)
+            if plan and plan.pivot then route.entries[i].forcedStop=true;route.entries[i].forcedReason=turnWhy end
+        end
+    end
     return {active=self.active,state=self:reportedState(io),displayState=self:displayState(io),reason=reason,available=ready and not self.active,
-        engageReason=why,destination=draft,playlist=copy(self.playlist),route=copy(self.route),distance=self.distance,
+        engageReason=why,destination=draft,playlist=copy(self.playlist),route=route,distance=self.distance,
         cruiseSpeed=self.cruiseSpeed,requestedSpeed=self.speedTarget,requestedHeading=self.headingTarget,
         crossTrack=self.crossTrack,crossSpeed=self.crossSpeed,sidewaysDemand=self.sideways,
         routeHeading=self.routeHeading,primaryIdle=self.primaryIdle==true,
         guidance=RouteGuidance.snapshot(self),approachSpeedLimit=self.approachLimit,stoppingDistance=self.stoppingDistance,
+        handover=self:handoverSnapshot(now),altitudeChange=self:altitudeSnapshot(io),
         library=self.library:snapshot(now)}
 end
 AP.bearing=bearing

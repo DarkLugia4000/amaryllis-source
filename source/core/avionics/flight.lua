@@ -1084,11 +1084,23 @@ function Flight:manualTrimRequest(io,action,now)
   "core.flight.manual-trim")
  return true,"MANUAL TRIM BIAS SAVED"
 end
+-- Summary: Report CoM altitude, the lift-restart altitude lock and the pending
+-- maintenance review, job and status for the navigator. The lock holds above
+-- restart_altitude_limit (default 165) or while the CoM altitude is stale;
+-- confirmed disassembly lifts it.
 function Flight:maintenanceState(io,now)
  local v=io.vessel or {};local c=io.config.maintenance or {}
  local valid=v.valid==true and finite(v.altitude) and finite(v.at) and now>=v.at and now-v.at<=io.config.network.sensor_stale_seconds
+ -- The restart altitude lock keeps lift computers running while she can
+ -- fall. A definite DISASSEMBLED reading means her blocks stand in the world
+ -- as a static structure, and the core holds the vessel reading invalid then,
+ -- so the lock lifts and restarts proceed without a CoM altitude. Uncertain
+ -- assembly keeps the lock.
+ local assembled,_,assembly=Flight.assemblyGate(io,now)
+ local disassembled=not assembled and type(assembly)=="table" and assembly.state=="DISASSEMBLED"
  return {threshold=c.restart_altitude_limit or 165,altitude=valid and v.altitude or nil,altitudeValid=valid,
-  locked=not valid or v.altitude>(c.restart_altitude_limit or 165),review=self.maintenanceReview,
+  disassembled=disassembled,
+  locked=not disassembled and (not valid or v.altitude>(c.restart_altitude_limit or 165)),review=self.maintenanceReview,
   job=self.maintenanceJob,status=self.maintenanceStatus}
 end
 local function failMaintenance(self,job,status)
@@ -1128,7 +1140,7 @@ function Flight:maintenanceRequest(io,action,now)
  local r=self.maintenanceReview
  if not r or action.token~=r.token or now>r.expires then self.maintenanceReview=nil;return false,"RESTART REVIEW EXPIRED" end
  local state=self:maintenanceState(io,now)
- if not state.altitudeValid then return false,"FRESH CoM ALTITUDE REQUIRED" end
+ if not state.altitudeValid and not state.disassembled then return false,"FRESH CoM ALTITUDE REQUIRED" end
  if kind=="maintenance_override" then r.override=true;return true,"ONE RESTART OVERRIDE READY; CONFIRM SEPARATELY" end
  if kind~="maintenance_confirm" then return false,"INVALID MAINTENANCE ACTION" end
  if state.locked and not r.override then return false,"ALTITUDE LOCK: OVERRIDE REQUIRED" end
@@ -1151,9 +1163,13 @@ function Flight:updateMaintenance(io,now)
   return
  end
  if job.seq then
-  if job.operation=="restart" and io:nodeFresh(q,now) and io.nodes[q].boot~=job.boots[q] and
-   io.nodes[q].startReady and io.nodes[q].altitude and io.nodes[q].altitude.valid and
-   io.nodes[q].balloon and io.nodes[q].balloon.hasBalloonValid and io.nodes[q].balloon.hasBalloon then
+  -- A restarted node counts once it reports a new boot and can resume lift.
+  -- While disassembled there is no lift to resume, so the new boot suffices.
+  local node=io.nodes[q]
+  if job.operation=="restart" and io:nodeFresh(q,now) and node.boot~=job.boots[q] and
+   (self:maintenanceState(io,now).disassembled or
+    (node.startReady and node.altitude and node.altitude.valid and
+     node.balloon and node.balloon.hasBalloonValid and node.balloon.hasBalloon)) then
    job.index=job.index+1;job.seq=nil;self.maintenanceStatus=q.." RECONNECTED";return
   end
   if now-job.sentAt>(io.config.maintenance and io.config.maintenance.reconnect_timeout_seconds or 20) then
@@ -1163,7 +1179,8 @@ function Flight:updateMaintenance(io,now)
  end
  if job.operation=="restart" then
   local state=self:maintenanceState(io,now)
-  if not state.altitudeValid or (state.locked and not job.override) then
+  -- Reassembly mid-sequence restores the altitude lock for the remaining nodes.
+  if (not state.altitudeValid and not state.disassembled) or (state.locked and not job.override) then
    failMaintenance(self,job,"ALTITUDE LOCK CHANGED; REMAINING RESTARTS STOPPED");return
   end
  end
@@ -1896,8 +1913,16 @@ function Flight:request(io,action,now)
         return ok,why
     end
     if action.type=="ap_disengage" then
-        if io.autopilot then io.autopilot:cancel(io,self.controls,"AP DISENGAGED") end
+        if io.autopilot then io.autopilot:disengage(io,self.controls,"AP CANCELLED FROM NAVIGATOR",now) end
         return true,"AP DISENGAGED"
+    end
+    if action.type=="ap_altitude_abort" then
+        if not io.autopilot then return false,"NO ALTITUDE CHANGE TO ABORT" end
+        return io.autopilot:abortAltitudeChange(io,self.controls)
+    end
+    if action.type=="ap_handover_skip" then
+        if not io.autopilot then return false,"NO HANDOVER IN PROGRESS" end
+        return io.autopilot:skipHandover(io,self.controls)
     end
     if action.type=="ap_waypoint_stop" then
         return self:ensureAutopilot(io):setWaypointStop(action.stop,action.index)
@@ -3980,13 +4005,21 @@ local function acquisitionVerticalDemand(self,io,s,demand)
     local desiredVs,outerLimited=self.outer:step(s.target,leadAltitude,dt,-maxVs,maxVs)
     -- Names the bound that set this sample's climb command, for the displays.
     local limiter=outerLimited and "MAX CLB" or "ALTITUDE PID"
+    -- AP handover (AP:disengage sets controls.altitudeHandover): aim for zero
+    -- vertical speed instead of the route's altitude. The outer integral keeps its
+    -- pre-handover value; the handover then sets the target to where she settles.
+    local verticalStop=s.phase=="READY" and not startupDemand and
+        self.controls and self.controls.altitudeHandover==true
+    if verticalStop then
+        desiredVs=0;outerLimited=true;limiter="HANDOVER";self.outer.i=oldOuterI
+    end
     local lag=s.responseLagSeconds
     local state=s.dynamics or {}
     local horizon=systemsStartupControlHorizon(c,lag,state.sampleSeconds)
     local envelopeHorizon=systemsStartupEnvelopeHorizon(lag,state.sampleSeconds)
     local hoverSpeed=c.hover_max_vertical_speed or 0.2
     local remainingTarget=s.target-v.altitude
-    local holdApproachActive=s.phase=="READY" and
+    local holdApproachActive=s.phase=="READY" and not verticalStop and
         math.abs(remainingTarget)<=math.max(4,maxVs*responseSeconds)
     if not holdApproachActive then s.holdApproach=nil end
     if holdApproachActive then

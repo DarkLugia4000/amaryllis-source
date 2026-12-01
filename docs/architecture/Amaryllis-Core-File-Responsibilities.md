@@ -26,7 +26,7 @@ not by itself establish which tasks are running.
 | File | Responsibility |
 |---|---|
 | [avionics/anchor.lua](../../source/core/avionics/anchor.lua) | Digital anchor. Captures a horizontal position and calculates the forward/lateral corrections needed to hold it. |
-| [avionics/autopilot.lua](../../source/core/avionics/autopilot.lua) | Autopilot route execution: destination validation, engagement, heading/speed guidance, approach, arrival, per-waypoint stop choices, CONTINUE and DIRECT TO, cancellation and recovery checkpoints. |
+| [avionics/autopilot.lua](../../source/core/avionics/autopilot.lua) | Autopilot route execution: destination validation, engagement, heading/speed guidance, approach, arrival, per-waypoint stop choices, CONTINUE and DIRECT TO, the pilot-cancel handover (settle altitude, speed and rotation, then hand over), cancellation and recovery checkpoints. |
 | [avionics/cockpit_timing.lua](../../source/core/avionics/cockpit_timing.lua) | Bounded timing records for cockpit sampling, transmission, receipt and consumption, plus worker delays. Used to locate input latency. |
 | [avionics/config.json](../../source/core/avionics/config.json) | Core configuration: controller gains, operating limits, input tuning, networking, commissioning and hardware discovery settings. |
 | [avionics/config.json.bak](../../source/core/avionics/config.json.bak) | Backup of avionics/config.json retained by configuration writes. |
@@ -37,13 +37,13 @@ not by itself establish which tasks are running.
 | [avionics/diagnostics.lua](../../source/core/avionics/diagnostics.lua) | Read-only connection to the external diagnostic host. Exposes bounded inventory, approved sensor getters, cached runtime status and console logs. |
 | [avionics/display_payload.lua](../../source/core/avionics/display_payload.lua) | Constructs the smaller status snapshot sent to heading displays; the bridge receives the full snapshot. |
 | [avionics/fleet.lua](../../source/core/avionics/fleet.lua) | Loads and validates the fleet registry; resolves roles to computer IDs and labels and saves approved ID changes. |
-| [avionics/flight.lua](../../source/core/avionics/flight.lua) | Central lift controller: Start/Stop Systems, altitude and vertical-speed control, four-chamber leveling, lift limits, saved hover/level learning, tuning, maintenance, lift kill and recovery. Coordinates cockpit controls, anchor and autopilot. |
+| [avionics/flight.lua](../../source/core/avionics/flight.lua) | Central lift controller: Start/Stop Systems, altitude and vertical-speed control (including the AP handover's zero-vertical-speed hold), four-chamber leveling, lift limits, saved hover/level learning, tuning, maintenance, lift kill and recovery. Coordinates cockpit controls, anchor and autopilot. |
 | [avionics/input_tuning.lua](../../source/core/avionics/input_tuning.lua) | Defines and validates selection-input response settings, including initial change rate, acceleration and maximum rate. |
 | [avionics/io.lua](../../source/core/avionics/io.lua) | Core hardware/network boundary. Discovers sensors and links, composes vessel readings, validates node messages and acknowledgements, sends lift commands and publishes display snapshots. |
 | [avionics/lateral.lua](../../source/core/avionics/lateral.lua) | Interprets lateral/strafe input and calculates lateral guidance demands for the propulsion controller. |
 | [avionics/main.lua](../../source/core/avionics/main.lua) | Core runtime entry point and supervisor. Starts sampling, command processing, lift supervision, propulsion/debug workers and status publication; also provides the core monitor view. |
 | [avionics/motion_warnings.lua](../../source/core/avionics/motion_warnings.lua) | Detects possible impacts and obstructions from fresh motion measurements and applied-power readbacks. Publishes advisory warnings. |
-| [avionics/navigation_settings.lua](../../source/core/avionics/navigation_settings.lua) | Shared defaults, limits and editable fields for anchor and autopilot settings. |
+| [avionics/navigation_settings.lua](../../source/core/avionics/navigation_settings.lua) | Shared defaults, limits and editable fields for anchor and autopilot settings, including cruise altitude. |
 | [avionics/physics_monitor.lua](../../source/core/avionics/physics_monitor.lua) | Compares modeled lift/support with measured vertical acceleration. Reports inconsistencies and can prefer a better-fitting pressure source. |
 | [avionics/pid.lua](../../source/core/avionics/pid.lua) | Reusable PID calculation: proportional, integral and derivative terms, output limits and anti-windup. |
 | [avionics/progress_watchdog.lua](../../source/core/avionics/progress_watchdog.lua) | Tracks whether altitude, heading and speed errors are shrinking. Reports stalled control progress and supplies altitude-stall feedback. |
@@ -64,7 +64,7 @@ not by itself establish which tasks are running.
 | [avionics/telemetry_recovery.lua](../../source/core/avionics/telemetry_recovery.lua) | Classifies telemetry interruptions, validates vessel/provider identity and applied target maps, and coordinates retained-lift control recovery. |
 | [avionics/thrust.lua](../../source/core/avionics/thrust.lua) | Central propulsion controller: controller discovery and authority, speed/heading/manual-acceleration loops, lateral/yaw mixing, direction interlocks, command renewal and learned speed feedforward. |
 | [avionics/propulsion_model.lua](../../source/core/avionics/propulsion_model.lua) | Measured main-propulsion chain (output, bearing thrust lag, hull acceleration and drag) and the release end-speed forecast used by selected-zero braking. |
-| [avionics/route_guidance.lua](../../source/core/avionics/route_guidance.lua) | Course guidance: alignment, look-ahead pursuit, fly-through turn arcs, approach glide, waits on the anchor at waypoints and lateral trim. |
+| [avionics/route_guidance.lua](../../source/core/avionics/route_guidance.lua) | Course guidance: alignment, look-ahead pursuit, fly-through turn arcs, approach glide, cruise altitude (departure climb, approach altitude change), waits on the anchor at waypoints and lateral trim. |
 | [avionics/vessel_sources.lua](../../source/core/avionics/vessel_sources.lua) | Samples and calibrates fallback sensors, selects fresh sources for individual vessel fields and composes the resulting vessel telemetry. |
 
 ## Saved operating data and backups (16 files)

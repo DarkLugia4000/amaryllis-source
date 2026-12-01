@@ -11,6 +11,9 @@ local Mathx = require("avionics.mathx")
 --          waypoint's turn speed and a tracking-quality limit. Reported state is
 --          ACCEL, CRUISE or DECEL from that request.
 --   Final waypoint: hand over to the digital anchor, for final positioning.
+--   Cruise altitude (when on): she climbs to it before leaving, holds it en route,
+--          and changes to a stopping point's own Y from the start of its approach
+--          glide; the anchor finishes any change left. See R.cruiseAltitude.
 --   WAITING  an intermediate waypoint marked to stop (entry.stop) is flown like
 --          the final one and the anchor holds her there until the pilot continues
 --          the route (AP:continueRoute) or flies direct to another (AP:directTo).
@@ -26,14 +29,17 @@ local VELOCITY_SAMPLES=5
 local VELOCITY_FILTER_SECONDS=1.5
 local HEADING_ERROR_FILTER_SECONDS=2
 -- A fly-through turn starts this many seconds of travel (at the turn speed) before
--- its arc's tangent point. Her heading answers a new command about 8 s late
--- (2 s delay plus a 6 s time constant, fitted to the 2026-11-28 ALIGN recording),
--- so a turn triggered at the tangent point spends a short arc just getting the
--- turn started: a 20 degree turn at 20 b/s met the new leg 6 degrees short and
--- swung 12.5 blocks wide. Simulated over 4, 5, 6, 7, 8 and 10 s, 5 s halves the
--- offset of 10-20 degree turns and leaves 45-90 degree turns unchanged; from
--- 8 s the large turns start too early and cut inside.
-local TURN_ANTICIPATION_SECONDS=5
+-- its arc's tangent point. Her heading answers a new command late, so a turn
+-- triggered at the tangent point spends a short arc just getting the turn started.
+-- The 2026-12-01 turn-rate recording (45-50 degree turns at 2, 6.4 and 20.5 b/s)
+-- shows the same response at every speed: 0.88 deg/s per unit yaw demand after a
+-- 2.5 s delay and a 4 s time constant, 0.5 deg/s reached 6.5 s after full demand.
+-- Swept with the planned turn rate (turn_rate_deg_s) over 10-90 degree turns at
+-- 10, 20 and 28 b/s, against that response and the earlier ALIGN fit (1.05 deg/s,
+-- 2 s, 6 s): 7 s with a 0.45 deg/s planned rate gives the lowest worst-case
+-- offset after the turn on both, 7.7 and 8.2 blocks (5 s with 0.6 deg/s: 14.0
+-- and 11.1). Longer anticipation makes large turns start early and cut inside.
+local TURN_ANTICIPATION_SECONDS=7
 R.TURN_ANTICIPATION_SECONDS=TURN_ANTICIPATION_SECONDS
 -- Recorded manual strafe: about 1.4 b/s sideways at full lateral demand.
 local LATERAL_SPEED=1.4
@@ -119,23 +125,60 @@ end
 
 -- Summary: Plan the turn at an intermediate waypoint: fly through at a limited speed or stop and pivot.
 -- Turn radius is speed / turn rate; the turn starts radius * tan(angle / 2) before
--- the waypoint. The lead may use at most half of either leg. Turns above the pivot
--- angle, or whose fly-through speed would fall below crawl speed, stop and pivot.
+-- the waypoint. The lead may use at most half of either leg, which lowers the turn
+-- speed on short legs. Turns above the pivot angle stop and pivot (reason ANGLE),
+-- as do turns whose fitted speed falls below fly_through_min_percent of the
+-- selected speed, and never below crawl speed (reason ARC). Coincident waypoints
+-- pivot (reason SHORT). The plan carries the shorter leg (legLength, blocks) and
+-- the shorter leg a fly-through at the minimum speed needs (neededLength).
 function R.turnPlan(start,entry,nextEntry,cruise,tuning)
     local ax,az=entry.x-start.x,entry.z-start.z
     local bx,bz=nextEntry.x-entry.x,nextEntry.z-entry.z
     local la,lb=math.sqrt(ax*ax+az*az),math.sqrt(bx*bx+bz*bz)
-    if la<.01 or lb<.01 then return {angle=0,pivot=true,speed=0,maximumLead=0} end
+    if la<.01 or lb<.01 then return {angle=0,pivot=true,speed=0,maximumLead=0,reason="SHORT"} end
     local cosine=clamp((ax*bx+az*bz)/(la*lb),-1,1)
     local angle=math.deg(math.acos(cosine))
     local rate=math.rad(tuning.turn_rate_deg_s)
     local maximumLead=.5*math.min(la,lb)
-    local speed=math.min(cruise,nextEntry.cruiseSpeed or cruise)
+    local selected=math.min(cruise,nextEntry.cruiseSpeed or cruise)
+    local speed=selected
     local half=math.tan(math.rad(angle)/2)
     if half>1e-6 then speed=math.min(speed,rate*maximumLead/half) end
-    local pivot=angle>tuning.pivot_angle_deg or speed<tuning.crawl_speed
+    local minimum=math.max(tuning.crawl_speed,(tuning.fly_through_min_percent or 0)/100*selected)
+    local reason=angle>tuning.pivot_angle_deg and "ANGLE" or speed<minimum and "ARC" or nil
+    local pivot=reason~=nil
     return {angle=angle,pivot=pivot,speed=pivot and 0 or speed,maximumLead=maximumLead,half=half,rate=rate,
-        sign=(ax*bz-az*bx)>=0 and 1 or -1}
+        sign=(ax*bz-az*bx)>=0 and 1 or -1,reason=reason,minimumSpeed=minimum,legLength=math.min(la,lb),
+        neededLength=half>1e-6 and 2*minimum/rate*half or 0}
+end
+-- Summary: Name why a planned turn stops and pivots, in display words; nil for a fly-through.
+-- ANGLE gives the turn and the pivot angle in degrees; ARC the shorter leg a
+-- fly-through at the minimum speed needs and the shorter leg the route has, in
+-- blocks; SHORT coincident waypoints.
+function R.turnReason(plan,tuning)
+    if not plan or not plan.pivot then return nil end
+    if plan.reason=="ANGLE" then
+        return string.format("TURN %d DEG, PIVOT ABOVE %d",math.floor(plan.angle+.5),math.floor(tuning.pivot_angle_deg+.5))
+    elseif plan.reason=="ARC" then
+        return string.format("ARC NEEDS %d BLOCKS, LEG %d",math.ceil(plan.neededLength),math.floor(plan.legLength))
+    end
+    return "WAYPOINTS TOO CLOSE"
+end
+-- Summary: Plan the turn at one upcoming waypoint of the active route, as guidance will fly it.
+-- The current waypoint's leg starts at ap.start at ap.cruiseSpeed; a later one's
+-- at the waypoint before it at that waypoint's cruise speed. Returns the plan and
+-- its pivot reason (nil for a fly-through), or nil for the last waypoint, one
+-- already passed or a route that is missing.
+function R.turnCheck(ap,index,tuning)
+    local route=ap.route;local entries=route and route.entries
+    if not entries or not route.index or index<route.index or not entries[index] or not entries[index+1] then return nil end
+    local current=index==route.index
+    local start=current and ap.start or entries[index-1]
+    if type(start)~="table" or not finite(start.x) or not finite(start.z) then return nil end
+    local cruise=current and ap.cruiseSpeed or entries[index].cruiseSpeed
+    if not finite(cruise) then return nil end
+    local plan=R.turnPlan(start,entries[index],entries[index+1],cruise,tuning)
+    return plan,R.turnReason(plan,tuning)
 end
 -- Summary: Distance before the waypoint at which a fly-through turn begins for the given speed.
 function R.turnLead(plan,speed)
@@ -204,6 +247,8 @@ end
 -- Summary: Start ALIGN with the primaries idle; the leg line is redrawn when it settles.
 function R.startAlign(ap,s,now)
     s.mode="ALIGN";s.alignSince=nil;s.alignLooseSince=nil;s.alignStartedAt=now;s.trim=0;s.turnUntil=nil;s.arc=nil;s.final=nil;s.finalIntegral=nil
+    -- Each departure (engage, after a pivot, CONTINUE, DIRECT TO, realign) re-checks the cruise climb.
+    s.climbGateOpen=nil
     ap.state="ALIGN";ap.primaryIdle=true;ap.speedTarget=0;ap.sideways=0;ap.crossDemand=0
     ap.acqSince=now;ap.acqDetail=nil
 end
@@ -215,6 +260,23 @@ local function fresh(ap,now)
     return s
 end
 
+-- Summary: The cruise altitude Y for this ship, or nil when cruise altitude is off.
+-- Reads navigation.autopilot cruise_altitude_enabled (on at 0.5 or above) and
+-- cruise_altitude, clamped to altitude_control.altitude_ceiling and minimum_world_y.
+function R.cruiseAltitude(config,tuning)
+    if (tuning.cruise_altitude_enabled or 0)<.5 or not finite(tuning.cruise_altitude) then return nil end
+    local c=config.altitude_control or {}
+    local y=tuning.cruise_altitude
+    if finite(c.altitude_ceiling) then y=math.min(y,c.altitude_ceiling) end
+    if finite(c.minimum_world_y) then y=math.max(y,c.minimum_world_y) end
+    return y
+end
+-- Summary: A route entry's own altitude, limited to the altitude ceiling; nil when it has none.
+function R.entryAltitude(ap,entry)
+    if not finite(entry.altitude) then return nil end
+    local ceiling=Controls.altitudeCeiling(ap.config.altitude_control)
+    return math.min(entry.altitude,ceiling or entry.altitude)
+end
 -- Summary: Hold at an intermediate waypoint on the anchor until the pilot continues the route.
 -- Reads route.waiting (set on arrival at a waypoint marked to stop), the anchor
 -- and the vessel sample. Sends no route demand: it returns the pilot's controls,
@@ -244,6 +306,16 @@ function R.wait(ap,io,now,controls,v,entry,AP)
     end
     ap.state="WAITING";ap.primaryIdle=false;ap.speedTarget=0;ap.sideways=0;ap.crossDemand=0
     ap.distance=math.sqrt((entry.x-v.position.x)^2+(entry.z-v.position.z)^2)
+    -- She waits at the waypoint's Y (or the height an abort held her at); the
+    -- anchor holds her position while the lift finishes the change.
+    local route=ap.route
+    local hold=route.altitudeHold and route.altitudeHold.index==route.index and route.altitudeHold.y or nil
+    local target=hold or R.entryAltitude(ap,entry)
+    if finite(target) then controls.targets.altitude=target end
+    ap.altitudeStatus=nil
+    if not hold and finite(target) and finite(v.altitude) and math.abs(v.altitude-target)>AP.ALTITUDE_REACHED_BLOCKS then
+        ap.altitudeStatus={phase="ANCHORED",target=target,direction=v.altitude>target and "DESCENT" or "CLIMB",abortable=true}
+    end
     return controls
 end
 
@@ -272,8 +344,6 @@ function R.update(ap,io,now,controls,v,tuning,AP)
 
     local route=ap.route
     local entry=route.entries[route.index]
-    local ceiling=Controls.altitudeCeiling(ap.config.altitude_control)
-    if finite(entry.altitude) then controls.targets.altitude=math.min(entry.altitude,ceiling or entry.altitude) end
     local p=v.position
     local vx,vz=R.filterVelocity(s,v)
     vx,vz=vx or v.linearVelocity.x,vz or v.linearVelocity.z
@@ -322,6 +392,46 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         end
     end
     s.turnPlan=plan
+    -- A turn its arc cannot fly fast enough (or too sharp) stops and pivots; the
+    -- log says so once per waypoint, with the reason the ROUTE page shows.
+    if plan and plan.reason and not entry.stop and s.pivotIndex~=route.index then
+        s.pivotIndex=route.index
+        AP.log(ap,"STOP AND PIVOT AT "..tostring(entry.name)..": "..R.turnReason(plan,tuning))
+    end
+
+    -- Altitude. Cruise altitude off: the current entry's Y, as before. On: cruise
+    -- altitude, except on the approach to a stopping point (the destination, or a
+    -- waypoint stopping here), where the entry's Y applies from the moment the
+    -- approach glide begins (latched per index in s.approachIndex) unless the
+    -- pilot aborted that change (route.altitudeAbort), which keeps cruise until the
+    -- anchor holds her. Leaving (after ALIGN, CONTINUE or DIRECT TO) waits at speed 0
+    -- (s.climbGate) until she is within cruise_depart_margin below cruise.
+    local cruiseY=R.cruiseAltitude(ap.config,tuning)
+    local entryY=R.entryAltitude(ap,entry)
+    local stopping=not nextEntry or s.stopIndex==route.index
+    if not stopping then s.approachIndex=nil
+    elseif cruiseY and s.approachIndex~=route.index and
+        g.along-tuning.arrival_radius<=R.glideDistance(math.max(speedNow,ap.speedTarget or 0),tuning.final_approach_speed,tuning) then
+        s.approachIndex=route.index
+        AP.log(ap,string.format("APPROACH %s: ALTITUDE TO Y %.1f",tostring(entry.name),entryY or 0))
+    end
+    local aborted=route.altitudeAbort==route.index
+    local altitudeTarget=entryY
+    if cruiseY and not (s.approachIndex==route.index and not aborted) then altitudeTarget=cruiseY end
+    if finite(altitudeTarget) then controls.targets.altitude=altitudeTarget end
+    if not s.climbGateOpen and (not cruiseY or altitudeTarget~=cruiseY or
+        (finite(v.altitude) and v.altitude>=cruiseY-tuning.cruise_depart_margin)) then s.climbGateOpen=true end
+    s.climbGate=not s.climbGateOpen
+    ap.altitudeStatus=nil
+    if s.climbGate then
+        ap.altitudeStatus={phase="CLIMB_TO_CRUISE",target=cruiseY,direction="CLIMB",abortable=false}
+    elseif cruiseY and s.approachIndex==route.index then
+        if aborted then
+            ap.altitudeStatus={phase="ABORTED",target=cruiseY,direction=(entryY or cruiseY)<cruiseY and "DESCENT" or "CLIMB",abortable=false}
+        elseif finite(entryY) and finite(v.altitude) and math.abs(v.altitude-entryY)>AP.ALTITUDE_REACHED_BLOCKS then
+            ap.altitudeStatus={phase="APPROACH",target=entryY,direction=v.altitude>entryY and "DESCENT" or "CLIMB",abortable=true}
+        end
+    end
     local lead=plan and R.turnLead(plan,math.max(speedNow,plan.speed)) or 0
     s.turnLead=lead
     local distance=math.sqrt((entry.x-p.x)^2+(entry.z-p.z)^2)
@@ -384,6 +494,10 @@ function R.update(ap,io,now,controls,v,tuning,AP)
             local ok,issue=io.positionAnchor:engage(io,now,entry)
             if not ok then return ap:suspend(now,issue) end
         end
+        -- The anchor holds her over the destination while the lift finishes any
+        -- altitude change, including one aborted on the approach (now vertical).
+        if finite(entryY) then controls.targets.altitude=entryY end
+        ap.arrivalAltitude=entryY;ap.arrivalHeld=nil;ap.altitudeStatus=nil
         ap.active=false;ap.state="ARRIVAL";ap.reason=nil;ap.primaryIdle=false
         -- Preserve present attitude for the anchor's translation. The old aim
         -- heading may point back at the route after an overshoot.
@@ -516,6 +630,8 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     if ap.approachLimit<limit then limit,source=ap.approachLimit,gateSource end
     -- Hold the planned turn speed while the arc is flown (see s.arcSpeed).
     if s.arc and s.arcSpeed and s.arcSpeed<limit then limit,source=s.arcSpeed,"TURN" end
+    -- Departure climb: no forward speed until within the margin of cruise altitude.
+    if s.climbGate then limit,source=0,"CLIMB" end
     local function quality(value,good,bad) return 1-clamp((value-good)/math.max(1e-6,bad-good),0,1) end
     local q=math.min(quality(s.headingErrorFiltered or 0,tuning.quality_heading_deg,tuning.quality_heading_limit_deg),
         quality(math.abs(g.cross),tuning.quality_offset_blocks,tuning.quality_offset_limit_blocks))

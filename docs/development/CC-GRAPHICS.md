@@ -9,7 +9,13 @@ current heading above its fixed marker and target heading below its moving
 amber marker. Targets beyond the visible heading span use edge arrows with
 their values kept within the instrument. The right column contains a moving
 altitude tape, measured altitude, an amber target value and marker, altitude
-hold status and vertical speed. The background is black and target values
+hold status and vertical speed. Gray vertical-motion lines fill the space right
+of the current-altitude pointer, over the tape's rows: 1 pixel tall, 5 pixels
+apart, 14 pixels wide level with the pointer and curving to 8 pixels at the
+tape's ends. They scroll down while climbing and up while descending at
+12/sqrt(5) x sqrt(|V/S|) pixels per second (1.7 at 0.1 b/s, 5.4 at 1 b/s,
+12 at the 5 b/s cap), stand still below 0.05 b/s and are absent while vertical
+speed is unavailable. The background is black and target values
 have no `SEL` prefix. AP deviation/distance, strafe progress and anchor state
 remain available in their applicable modes.
 
@@ -152,6 +158,9 @@ bow-left chamber diagram: PROBE replaces connection state, GAS shows retained
 provider ceilings in m3, and TGT shows fresh provider targets or the retained
 ceiling when unavailable. These are saved amounts, not measured balloon
 inventory or live lift. A stale core snapshot hides the numeric readings.
+Settings stays fully usable: its touch and physical keyboard editors remain
+open and save, and Lift Maintenance keeps probe reset, hardware recheck and
+lift restarts.
 
 Host regression checks exercise pixel bounds and palette bytes, full initial
 painting, frame caching, resizing, stale-data redraws, graphics-write failure,

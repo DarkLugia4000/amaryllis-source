@@ -5,6 +5,11 @@ local Lateral={};Lateral.__index=Lateral
 local finite = Mathx.finite
 local clamp = Mathx.clamp
 local function delta(a,b) return (a-b+180)%360-180 end
+-- Remaining sideways distance, in blocks, at which the selected-strafe starting
+-- bias reaches its full 55 points. Closer targets receive a proportional share.
+-- Prop spin-down holds a strong push for several seconds after release, so a
+-- full bias near the target carries her through it and into a growing swing.
+local STARTING_BIAS_FULL_BLOCKS=6
 function Lateral.new(config)
  return setmetatable({config=config,mode="MANUAL",state="MANUAL",waitNeutral=false,offset=0,output=0},Lateral)
 end
@@ -193,13 +198,16 @@ function Lateral:evaluate(io,now,controls,yaw)
  if not self.braking and not settled then integral=clamp(integral+.08*velocityError*dt,-.15,.15) end
  self.integral=integral
  -- Add up to 55 percentage points while selected travel accelerates toward
- -- its target. At rest with a 0.5 b/s request this lifts the proportional
- -- baseline from 20% to 75%, before integral correction and output slew.
- -- Fade with velocity error, reaching zero at requested speed. Braking,
- -- settling and turn pauses retain their existing output behavior.
+ -- its target. At rest with a 0.5 b/s request and 6 or more blocks to go this
+ -- lifts the proportional baseline from 20% to 75%, before integral correction
+ -- and output slew. Fade with velocity error, reaching zero at requested speed.
+ -- Scale by remaining distance over STARTING_BIAS_FULL_BLOCKS: the return from
+ -- a 1.5-block overshoot receives a quarter of the bias. Braking, settling and
+ -- turn pauses retain their existing output behavior.
  local startingBias=0
  if self.mode=="SEL" and not self.braking and not settled and desired*velocityError>0 then
-  startingBias=.55*clamp(math.abs(velocityError)/.5,0,1)*(velocityError>0 and 1 or -1)
+  startingBias=.55*clamp(math.abs(velocityError)/.5,0,1)*clamp(math.abs(error)/STARTING_BIAS_FULL_BLOCKS,0,1)
+   *(velocityError>0 and 1 or -1)
  end
  local wanted=clamp(.4*velocityError+integral+startingBias,-1,1)
  -- Active braking is thrust against the current motion. Drag stops the vessel quickly
