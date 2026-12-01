@@ -5,6 +5,13 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- A run is complete once she is anchored at the destination X and Z within
+  5 blocks of its Y (was 1). From then on she stays ARRIVED: altitude hold
+  finishes the last blocks, and the descent or climb status (and with it the
+  navigator's AP page) no longer comes back while she settles. Stop-and-wait
+  waypoints and approach descents end their status the same way. The AP log
+  records `ARRIVED: <name>; RUN COMPLETE`.
+
 - Waypoint turns whose arc does not fit the legs at a useful speed stop and
   pivot. The autopilot still slows for a turn when the arc only fits slower, down
   to a new minimum, NAV AUTOPILOT ADVANCED > TURNS > Fly-through minimum % of

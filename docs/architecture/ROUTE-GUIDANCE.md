@@ -293,7 +293,13 @@ the start, as before. On, route guidance sets the altitude target each update:
 - **Anchored.** The anchor holds position only; the lift finishes the change.
   WAITING keeps the waypoint's Y and CONTINUE climbs back to cruise. At the
   destination `ap.arrivalAltitude` is the entry's Y, and ARRIVED needs her
-  within `AP.ALTITUDE_REACHED_BLOCKS` (1) of it as well as a settled anchor.
+  within `AP.ALTITUDE_REACHED_BLOCKS` (5) of it as well as a settled anchor.
+  That completes the run (`ap.arrivalDone`, logged `ARRIVED: <name>; RUN
+  COMPLETE`): ARRIVED stays reported and no altitude status returns while the
+  anchor and altitude hold finish the last blocks, so the navigator stays off
+  the AP page. A waypoint wait (`s.waitReachedIndex`) and an approach
+  (`s.approachReachedIndex`) end their status the same way once within the
+  margin.
 - **Abort** (`ap_altitude_abort`, `AP:abortAltitudeChange`, offered while
   `altitudeChange.abortable`). On an approach: the target returns to cruise
   (`route.altitudeAbort`) and the anchor finishes the change vertically after

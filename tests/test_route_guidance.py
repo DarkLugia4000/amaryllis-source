@@ -685,12 +685,45 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
         g.SIM.io.positionAnchor.state = 'ANCHORED'
         state = sim.lua.eval('function() return SIM.ap:reportedState(SIM.io) end')
         change = sim.lua.eval('function() local c=SIM.ap:altitudeSnapshot(SIM.io) return c and c.phase,c and c.abortable end')
-        self.assertGreater(abs(g.SIM.io.vessel.altitude - 120), 1, 'arrived above the destination Y')
-        self.assertEqual(state(), 'ARRIVAL', 'not ARRIVED until at the destination Y')
+        g.SIM.io.vessel.altitude = 128
+        self.assertEqual(state(), 'ARRIVAL', 'not ARRIVED more than 5 blocks above the destination Y')
         self.assertEqual(tuple(change()), ('ANCHORED', True))
-        g.SIM.io.vessel.altitude = 120.4
+        # Within 5 blocks the run is complete: ARRIVED, no altitude status, logged once.
+        sim.lua.execute("LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end")
+        g.SIM.io.vessel.altitude = 124.5
         self.assertEqual(state(), 'ARRIVED')
         self.assertIsNone(change()[0])
+        # Altitude hold finishes the last blocks; moving off again does not bring the
+        # descent status (or the AP page) back.
+        for y in (126, 128, 112, 120.2):
+            g.SIM.io.vessel.altitude = y
+            self.assertEqual(state(), 'ARRIVED', y)
+            self.assertIsNone(change()[0], y)
+        self.assertEqual(list(g.LOGS.values()), ['Core autopilot: ARRIVED: WP2; RUN COMPLETE'])
+        self.assertEqual(g.SIM.controls.targets.altitude, 120, 'altitude hold keeps the destination Y')
+
+    def test_wait_altitude_status_ends_once_reached(self):
+        # Waiting at a stop waypoint: the descent status shows until she is within 5
+        # blocks of its Y, then stays gone while altitude hold settles her.
+        self.lua().execute("""
+local R=require('avionics.route_guidance');local AP=require('avionics.autopilot')
+local entry={name='WP1',x=100,z=0,altitude=140}
+local ap={config=clone(CONFIG),course={waitAnchored=true},route={index=1,entries={entry,{name='WP2',x=900,z=0}}}}
+local io={positionAnchor={active=true}}
+local function wait(y)
+ local controls={targets={}}
+ R.wait(ap,io,1,controls,{altitude=y,position={x=100,z=0},heading=90},entry,AP)
+ return ap.altitudeStatus and ap.altitudeStatus.direction or nil,controls.targets.altitude
+end
+local d,target=wait(160);assert(d=='DESCENT' and target==140)
+assert(wait(146)=='DESCENT','more than 5 blocks above')
+assert(wait(144.5)==nil,'within 5 blocks: done')
+for _,y in ipairs({146,150,136,140.3}) do local d2,t2=wait(y);assert(d2==nil and t2==140,y) end
+-- The next wait (another waypoint) starts fresh.
+ap.route.index=2;local e2={name='WP2',x=900,z=0,altitude=200}
+local controls={targets={}};R.wait(ap,io,1,controls,{altitude=160,position={x=900,z=0},heading=90},e2,AP)
+assert(ap.altitudeStatus and ap.altitudeStatus.direction=='CLIMB')
+""")
 
     def test_abort_descent_keeps_cruise_until_anchored(self):
         sim, rows, messages, aborted = self.cruise_flight(

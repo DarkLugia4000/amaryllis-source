@@ -299,7 +299,8 @@ terrain on the way can then be entered at their own Y. The navigation screen
 shows the climb or descent beside the destination; **ABORT DESCENT** (or
 **ABORT CLIMB**) on the approach returns her to cruise and the change finishes
 vertically once anchored; once anchored it holds her present height. She reports
-**ARRIVED** at the destination Y. Turn it off to fly each leg at its waypoint's
+**ARRIVED** within 5 blocks of the destination Y; the run is then complete and
+altitude hold finishes the last blocks. Turn it off to fly each leg at its waypoint's
 Y, as before.
 
 While a route runs, touch **WAYPOINT n/m** on the navigation screen to open the

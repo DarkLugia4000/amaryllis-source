@@ -313,7 +313,13 @@ function R.wait(ap,io,now,controls,v,entry,AP)
     local target=hold or R.entryAltitude(ap,entry)
     if finite(target) then controls.targets.altitude=target end
     ap.altitudeStatus=nil
-    if not hold and finite(target) and finite(v.altitude) and math.abs(v.altitude-target)>AP.ALTITUDE_REACHED_BLOCKS then
+    -- Within ALTITUDE_REACHED_BLOCKS the change is done for this wait and its
+    -- status does not return while altitude hold settles her (s.waitReachedIndex).
+    if finite(target) and finite(v.altitude) and math.abs(v.altitude-target)<=AP.ALTITUDE_REACHED_BLOCKS then
+        s.waitReachedIndex=route.index
+    end
+    if not hold and finite(target) and finite(v.altitude) and math.abs(v.altitude-target)>AP.ALTITUDE_REACHED_BLOCKS and
+        s.waitReachedIndex~=route.index then
         ap.altitudeStatus={phase="ANCHORED",target=target,direction=v.altitude>target and "DESCENT" or "CLIMB",abortable=true}
     end
     return controls
@@ -428,8 +434,12 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     elseif cruiseY and s.approachIndex==route.index then
         if aborted then
             ap.altitudeStatus={phase="ABORTED",target=cruiseY,direction=(entryY or cruiseY)<cruiseY and "DESCENT" or "CLIMB",abortable=false}
-        elseif finite(entryY) and finite(v.altitude) and math.abs(v.altitude-entryY)>AP.ALTITUDE_REACHED_BLOCKS then
-            ap.altitudeStatus={phase="APPROACH",target=entryY,direction=v.altitude>entryY and "DESCENT" or "CLIMB",abortable=true}
+        elseif finite(entryY) and finite(v.altitude) then
+            -- Done within the margin; the status does not return for this approach.
+            if math.abs(v.altitude-entryY)<=AP.ALTITUDE_REACHED_BLOCKS then s.approachReachedIndex=route.index end
+            if math.abs(v.altitude-entryY)>AP.ALTITUDE_REACHED_BLOCKS and s.approachReachedIndex~=route.index then
+                ap.altitudeStatus={phase="APPROACH",target=entryY,direction=v.altitude>entryY and "DESCENT" or "CLIMB",abortable=true}
+            end
         end
     end
     local lead=plan and R.turnLead(plan,math.max(speedNow,plan.speed)) or 0
@@ -497,7 +507,7 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         -- The anchor holds her over the destination while the lift finishes any
         -- altitude change, including one aborted on the approach (now vertical).
         if finite(entryY) then controls.targets.altitude=entryY end
-        ap.arrivalAltitude=entryY;ap.arrivalHeld=nil;ap.altitudeStatus=nil
+        ap.arrivalAltitude=entryY;ap.arrivalHeld=nil;ap.arrivalDone=nil;ap.altitudeStatus=nil
         ap.active=false;ap.state="ARRIVAL";ap.reason=nil;ap.primaryIdle=false
         -- Preserve present attitude for the anchor's translation. The old aim
         -- heading may point back at the route after an overshoot.

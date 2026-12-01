@@ -21,8 +21,10 @@ AP.HANDOVER_SPEED=.2
 AP.HANDOVER_YAW_RATE=.3
 AP.HANDOVER_SETTLE_SECONDS=2
 AP.HANDOVER_COMPLETE_SECONDS=2
--- An altitude change counts as done within this many blocks of its target Y.
-AP.ALTITUDE_REACHED_BLOCKS=1
+-- An altitude change counts as done within this many blocks of its target Y. Once
+-- done it stays done: altitude hold finishes the last blocks, and the status does
+-- not come back while she settles.
+AP.ALTITUDE_REACHED_BLOCKS=5
 -- Section: Route guidance | Destination acquisition, cruise and arrival control.
 -- Summary: Calculate a normalized compass bearing from horizontal displacement.
 local function bearing(x,z)
@@ -291,7 +293,7 @@ function AP:engage(io,controls,now,usePlaylist)
     -- first entry's Y, as before. Route guidance keeps the target from here.
     local cruiseY=RouteGuidance.cruiseAltitude(self.config,NavigationSettings.values(self.config,"autopilot"))
     controls.targets.altitude=cruiseY or RouteGuidance.entryAltitude(self,entries[1])
-    self.arrivalAltitude=nil;self.arrivalHeld=nil;self.altitudeStatus=nil
+    self.arrivalAltitude=nil;self.arrivalHeld=nil;self.arrivalDone=nil;self.altitudeStatus=nil
     io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
     log(self,"ENGAGED: "..AP.label(destination));return true,"AUTOPILOT ENGAGED"
 end
@@ -653,10 +655,27 @@ function AP:restore(state)
     self:resetGuidance("RECOVERING")
     return true
 end
+-- Summary: Whether the run to the final destination is complete; once true it stays true.
+-- Reads the destination anchor's state and her Y (io.vessel.altitude, blocks).
+-- Complete once the anchor has settled over the destination X and Z and her Y is
+-- within ALTITUDE_REACHED_BLOCKS of the arrival Y (or either is unknown). Then the
+-- run is done: the anchor and altitude hold carry on, and ARRIVED stays reported
+-- while she settles (self.arrivalDone, cleared on engage and at each new
+-- arrival). Logs ARRIVED once.
+local function arrivalComplete(self,io,anchor,entry)
+    if self.arrivalDone then return true end
+    if anchor.state~="ANCHORED" then return false end
+    local y=io.vessel and io.vessel.altitude
+    if finite(self.arrivalAltitude) and finite(y) and math.abs(y-self.arrivalAltitude)>AP.ALTITUDE_REACHED_BLOCKS then return false end
+    self.arrivalDone=true
+    log(self,"ARRIVED: "..tostring(entry.name).."; RUN COMPLETE")
+    return true
+end
 -- Summary: Report anchor-owned final approach separately from settled arrival.
 -- Reads the anchor's live state and destination point. Course guidance releases
--- authority at ARRIVAL; report ARRIVED only after that destination anchor has
--- settled. Releasing or moving the anchor ends the pending approach report.
+-- authority at ARRIVAL; report ARRIVED once the run is complete (arrivalComplete:
+-- anchor settled, Y within the margin), and keep reporting it after. Releasing or
+-- moving the anchor ends the report.
 function AP:reportedState(io)
     if self.state~="ARRIVAL" then return self.state end
     local anchor=io and io.positionAnchor
@@ -664,17 +683,14 @@ function AP:reportedState(io)
     local point=anchor and anchor.point
     if not anchor or not anchor.active or not entry or not point or
         point.x~=entry.x or point.z~=entry.z then return "OFF" end
-    if anchor.state~="ANCHORED" then return "ARRIVAL" end
-    -- Arrived once the anchor has settled and the lift has reached the arrival Y.
-    local y=io.vessel and io.vessel.altitude
-    if finite(self.arrivalAltitude) and finite(y) and math.abs(y-self.arrivalAltitude)>AP.ALTITUDE_REACHED_BLOCKS then return "ARRIVAL" end
-    return "ARRIVED"
+    return arrivalComplete(self,io,anchor,entry) and "ARRIVED" or "ARRIVAL"
 end
 -- Summary: The altitude change the Navigator shows, with whether ABORT is offered.
 -- While the autopilot flies, route guidance's latest status (CLIMB_TO_CRUISE,
 -- APPROACH, ABORTED, ANCHORED while waiting). After final arrival, ANCHORED while
 -- the anchor holds her at the destination and her Y is more than
--- ALTITUDE_REACHED_BLOCKS from the arrival Y (abortable unless already held).
+-- ALTITUDE_REACHED_BLOCKS from the arrival Y (abortable unless already held), until
+-- the run is complete (arrivalComplete); after that, nil.
 -- Returns {phase,target,direction,abortable} or nil.
 function AP:altitudeSnapshot(io)
     if self.active then return self.handover==nil and copy(self.altitudeStatus) or nil end
@@ -684,6 +700,7 @@ function AP:altitudeSnapshot(io)
     if self.state~="ARRIVAL" or not finite(self.arrivalAltitude) or not finite(y) or
         not anchor or not anchor.active or not anchor.point or not entry or
         anchor.point.x~=entry.x or anchor.point.z~=entry.z or
+        arrivalComplete(self,io,anchor,entry) or
         math.abs(y-self.arrivalAltitude)<=AP.ALTITUDE_REACHED_BLOCKS then return nil end
     return {phase="ANCHORED",target=self.arrivalAltitude,direction=y>self.arrivalAltitude and "DESCENT" or "CLIMB",
         abortable=self.arrivalHeld~=true}
