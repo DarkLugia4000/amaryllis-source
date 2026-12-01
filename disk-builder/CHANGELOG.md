@@ -5,6 +5,17 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Tools > Update core keeps its tab open after web setup prints a failure,
+  until a key is pressed; the reason stays readable. The page names the
+  release core runs from its installation record (after a Windows update,
+  "main 1a2b3c4" from the record's commit, since /installer/web still holds
+  core's first web release) and finds the update disk itself, by the update's
+  own rules, on cores whose web release predates update-recovery.lua. Web
+  setup names and compares core's release the same way, so a local build of
+  the newest release reports NO NEWER RELEASE. Web setup also loads a pinned
+  release published before update-recovery.lua: that file is optional when
+  core reloads its own release and required only for the release it updates to.
+
 - Housekeeping sweep (details in docs/development/DEAD-CODE-AUDIT.md,
   2026-12-01): removed the unused older CSV recorder (avionics/recorder.lua),
   15 unused exports of update-recovery.lua, web-setup.lua's leftover boot

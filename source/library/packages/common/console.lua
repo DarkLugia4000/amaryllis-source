@@ -1053,12 +1053,20 @@ end
 -- and runs it with that address and "update" in the computer's own
 -- environment: its file writes reach core's drive, past this bundle's
 -- read-only view of its own files. Web setup compares the releases, asks
--- before updating and shows the update screens. A failure is printed and
--- the tab waits for a key.
+-- before updating and shows the update screens. Web setup prints its own
+-- failures through printError and returns; this tool tab closes when it
+-- returns, so after any printed failure the tab waits for a key.
 -- Summary: Run the newest release's web setup in update mode (panel Tools > Update core).
 local function runCoreUpdate()
     local meta = getmetatable(_ENV)
     local outer = type(meta) == "table" and type(meta.__index) == "table" and meta.__index or _ENV
+    local failed = false
+    -- Web setup's environment: the computer's own, with printError noting a failure.
+    local env = setmetatable({ printError = function(...)
+        failed = true
+        return outer.printError(...)
+    end }, { __index = outer })
+    env._G = env
     local ok, issue = pcall(function()
         assert(http, "HTTP is disabled in the ComputerCraft config (http.enabled)")
         print("Looking up the newest release...")
@@ -1066,11 +1074,11 @@ local function runCoreUpdate()
         local response = assert(http.get({ url = base .. "web-setup.lua", binary = true }), "Cannot download web-setup.lua")
         local source = response.readAll()
         response.close()
-        assert(load(source, "=web-setup.lua", "t", outer))(base, "update")
+        assert(load(source, "=web-setup.lua", "t", env))(base, "update")
     end)
-    if not ok then
-        printError("Core update: " .. safeText(issue))
-        print("Press any key")
+    if not ok then printError("Core update: " .. safeText(issue)) end
+    if failed or not ok then
+        print("Press any key to return to the panel")
         os.pullEvent("key")
     end
 end

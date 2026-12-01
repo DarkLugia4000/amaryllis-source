@@ -181,29 +181,67 @@ local function releaseLabel(release)
 end
 Panel.releaseLabel=releaseLabel
 
+-- Summary: Name core's installed release from /amaryllis-install.json.
+-- The full label of /installer/web/release.json when that manifest is the
+-- installed release; otherwise "main 1a2b3c4" from the installation record's
+-- source commit (a local update leaves the web manifest at the release core
+-- was first installed from), or the release ID alone.
+local function installedLabel(journal,release)
+    if type(journal)~="table" then return releaseLabel(release) end
+    if type(release)=="table" and release.releaseId==journal.releaseId then return releaseLabel(release) end
+    local source=type(journal.source)=="table" and journal.source or {}
+    if type(source.commit)=="string" and #source.commit>=7 then
+        return "main "..source.commit:sub(1,7)..(source.dirty==true and "*" or "")
+    end
+    return clean(journal.releaseId)
+end
+Panel.installedLabel=installedLabel
+
+-- Labels the avionics recorders reserve (avionics/media.lua).
+local RESERVED_DISK_LABELS={["amaryllis-debug"]=true,["amaryllis-waypoints"]=true,["amaryllis-destinations"]=true}
+
+-- Summary: Name the update disk core's update would use, by the rules of Recovery.selectDisk (update-recovery.lua).
+-- One disk labelled amaryllis-update or holding an amaryllis-update folder:
+-- "#5 amaryllis-update"; else one unlabelled empty disk: "#5 BLANK"; two or
+-- more of either: "SEVERAL DISKS"; update content beside debug or waypoint
+-- content or labels only: "DEBUG OR WAYPOINT DISK"; else "NONE INSERTED".
+local function updateDisk()
+    if type(peripheral)~="table" or type(disk)~="table" then return "NONE INSERTED" end
+    local assigned,blank,conflict={},{},false
+    for _,name in ipairs(peripheral.getNames()) do
+        local mounted,mount=pcall(disk.getMountPath,name)
+        if mounted and type(mount)=="string" then
+            local _,id=pcall(disk.getID,name)
+            local _,label=pcall(disk.getLabel,name)
+            label=type(label)=="string" and label~="" and label or nil
+            local lower=label and label:lower()
+            local recorder=fs.exists(fs.combine(mount,"amaryllis-logs"))
+            local waypoints=fs.exists(fs.combine(mount,"amaryllis-destinations.json")) or
+                fs.exists(fs.combine(mount,"amaryllis-destinations.json.bak"))
+            if lower=="amaryllis-update" or fs.exists(fs.combine(mount,"amaryllis-update")) then
+                if recorder or waypoints or (lower and RESERVED_DISK_LABELS[lower]) then conflict=true
+                elseif type(id)=="number" then assigned[#assigned+1]="#"..id.." "..(label or "amaryllis-update") end
+            elseif not label and type(id)=="number" and #fs.list(mount)==0 then
+                blank[#blank+1]="#"..id.." BLANK"
+            end
+        end
+    end
+    if #assigned==1 then return assigned[1] end
+    if #assigned>1 or (#assigned==0 and #blank>1) then return "SEVERAL DISKS" end
+    if #blank==1 then return blank[1] end
+    return conflict and "DEBUG OR WAYPOINT DISK" or "NONE INSERTED"
+end
+Panel.updateDisk=updateDisk
+
 -- Summary: Read the state shown on Tools > Update core from core's drive and disk drives.
--- installed: the label of /installer/web/release.json; releaseId; disk: the
--- update disk core's update would use (Recovery.selectDisk from
--- /installer/web/update-recovery.lua, loaded once): "#5 amaryllis-update",
--- "#5 BLANK", "NONE INSERTED", "SEVERAL DISKS", "DEBUG OR WAYPOINT DISK", or
--- "--" without that file; systems: RUNNING while the saved systems intent is
+-- installed: installedLabel; releaseId: /amaryllis-install.json's release ID;
+-- disk: updateDisk; systems: RUNNING while the saved systems intent is
 -- active, else STOPPED; imported: core's assignments are imported.
 function Panel:updateState()
     local release=readJSON("/installer/web/release.json")
-    local state={installed=releaseLabel(release),releaseId=type(release)=="table" and clean(release.releaseId) or "--",disk="--"}
-    if self.recovery==nil then
-        local ok,module=pcall(function()return assert(loadfile("/installer/web/update-recovery.lua",nil,_ENV))("library")end)
-        self.recovery=ok and type(module)=="table" and module or false
-    end
-    if self.recovery then
-        local ok,drive,blank=pcall(self.recovery.selectDisk)
-        if ok then state.disk="#"..clean(drive.id)..(blank and " BLANK" or " "..clean(drive.label or "amaryllis-update"))
-        else
-            local issue=tostring(drive)
-            state.disk=issue:find("SEVERAL",1,true) and "SEVERAL DISKS" or issue:find("DEBUG OR WAYPOINT",1,true) and
-                "DEBUG OR WAYPOINT DISK" or "NONE INSERTED"
-        end
-    end
+    local journal=readJSON("/amaryllis-install.json")
+    local releaseId=type(journal)=="table" and journal.releaseId or type(release)=="table" and release.releaseId
+    local state={installed=installedLabel(journal,release),releaseId=releaseId and clean(releaseId) or "--",disk=updateDisk()}
     local vessel=readJSON("/avionics/data/vessel-state.json") or readJSON("/avionics/data/vessel-state.json.bak") or {}
     local intent=type(vessel.sections)=="table" and vessel.sections.systemsIntent
     state.systems=type(intent)=="table" and intent.active==true and "RUNNING" or "STOPPED"

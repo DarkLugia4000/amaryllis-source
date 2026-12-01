@@ -2867,7 +2867,37 @@ local h=fs.open("/installer/web/release.json","w");h.write(RELEASE);h.close()
 h=fs.open("/avionics/data/vessel-state.json","w");h.write('{"sections":{"systemsIntent":{"active":true}}}');h.close()
 local s=panel:updateState()
 return s.installed.."|"..s.releaseId.."|"..s.disk.."|"..s.systems.."|"..tostring(s.imported)""")
-        self.assertEqual(state, "v4.0.0 (main 1a2b3c4)|amaryllis-0123456789ab|--|RUNNING|false")
+        self.assertEqual(state, "v4.0.0 (main 1a2b3c4)|amaryllis-0123456789ab|NONE INSERTED|RUNNING|false")
+        # After a local update the installation record names another release: the panel shows its commit.
+        state = lua.execute(r"""
+local h=fs.open("/amaryllis-install.json","w")
+h.write('{"role":"core","id":0,"pending":false,"releaseId":"amaryllis-0651f4271271","source":{"commit":"02aa07897f07","dirty":false}}')
+h.close()
+local s=panel:updateState()
+return s.installed.."|"..s.releaseId""")
+        self.assertEqual(state, "main 02aa078|amaryllis-0651f4271271")
+
+    def test_update_disk_follows_the_update_s_selection_rules(self):
+        lua = self.panel()
+        lua.execute(r"""
+DRIVES={}
+peripheral={getNames=function() local n={} for k in pairs(DRIVES) do n[#n+1]=k end table.sort(n) return n end}
+disk={getMountPath=function(n) return DRIVES[n] and DRIVES[n].mount end,getID=function(n) return DRIVES[n] and DRIVES[n].id end,
+    getLabel=function(n) return DRIVES[n] and DRIVES[n].label end}
+function put(path,text) local h=fs.open(path,"w");h.write(text or "");h.close() end
+""")
+        cases = [
+            ("", "NONE INSERTED"),
+            ('DRIVES.a={mount="/disk",id=5}', "#5 BLANK"),
+            ('DRIVES.b={mount="/disk2",id=6}', "SEVERAL DISKS"),
+            ('DRIVES.b.label="amaryllis-update"', "#6 amaryllis-update"),
+            ('put("/disk2/amaryllis-logs/run.csv","t")', "#5 BLANK"),
+            ('DRIVES.a=nil', "DEBUG OR WAYPOINT DISK"),
+        ]
+        for code, expected in cases:
+            lua.execute(code)
+            self.assertEqual(lua.execute("return panel.updateDisk()"), expected, code)
+
 
     def test_status_shows_refusal_and_progress(self):
         lua = self.panel()

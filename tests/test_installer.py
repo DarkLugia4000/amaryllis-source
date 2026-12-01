@@ -730,7 +730,15 @@ for _name in ("mathx.lua", "state_update.lua"):
 (Path(_TEMP.name) / "out2").mkdir()
 _RESULT2, _ = project.builder_module().build(_SOURCE2, Path(_TEMP.name) / "out2")
 WEB_MEDIA2 = _RESULT2 / "media"
-MEDIA_FOR = {BASE: WEB_MEDIA, BASE2: WEB_MEDIA2}
+# Release 1 as published before update-recovery.lua existed: its index lacks that file.
+BASE_OLD = "https://raw.githubusercontent.com/ama/release/fedcba9876543210fedcba9876543210fedcba98/media/"
+WEB_MEDIA_OLD = Path(_TEMP.name) / "older-media"
+_shutil.copytree(WEB_MEDIA, WEB_MEDIA_OLD)
+(WEB_MEDIA_OLD / "update-recovery.lua").unlink()
+_index = json.loads((WEB_MEDIA_OLD / "download.json").read_text())
+_index["files"] = [f for f in _index["files"] if f["path"] != "update-recovery.lua"]
+(WEB_MEDIA_OLD / "download.json").write_text(json.dumps(_index))
+MEDIA_FOR = {BASE: WEB_MEDIA, BASE2: WEB_MEDIA2, BASE_OLD: WEB_MEDIA_OLD}
 WEB_KEYS = {"one": 2, "two": 3, "three": 4, "r": 19, "u": 22, "y": 21, "n": 49, "q": 16, "up": 200, "down": 208, "enter": 28, "backspace": 14, "w": 17}
 WEB_CHARS = {"one": "1", "two": "2", "three": "3", "w": "w", "r": "r", "u": "u", "y": "y", "n": "n", "q": "q"}
 KEY_Z = 44  # the key marked Y on a QWERTZ keyboard reports the US-layout position of Z
@@ -1659,6 +1667,57 @@ return h.readAll()""")
         running = Computer(network, 0, dict(core.files), base=BASE2, command="update")
         self.assertIn("STOP SYSTEMS before updating core", running.text())
         self.assertNotIn(UPDATE_RECORD, running.files)
+
+    def test_local_update_is_named_by_its_commit_and_compared_by_its_release(self):
+        """The Windows updater replaces core's programs and installation record and leaves
+        /installer/web at core's first web release: web setup names and compares the
+        release in the installation record."""
+        network, core, _, _ = self.imported()
+        files = dict(core.files)
+        journal = json.loads(files["/amaryllis-install.json"])
+        journal.update(releaseId="amaryllis-0651f4271271",
+                       source={"commit": "02aa07897f0741f8aa336119e21abf30c84a77eb", "dirty": False})
+        files["/amaryllis-install.json"] = json.dumps(journal)
+        local = Computer(network, 0, dict(files), base=BASE2)
+        self.assertIn("Amaryllis main 02aa078 | CORE #0", local.text())
+        self.assertIn("W: update to", local.text())
+        network.pop(0)
+        journal["releaseId"] = RELEASE2["releaseId"]
+        files["/amaryllis-install.json"] = json.dumps(journal)
+        current = Computer(network, 0, dict(files), base=BASE2, command="update")
+        self.assertIn("NO NEWER RELEASE", current.text())
+        self.assertIn("Core runs main 02aa078.", current.text())
+
+    def test_console_keeps_the_update_tab_open_after_a_printed_failure(self):
+        lua, _ = native_runtime({"/installer/web/source.json": json.dumps({"base": BASE, "releaseId": "x"})})
+        g = lua.globals()
+        g.SOURCE = (ROOT / "source/library/packages/common/console.lua").read_text(encoding="utf-8")
+        g.DECODE = lambda raw: table(lua, json.loads(raw))
+        result = lua.execute(r"""
+textutils={unserializeJSON=function(raw) return DECODE(raw) end}
+local printed,waited={},false
+print=function(text) printed[#printed+1]=tostring(text) end
+printError=function(text) printed[#printed+1]="ERROR "..tostring(text) end
+os.pullEvent=function(filter) waited=filter return filter end
+local setup='printError("Amaryllis web setup: no modem");return'
+http={get=function(request)
+    local url=type(request)=="table" and request.url or request
+    local body=url:find("api.github.com",1,true) and string.rep("a",40) or setup
+    return {readAll=function() return body end,close=function() end}
+end}
+local Console=assert(load(SOURCE))()
+Console.runCoreUpdate()
+return table.concat(printed,"|").."|waited:"..tostring(waited)""")
+        self.assertIn("ERROR Amaryllis web setup: no modem", result)
+        self.assertTrue(result.endswith("waited:key"), result)
+
+    def test_core_pinned_to_a_release_before_the_update_disk_updates_through_it(self):
+        network, core, _, _ = self.imported()
+        files = dict(core.files)
+        files["/installer/web/source.json"] = json.dumps({"base": BASE_OLD, "releaseId": RELEASE1["releaseId"]})
+        files.pop("/installer/web/update-recovery.lua")
+        started = self.start(network, files, [Drive()])
+        self.assertIn("CORE UPDATE READY", started.text())
 
     def test_console_finds_the_newest_release_on_github(self):
         lua, _ = native_runtime({"/installer/web/source.json": json.dumps({"base": BASE, "releaseId": "x"})})
