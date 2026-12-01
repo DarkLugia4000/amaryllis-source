@@ -762,7 +762,7 @@ assert(not ap:abortAltitudeChange(SIM.io,SIM.controls),'nothing left to abort')
 ALTITUDE=250
 ap=course_fixture(90,0,0,{{2000,0,10,140},{4000,0,10,120}})
 assert(ap:setWaypointStop(true,1));sim_step(.5,0,0,90,0,0);ap.course.mode='TRACK';ap.state='CRUISE'
-ALTITUDE=200;assert(sim_step(1,1995,0,90,0,0)) 
+ALTITUDE=200;assert(sim_step(1,1995,0,90,0,0))
 assert(ap.state=='WAITING' and SIM.controls.targets.altitude==140)
 assert(ap:altitudeSnapshot(SIM.io).phase=='ANCHORED')
 assert(select(2,ap:abortAltitudeChange(SIM.io,SIM.controls))=='DESCENT HELD')
@@ -911,7 +911,7 @@ SIM.io.identityReady=true
 -- Waiting on a waypoint anchor is already stopped and held: cancel is immediate.
 ap=course_fixture(90,0,0,{{2000,0,10},{4000,500,10}})
 assert(ap:setWaypointStop(true,1));sim_step(.5,0,0,90,0,0)
-ap.course.mode='TRACK';ap.state='CRUISE';assert(sim_step(1,1995,2,90,0,0)) 
+ap.course.mode='TRACK';ap.state='CRUISE';assert(sim_step(1,1995,2,90,0,0))
 assert(ap.state=='WAITING')
 assert(ap:disengage(SIM.io,SIM.controls,'TEST',2) and not ap.active and ap.handover==nil)
 
@@ -1027,12 +1027,12 @@ assert(F:request(SIM.io,{type='ap_direct',index=1},2) and ap.route.index==1)
 """)
 
     def test_short_outage_resumes_tracking_and_long_outage_realigns(self):
-        short_sim, short = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 153))
+        _, short = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 153))
         modes = [r['mode'] for r in short if r['t'] > 153 and r['mode']]
         self.assertEqual(modes[0], 'TRACK')
         self.assertNotIn('ALIGN', modes)
         self.assertTrue(any(not r['ok'] for r in short), 'the outage suspended guidance')
-        long_sim, long = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 165))
+        _, long = self.fly(PlanarPlant(heading=90), [(3000, 0, 10)], outage=(150, 165))
         after = [r['mode'] for r in long if r['t'] > 165 and r['mode']]
         self.assertEqual(after[0], 'ALIGN')
 

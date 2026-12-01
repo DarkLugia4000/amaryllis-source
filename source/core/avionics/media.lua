@@ -2,12 +2,15 @@
 -- Labels identify fresh disks; existing content identifies previously used disks.
 local Media={}
 local labels={['amaryllis-debug']='debug',['amaryllis-waypoints']='destinations',
-    ['amaryllis-destinations']='destinations'}
+    ['amaryllis-destinations']='destinations',['amaryllis-update']='update'}
 local titles={debug='DEBUG',destinations='DESTINATION'}
 
 -- Summary: Classify one mounted disk from reserved labels and known content.
 -- Reads root markers only. Conflicting purposes remain ineligible for either
 -- writer, and installer media is never reused for destinations or recordings.
+-- Update disks (label amaryllis-update or an amaryllis-update folder, written
+-- by core's update transaction in update-recovery.lua) classify as 'update',
+-- which neither writer selects.
 function Media.purpose(api,mount)
     local f,d=api.fs,api.disk
     for _,marker in ipairs({'release.json','setup.lua','deployment.json'}) do
@@ -21,6 +24,11 @@ function Media.purpose(api,mount)
     local destination=f.combine(mount.path,'amaryllis-destinations.json')
     local waypoints=f.exists(destination) or f.exists(destination..'.bak')
     local debug=f.exists(f.combine(mount.path,'amaryllis-logs'))
+    local update=f.exists(f.combine(mount.path,'amaryllis-update'))
+    -- Update content beside debug or waypoint content, or under another purpose's label.
+    if (update and (waypoints or debug or (label and label~='update'))) or
+        (label=='update' and (waypoints or debug)) then return 'conflict' end
+    if update then return 'update' end
     -- Retain compatibility with an existing single disk used for both features.
     if waypoints and debug and not label then return 'shared' end
     if (waypoints and label=='debug') or

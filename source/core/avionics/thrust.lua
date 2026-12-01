@@ -1335,6 +1335,20 @@ local function wrapDegrees(value)
     return (value+180)%360-180
 end
 
+-- SEL heading reads HOLDING within this many degrees of its target while yaw is
+-- below HEADING_HOLD_YAW_RATE deg/s. The loop keeps a trace of demand there (the
+-- 2026-12-01 recording: 0.001-0.003 at 0.002-0.06 deg off and no measurable yaw),
+-- which the status counts as holding.
+local HEADING_HOLD_DEGREES=.5
+local HEADING_HOLD_YAW_RATE=.1
+-- Summary: Name the SEL heading loop state from saturation, heading error (deg) and measured yaw (deg/s).
+-- SATURATED when the output or target rate is limited; TURNING when the error or
+-- the yaw rate is above the hold limits (an unknown rate counts as zero); else HOLDING.
+local function headingState(saturated,error,rate)
+    if saturated then return "SATURATED" end
+    if math.abs(error or 0)>HEADING_HOLD_DEGREES or math.abs(rate or 0)>HEADING_HOLD_YAW_RATE then return "TURNING" end
+    return "HOLDING"
+end
 -- Summary: Compute manual or selected-heading yaw demand from current vessel observations.
 function Thrust:headingDriveDemand(io,now,controls)
     local mode=controls.modes and controls.modes.heading or "MANUAL"
@@ -1398,8 +1412,7 @@ function Thrust:headingDriveDemand(io,now,controls)
     local error=wrapDegrees(target-measuredHeading)
     local newSample=loop.lastSampleAt~=sampleAt
     if not newSample and loop.initialized then
-        self.headingControl={state=loop.saturated and "SATURATED" or
-            (math.abs(loop.output or 0)>0.000001 and "TURNING" or "HOLDING"),
+        self.headingControl={state=headingState(loop.saturated,error,loop.measuredYawRate),
             available=true,mode="SEL",targetHeading=target,measuredHeading=measuredHeading,
             headingError=error,measuredYawRate=loop.measuredYawRate,
             targetYawRate=loop.targetYawRate,yawDemand=loop.output,
@@ -1487,8 +1500,7 @@ function Thrust:headingDriveDemand(io,now,controls)
     loop.integral,loop.rateDerivative=candidate,derivative
     loop.lastSampleAt,loop.lastMeasurement,loop.measuredYawRate=sampleAt,measuredHeading,measuredRate
     loop.targetYawRate,loop.output,loop.saturated,loop.initialized=targetRate,output,saturated,true
-    local state=saturated and "SATURATED" or
-        (math.abs(output)>0.000001 and "TURNING" or "HOLDING")
+    local state=headingState(saturated,error,measuredRate)
     self.headingControl={state=state,available=true,mode="SEL",targetHeading=target,
         measuredHeading=measuredHeading,headingError=error,measuredYawRate=measuredRate,
         targetYawRate=targetRate,yawDemand=output,saturated=saturated}

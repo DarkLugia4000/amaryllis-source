@@ -704,8 +704,10 @@ textutils={unserializeJSON=function(s) return PYJSON(s) end,serializeJSON=functi
 # ======================================================================
 from pathlib import Path
 import json
+import re
 import tempfile
 import unittest
+import zlib
 
 import project
 from tests.test_builder import native_runtime, table, python_value
@@ -776,8 +778,10 @@ class Computer:
     `base`; with boot=True it runs whatever its /startup.lua would run, with no
     arguments, as after a restart. With wired set to a list, peripheral.wrap
     returns a wired modem whose transmissions are appended to that list as
-    (channel, reply channel, packet)."""
-    def __init__(self, network, identity, files=None, base=BASE, boot=False, missing=(), wired=None):
+    (channel, reply channel, packet). prepare(computer), when given, runs
+    before the program starts, to add drives or other environment."""
+    def __init__(self, network, identity, files=None, base=BASE, boot=False, missing=(), wired=None, prepare=None,
+                 command=None):
         self.network, self.id = network, identity
         self.missing = set(missing)  # URLs answered with HTTP 404
         self.lua, self.files = native_runtime(files or {})
@@ -820,16 +824,19 @@ class Computer:
  return {isWireless=function() return false end,open=function() end,
   transmit=function(channel,reply,packet) SENT(channel,reply,packet) end}
 end""")
+        if prepare:
+            prepare(self)
         if boot:
             startup = self.files["/startup.lua"]
-            path = next(p for p in ("/installer/web-next/web-setup.lua", "/installer/web/web-setup.lua",
-                                    "/amaryllis-web/web-setup.lua") if p in startup and p in self.files)
+            path = next(p for p in ("/installer/update/recovery.lua", "/installer/web-next/web-setup.lua",
+                                    "/installer/web/web-setup.lua", "/amaryllis-web/web-setup.lua")
+                        if p in startup and p in self.files)
             source = self.files[path]
         else:
             source = (MEDIA_FOR[base] / "web-setup.lua").read_bytes().decode("utf-8")
         g.SOURCE = source
         self.lua.execute('co=coroutine.create(function(...) assert(load(SOURCE,"=web-setup.lua",nil,_ENV))(...) end)')
-        self.state = self.resume(None) if boot else self.resume(base)
+        self.state = self.resume(None) if boot else self.resume(base, command)
 
     def decode(self, raw):
         try:
@@ -1146,13 +1153,134 @@ INTENT_RUNNING = json.dumps({"schemaVersion": 1, "previous": {},
                              "sections": {"systemsIntent": {"schemaVersion": 1, "active": True}}})
 
 
-class WebUpdateTests(unittest.TestCase):
-    """Core updates an installed ship from a newer web release, keeping its assignments."""
+UPDATE_STUB = 'assert(loadfile("/installer/update/recovery.lua",nil,_ENV))(...)\n'
+UPDATE_RECORD = "/installer/update/record.json"
+# What a computer running the update launcher adds to the web setup environment:
+# term.redirect and window.create as ComputerCraft runs them (a hidden window
+# draws nowhere), os.pullEventRaw, and stand-ins for core's bundled program,
+# which the launcher starts once during VERIFYING BOOT.
+UPDATE_ENV = r"""
+local native={}
+for k,v in pairs(term) do native[k]=v end
+local current=native
+local function apply(target)
+    for k in pairs(native) do term[k]=target[k] or native[k] end
+end
+term.current=function() return current end
+term.redirect=function(target)
+    local previous=current
+    current=target
+    apply(target)
+    return previous
+end
+window={create=function(parent,x,y,w,h,visible)
+    local hidden={}
+    for k in pairs(native) do hidden[k]=function() end end
+    hidden.getSize=function() return w,h end
+    hidden.getCursorPos=function() return 1,1 end
+    hidden.isColour=function() return true end
+    return hidden
+end}
+os.pullEventRaw=os.pullEvent
+colors.lightGray=256
+local realLoadfile=loadfile
+loadfile=function(path,...)
+    if path=="/avionics/main.lua" and CORE_PROGRAM then return CORE_PROGRAM end
+    return realLoadfile(path,...)
+end
+os.epoch=function() return 1764547200000 end
+"""
+CORE_PROGRAMS = {
+    # Core's runtime publishes itself as this core with a valid identity, then runs on.
+    "starts": 'CORE_PROGRAM=function() term.clear();term.setCursorPos(1,1);term.write("CORE SCREEN");'
+              'os.__amaryllisRuntime={running=true,coreID=ID,identityValid=true};'
+              'while true do os.pullEvent("never_happens") end end',
+    "fails": 'CORE_PROGRAM=function() error("bundle failed to load",0) end',
+}
 
-    def imported(self):
+
+class Drive:
+    """One disk drive with a disk in it: ComputerCraft's disk ID, mount path and label,
+    and the disk's capacity in bytes."""
+    def __init__(self, name="left", id=5, mount="/disk", label=None, capacity=4_000_000):
+        self.name, self.id, self.mount, self.label, self.capacity = name, id, mount, label, capacity
+
+
+def cc_cost(text):
+    """Space ComputerCraft charges for one file: its size, at least 500 bytes."""
+    return max(len(text.encode("utf-8")), 500)
+
+
+def attach(drives=(), core_capacity=4_000_000, program="starts"):
+    """Prepare hook for Computer: mount the drives, enforce core's and each disk's
+    capacity on every write (a write past it raises "Out of space", as in
+    ComputerCraft), and install the update launcher's environment."""
+    def prepare(computer):
+        lua, files = computer.lua, computer.files
+        g = lua.globals()
+        lua.execute(UPDATE_ENV)
+        lua.execute(CORE_PROGRAMS[program])
+        by_name = {d.name: d for d in drives}
+        def mount_of(path):
+            return next((d for d in drives if path == d.mount or path.startswith(d.mount + "/")), None)
+        def used(drive):
+            return sum(cc_cost(v) for p, v in files.items() if mount_of(p) is drive)
+        def capacity(drive):
+            return drive.capacity if drive else core_capacity
+        read_open = g.fs.open
+        def open_file(path, mode):
+            if mode not in ("w", "wb"):
+                return read_open(path, mode)
+            drive = mount_of(path)
+            files[path] = ""
+            def write(data):
+                grown = files[path] + data
+                if used(drive) - cc_cost(files[path]) + cc_cost(grown) > capacity(drive):
+                    raise IOError("Out of space")
+                files[path] = grown
+            return lua.table_from({"write": write, "close": lambda: None})
+        g.fs.open = open_file
+        g.fs.getFreeSpace = lambda path: capacity(mount_of(path)) - used(mount_of(path))
+        names = ["top"] + [d.name for d in drives]
+        g.peripheral.getNames = lambda: table(lua, names)
+        g.peripheral.getType = lambda name: "drive" if name in by_name else "modem"
+        def set_label(name, value):
+            by_name[name].label = value
+        g.disk = lua.table_from({
+            "getMountPath": lambda n: by_name[n].mount if n in by_name else None,
+            "getID": lambda n: by_name[n].id if n in by_name else None,
+            "getLabel": lambda n: by_name[n].label if n in by_name else None,
+            "setLabel": set_label})
+    return prepare
+
+
+def on_disk(files, mount="/disk"):
+    """The files on one disk, keyed by their full path."""
+    return {p: v for p, v in files.items() if p.startswith(mount + "/")}
+
+
+def on_core(files, mount="/disk"):
+    """Core's own files: every file outside the disk's mount."""
+    return {p: v for p, v in files.items() if not p.startswith(mount + "/")}
+
+
+def program_files(files):
+    """Core's files that an update replaces, restores or leaves alone, without the update's own records."""
+    return {p: v for p, v in on_core(files).items() if not p.startswith("/installer/update")}
+
+
+class WebUpdateTests(unittest.TestCase):
+    """Core updates an installed ship from a newer web release through an update disk,
+    keeping its assignments, settings and learning."""
+
+    def imported(self, store=True, store_matches=True):
         """Install core and all 15 other computers from release 1, import, and give
         core a changed setting, an older config (one setting missing) and learned
-        calibration, so the update has something to keep and something to add."""
+        calibration, so the update has something to keep and something to add.
+        With store, core also holds release 1's package store
+        (/installer/local-library), as a local update leaves it: about 1.4 MB, so
+        core's 4 MB drive is filled as on the ship. With store_matches=False
+        the store's catalog belongs to another library."""
         network = {}
         core = Computer(network, 0).key("one", "y")
         order = RELEASE1["roleOrder"]
@@ -1168,106 +1296,418 @@ class WebUpdateTests(unittest.TestCase):
         core.files["/avionics/config.json"] = json.dumps(config)
         core.files["/avionics/data/hover-offset.json"] = json.dumps({"schemaVersion": 1, "bandBlocks": 20,
                                                                      "bands": {"200": {"offset": 0.01, "samples": 9}}})
+        if store:
+            library = core.files["/installer/library.json"]
+            for entry in json.loads(library)["files"]:
+                core.files["/installer/local-library/objects/" + entry["object"]] = \
+                    (WEB_MEDIA / "objects" / entry["object"]).read_bytes().decode("utf-8")
+            core.files["/installer/local-library/catalog.json"] = library if store_matches else library + " "
         network.pop(0)
         return network, core, nodes, order
 
-    def start_update(self, network, files, missing=()):
-        rerun = Computer(network, 0, dict(files), base=BASE2, missing=missing)
-        self.assertIn("W: update to " + RELEASE2["releaseId"], rerun.text())
+    def start(self, network, files, drives, missing=(), core_capacity=4_000_000):
+        """Run the loader on core and choose W: update; returns the computer after preparation."""
+        rerun = Computer(network, 0, dict(files), base=BASE2, missing=missing,
+                         prepare=attach(drives, core_capacity))
+        self.assertIn("W: update to v" + RELEASE2["version"] + " (id " + RELEASE2["releaseId"][len("amaryllis-"):] + ")",
+                      rerun.text())
         rerun.key("w", "y")
-        self.assertIn("Updating core", rerun.text())
-        rerun.key("enter")
-        self.assertTrue(rerun.lua.globals().REBOOTED)
-        network.pop(0)
         return rerun
+
+    def boot(self, network, files, drives=(), program="starts", core_capacity=4_000_000, **options):
+        """Restart core with the given files and drives; returns the booted computer."""
+        network.pop(0, None)
+        return Computer(network, 0, dict(files), boot=True, prepare=attach(drives, core_capacity, program), **options)
+
+    def prepared(self, drive=None, **imported):
+        """Install, import and prepare an update on a blank disk; returns network, core's
+        files before the update and the files after preparation (core and disk)."""
+        network, core, _, _ = self.imported(**imported)
+        drive = drive or Drive()
+        started = self.start(network, core.files, [drive])
+        self.assertIn("CORE UPDATE READY", started.text())
+        started.key("enter")
+        self.assertTrue(started.lua.globals().REBOOTED)
+        network.pop(0)
+        return network, dict(core.files), dict(started.files), drive
+
+    def record(self, files):
+        return json.loads(files[UPDATE_RECORD])
+
+    def until_complete(self, network, files, drive, disk_at_completion=True, core_capacity=4_000_000, **options):
+        """Boot through APPLYING and VERIFYING BOOT, then COMPLETE; returns the final computer."""
+        applied = self.boot(network, files, [drive], core_capacity=core_capacity)
+        self.assertTrue(applied.lua.globals().REBOOTED, applied.text())
+        self.assertEqual(self.record(applied.files)["phase"], "VERIFYING_BOOT")
+        verified = self.boot(network, applied.files, [drive], core_capacity=core_capacity)
+        self.assertTrue(verified.lua.globals().REBOOTED, verified.text())
+        self.assertIn("+ Core identity valid: #0 core", verified.text())
+        self.assertNotIn("CORE SCREEN", verified.text(), "core's own screens draw into a hidden window")
+        self.assertEqual(self.record(verified.files)["phase"], "COMPLETE")
+        files = verified.files if disk_at_completion else on_core(verified.files)
+        done = self.boot(network, files, [drive] if disk_at_completion else [], core_capacity=core_capacity, **options)
+        self.assertIn("UPDATE COMPLETE: SAFE TO REMOVE DISK", done.text())
+        for _ in range(5):
+            done.state = done.resume("timer", 1)
+        self.assertTrue(done.lua.globals().REBOOTED, "core restarts into its programs without a key")
+        return done
 
     def test_releases_differ(self):
         self.assertNotEqual(RELEASE1["releaseId"], RELEASE2["releaseId"])
 
-    def test_core_updates_and_keeps_settings_calibration_and_assignments(self):
-        network, core, nodes, order = self.imported()
-        before = core.json("/installer/web/deployment.json")
-        started = self.start_update(network, core.files)
-        self.assertIn("web-next/web-setup.lua", started.files["/startup.lua"])
-        self.assertIn("/installer/web-update.json", started.files)
-        self.assertEqual(started.files["/installer/web-next/web-setup.lua"],
-                         (WEB_MEDIA2 / "web-setup.lua").read_bytes().decode("utf-8"))
-        booted = Computer(network, 0, dict(started.files), boot=True)
-        self.assertIn("Core updated to " + RELEASE2["releaseId"], booted.text())
-        self.assertIn("core has no wired modem.", booted.text())
-        files = booted.files
-        journal = booted.json("/amaryllis-install.json")
+    def test_preparation_stages_both_sets_and_leaves_core_s_programs_in_place(self):
+        network, before, files, drive = self.prepared()
+        self.assertEqual(drive.label, "amaryllis-update", "a blank disk is labelled for the update")
+        record = self.record(files)
+        self.assertEqual((record["phase"], record["disk"]["id"], record["from"], record["releaseId"]),
+                         ("READY", 5, RELEASE1["releaseId"], RELEASE2["releaseId"]))
+        transaction = json.loads(files["/disk/amaryllis-update/transaction.json"])
+        self.assertEqual((transaction["transaction"], transaction["coreID"]), (record["transaction"], 0))
+        core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
+        staged = files["/disk/amaryllis-update/new/avionics/main.lua"]
+        self.assertEqual(len(staged), core_main["bytes"])
+        self.assertEqual(f"{zlib.adler32(staged.encode()):08X}", core_main["adler32"])
+        self.assertEqual(files["/disk/amaryllis-update/old/avionics/main.lua"], before["/avionics/main.lua"])
+        self.assertEqual(files["/disk/amaryllis-update/old/avionics/config.json"], before["/avionics/config.json"])
+        self.assertEqual(files["/disk/amaryllis-update/old/amaryllis-install.json"], before["/amaryllis-install.json"])
+        self.assertEqual(files["/disk/amaryllis-update/old/startup.lua"], before["/startup.lua"])
+        # Only core's update entry changed on core: its programs and package store are untouched.
+        self.assertEqual(files["/startup.lua"], UPDATE_STUB)
+        self.assertEqual(files["/installer/update/previous-startup.lua"], before["/startup.lua"])
+        self.assertEqual(files["/installer/update/recovery.lua"],
+                         (WEB_MEDIA2 / "update-recovery.lua").read_bytes().decode("utf-8"))
+        changed = {p for p in set(before) | set(on_core(files)) if before.get(p) != files.get(p)}
+        self.assertEqual({p for p in changed if not p.startswith("/installer/update/")}, {"/startup.lua"})
+        # Only the core payload and its records go to the disk: no other role's packages.
+        self.assertFalse(any("/packages/" in p or "/local-library/" in p for p in on_disk(files)))
+
+    def test_update_through_the_disk_keeps_settings_calibration_and_assignments(self):
+        network, before, files, drive = self.prepared()
+        # Core's drive is as full as on the ship: an in-place update would need room for a second main.lua.
+        free = 4_000_000 - sum(cc_cost(v) for v in on_core(before).values())
+        self.assertLess(free, len(before["/avionics/main.lua"]))
+        applied = self.boot(network, files, [drive])
+        self.assertTrue(applied.lua.globals().REBOOTED)
+        core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
+        self.assertEqual(len(applied.files["/avionics/main.lua"]), core_main["bytes"])
+        self.assertEqual(applied.files["/startup.lua"], UPDATE_STUB, "recovery stays active through the first restart")
+        done = self.until_complete(network, files, drive)
+        final = done.files
+        self.assertEqual(final["/startup.lua"], (WEB_MEDIA2 / "objects" / next(
+            e for e in RELEASE2["core"] if e["path"] == "/startup.lua")["object"]).read_bytes().decode("utf-8"))
+        self.assertFalse(any(p.startswith("/installer/update") for p in final))
+        self.assertEqual(on_disk(final), {}, "the disk's update folder is removed")
+        self.assertEqual(drive.label, "amaryllis-update", "the disk keeps its label for the next update")
+        journal = done.json("/amaryllis-install.json")
         self.assertEqual((journal["role"], journal["releaseId"], journal["pending"]), ("core", RELEASE2["releaseId"], False))
-        self.assertEqual(booted.json("/installer/web/source.json"), {"base": BASE2, "releaseId": RELEASE2["releaseId"]})
-        state = booted.json("/installer/web/deployment.json")
-        self.assertEqual(state["releaseId"], RELEASE2["releaseId"])
-        self.assertEqual(state["computers"], before["computers"])
-        self.assertTrue(state["imported"])
-        self.assertEqual(state["releaseHistory"], [RELEASE1["releaseId"]])
-        self.assertEqual(files["/installer/library.json"], (WEB_MEDIA2 / "library.json").read_bytes().decode("utf-8"))
-        config = booted.json("/avionics/config.json")
+        self.assertEqual(done.json("/installer/web/source.json"), {"base": BASE2, "releaseId": RELEASE2["releaseId"]})
+        state = done.json("/installer/web/deployment.json")
+        previous = json.loads(before["/installer/web/deployment.json"])
+        self.assertEqual((state["releaseId"], state["computers"], state["imported"], state["releaseHistory"]),
+                         (RELEASE2["releaseId"], previous["computers"], True, [RELEASE1["releaseId"]]))
+        self.assertEqual(final["/installer/library.json"], (WEB_MEDIA2 / "library.json").read_bytes().decode("utf-8"))
+        config = done.json("/avionics/config.json")
         self.assertEqual(config["cockpit"]["fine_heading_degrees"], 3, "a stored setting is kept")
         self.assertTrue(config["thrust"]["enabled"], "the propulsion state is kept")
         self.assertEqual(config["altitude_control"]["altitude_ceiling"], 280, "a missing setting gets its default")
         self.assertEqual(config["computerId"], 0)
-        self.assertEqual(booted.json("/avionics/data/hover-offset.json")["bands"]["200"]["samples"], 9,
+        self.assertEqual(done.json("/avionics/data/hover-offset.json")["bands"]["200"]["samples"], 9,
                          "learned calibration is kept")
-        core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
-        self.assertEqual(len(files["/avionics/main.lua"]), core_main["bytes"])
-        self.assertNotIn("web-setup", files["/startup.lua"], "core's own startup is back")
-        for path in ("/installer/web-update.json", "/installer/web-update-startup.lua"):
-            self.assertNotIn(path, files)
-        self.assertFalse(any(p.startswith(("/installer/web-next", "/installer/web-old")) for p in files))
-        self.assertTrue(all(r.startswith(BASE2) for r in booted.requests))
-        for _ in range(5):
-            booted.state = booted.resume("timer", 1)
-        self.assertTrue(booted.lua.globals().REBOOTED, "core restarts into its programs without a key")
+        for path in ("/fleet.json", "/avionics/data/hover-offset.json"):
+            self.assertEqual(final[path], before[path])
+        # The package store still matches the (unchanged) package library, so it stays.
+        self.assertEqual(final["/installer/local-library/catalog.json"], final["/installer/library.json"])
+        self.assertIn("core's package store", done.text())
+
+    def test_completion_and_package_service_run_with_the_disk_removed(self):
+        network, before, files, drive = self.prepared(store_matches=False)
+        done = self.until_complete(network, files, drive, disk_at_completion=False)
+        final = done.files
+        self.assertFalse(any(p.startswith("/installer/local-library") for p in final),
+                         "the store whose catalog differs from core's library is removed after the handover")
+        self.assertIn("web release", done.text())
+        self.assertNotEqual(final["/startup.lua"], UPDATE_STUB)
+        # Core's package service (installer/media.lua) serves a role package with no disk attached.
+        lua, _ = native_runtime({p: v for p, v in final.items()})
+        g = lua.globals()
+        g.SOURCE = (ROOT / "disk-builder/assets/core-media.lua").read_text(encoding="utf-8")
+        def get(request):
+            url = request["url"] if not isinstance(request, str) else request
+            path = WEB_MEDIA2 / url[len(BASE2):]
+            data = path.read_bytes().decode("utf-8") if url.startswith(BASE2) and path.is_file() else ""
+            return lua.table_from({"getResponseCode": lambda: 200 if data else 404, "readAll": lambda: data, "close": lambda: None})
+        g.HTTP = lua.table_from({"get": get})
+        g.JSON = lua.table_from({"unserializeJSON": lambda raw: table(lua, json.loads(raw))})
+        g.PERIPHERALS = lua.table_from({"getNames": lambda: table(lua, ["top"])})
+        g.DISKS = lua.table_from({"getMountPath": lambda n: None, "getID": lambda n: None})
+        entry = min(json.loads(final["/installer/library.json"])["files"], key=lambda e: e["bytes"])
+        g.PATH = entry["path"]
+        data = lua.execute(r"""
+local Media=assert(load(SOURCE))()
+local media=Media.new(fs,PERIPHERALS,DISKS,JSON,function() end,HTTP)
+assert(media:refresh(),media.issue)
+local h=assert(media.fs.open(PATH,"r"))
+return h.readAll()""")
+        self.assertEqual(data, (WEB_MEDIA2 / "objects" / entry["object"]).read_bytes().decode("utf-8"))
+
+    def test_unrelated_files_on_a_labelled_disk_are_kept(self):
+        drive = Drive(label="amaryllis-update")
+        network, core, _, _ = self.imported()
+        files = dict(core.files)
+        files["/disk/notes.txt"] = "bring lava"
+        started = self.start(network, files, [drive])
+        self.assertIn("CORE UPDATE READY", started.text())
+        started.key("enter")
+        network.pop(0)
+        done = self.until_complete(network, started.files, drive)
+        self.assertEqual(on_disk(done.files), {"/disk/notes.txt": "bring lava"})
+
+    def test_no_update_disk_means_no_update(self):
+        network, core, _, _ = self.imported()
+        for drives, reason in (([], "INSERT A BLANK DISK OR ONE LABELLED"),
+                               ([Drive(), Drive("right", 6, "/disk2")], "SEVERAL BLANK DISKS"),
+                               ([Drive(label="amaryllis-debug")], "INSERT A BLANK DISK OR ONE LABELLED")):
+            files = dict(core.files)
+            if drives and drives[0].label:
+                files["/disk/amaryllis-logs/run.csv"] = "t"
+            started = self.start(network, files, drives)
+            self.assertIn("UPDATE NOT STARTED", started.text())
+            self.assertIn(reason, started.text().replace("\n", " ").replace("  ", " "))
+            self.assertEqual(started.files, files, "nothing is written")
+            self.assertFalse(any(p.startswith("/installer/update") for p in started.files))
+            network.pop(0)
+
+    def test_too_little_space_on_the_disk_or_core_is_refused_before_writing(self):
+        network, core, _, _ = self.imported()
+        small = Drive(capacity=2_000_000)
+        started = self.start(network, core.files, [small])
+        self.assertIn("UPDATE NOT STARTED", started.text())
+        self.assertIn("UPDATE DISK #5 NEEDS", started.text())
+        self.assertEqual(started.files, core.files, "nothing is written to core or the disk")
+        network.pop(0)
+        files = dict(core.files)
+        files["/installer/local-library/objects/filler"] = "x" * (4_000_000 - 8_000 -
+                                                                  sum(cc_cost(v) for v in files.values()))
+        full = self.start(network, files, [Drive()])
+        self.assertIn("UPDATE NOT STARTED", full.text())
+        self.assertIn("CORE NEEDS", full.text())
+        self.assertEqual(full.files, files)
+
+    def test_space_check_matches_what_the_drives_can_hold(self):
+        """Both drives enforce their capacity on every write. A disk of exactly the
+        reported size and a core given exactly the reported shortfall complete
+        the whole update; one byte less on the disk is refused."""
+        network, core, _, _ = self.imported()
+        def number(pattern, computer):
+            return int(re.search(pattern, computer.text().replace("\n", " ")).group(1))
+        probe = self.start(network, core.files, [Drive(capacity=1_000_000)])
+        need = number(r"NEEDS (\d+) BYTES", probe)
+        network.pop(0)
+        refused = self.start(network, core.files, [Drive(capacity=need - 1)])
+        self.assertIn("UPDATE NOT STARTED", refused.text())
+        network.pop(0)
+        files = dict(core.files)
+        files["/installer/local-library/objects/filler"] = "x" * (4_000_000 - 20_000 -
+                                                                  sum(cc_cost(v) for v in files.values()))
+        short = self.start(network, files, [Drive(capacity=need)])
+        shortfall = number(r"CORE NEEDS (\d+) MORE", short)
+        network.pop(0)
+        capacity = 4_000_000 + shortfall
+        drive = Drive(capacity=need)
+        started = self.start(network, files, [drive], core_capacity=capacity)
+        self.assertIn("CORE UPDATE READY", started.text())
+        started.key("enter")
+        network.pop(0)
+        done = self.until_complete(network, started.files, drive, core_capacity=capacity)
+        self.assertEqual(done.json("/amaryllis-install.json")["releaseId"], RELEASE2["releaseId"])
+
+    def test_failed_download_leaves_core_and_the_disk_unchanged(self):
+        network, core, _, _ = self.imported()
+        main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
+        started = self.start(network, core.files, [Drive()], missing={BASE2 + "objects/" + main["object"]})
+        self.assertIn("UPDATE NOT STARTED", started.text())
+        self.assertEqual(started.files, core.files)
+        started.key("enter")
+        self.assertIn("Update not started", started.text())
+        self.assertIsNone(started.lua.globals().REBOOTED)
+
+    def test_cancel_before_replacement_keeps_the_installed_release(self):
+        network, before, files, drive = self.prepared()
+        # The disk is out at the restart: replacement cannot begin.
+        stopped = self.boot(network, on_core(files))
+        self.assertIn("CORE UPDATE STOPPED", stopped.text())
+        self.assertIn("INSERT UPDATE DISK #5", stopped.text())
+        self.assertIn("C: cancel", stopped.text())
+        stopped.press(46, "c")
+        stopped.press(21, "y")
+        self.assertIn("UPDATE CANCELLED", stopped.text())
+        self.assertEqual(program_files(stopped.files), on_core(before))
+        self.assertFalse(any(p.startswith("/installer/update") for p in stopped.files))
+
+    def test_swapped_disk_cannot_supply_the_update(self):
+        network, before, files, drive = self.prepared()
+        other = Drive(id=9, label="amaryllis-update")
+        swapped = self.boot(network, {**on_core(files), **on_disk(files)}, [other])
+        self.assertIn("INSERT UPDATE DISK #5", swapped.text())
+        self.assertEqual(swapped.files["/avionics/main.lua"], before["/avionics/main.lua"])
+        reused = dict(files)
+        transaction = json.loads(reused["/disk/amaryllis-update/transaction.json"])
+        transaction["transaction"] = "another"
+        reused["/disk/amaryllis-update/transaction.json"] = json.dumps(transaction)
+        again = self.boot(network, reused, [drive])
+        self.assertIn("HOLDS ANOTHER TRANSACTION", again.text())
+        self.assertEqual(again.files["/avionics/main.lua"], before["/avionics/main.lua"])
+
+    def test_damaged_staged_file_stops_before_it_replaces_anything_and_restores(self):
+        network, before, files, drive = self.prepared()
+        path = "/disk/amaryllis-update/new/avionics/main.lua"
+        files[path] = files[path][: len(files[path]) // 2]
+        stopped = self.boot(network, files, [drive])
+        self.assertIn("STAGED FILE DAMAGED: /avionics/main.lua", stopped.text())
+        self.assertEqual(stopped.files["/avionics/main.lua"], before["/avionics/main.lua"])
+        self.assertIn("R: restore", stopped.text())
+        stopped.press(19, "r")
+        stopped.press(21, "y")
+        self.assertIn("PREVIOUS RELEASE RESTORED", stopped.text())
+        self.assertEqual(program_files(stopped.files), on_core(before))
+
+    def test_restart_during_replacement_resumes_and_finishes(self):
+        network, before, files, drive = self.prepared()
+        record = self.record(files)
+        # Power is lost while main.lua is written: the steps before it are done and
+        # recorded, and main.lua holds the first half of its new bytes.
+        index = next(i for i, e in enumerate(record["files"]) if e["path"] == "/avionics/main.lua")
+        for entry in record["files"][:index]:
+            if entry.get("new"):
+                files[entry["path"]] = files["/disk/amaryllis-update/new" + entry["path"]]
+            else:
+                files.pop(entry["path"], None)
+        new_main = files["/disk/amaryllis-update/new/avionics/main.lua"]
+        files["/avionics/main.lua"] = new_main[: len(new_main) // 2]
+        record["phase"], record["applied"] = "APPLYING", index
+        files[UPDATE_RECORD] = json.dumps(record)
+        done = self.until_complete(network, files, drive)
+        self.assertEqual(done.files["/avionics/main.lua"], new_main)
+        self.assertEqual(done.json("/amaryllis-install.json")["releaseId"], RELEASE2["releaseId"])
+
+    def test_failed_first_start_offers_restore_and_a_restart_during_restore_continues(self):
+        network, before, files, drive = self.prepared()
+        applied = self.boot(network, files, [drive])
+        failed = self.boot(network, applied.files, [drive], program="fails")
+        self.assertIn("CORE STOPPED: bundle failed to load", failed.text())
+        self.assertIn("VERIFYING BOOT", failed.text())
+        self.assertEqual(failed.files["/startup.lua"], UPDATE_STUB, "recovery stays core's startup")
+        # Power is lost during the restore: the files before main.lua are back and
+        # main.lua is a third written.
+        files = dict(failed.files)
+        record = self.record(files)
+        index = next(i for i, e in enumerate(record["files"]) if e["path"] == "/avionics/main.lua")
+        self.assertGreater(index, 0)
+        for entry in record["files"][:index]:
+            if entry.get("old"):
+                files[entry["path"]] = files["/disk/amaryllis-update/old" + entry["path"]]
+            else:
+                files.pop(entry["path"], None)
+        old_main = before["/avionics/main.lua"]
+        files["/avionics/main.lua"] = old_main[: len(old_main) // 3]
+        record["phase"], record["restored"] = "RESTORING", index
+        files[UPDATE_RECORD] = json.dumps(record)
+        restored = self.boot(network, files, [drive])
+        self.assertIn("PREVIOUS RELEASE RESTORED", restored.text())
+        self.assertEqual(program_files(restored.files), on_core(before))
+        self.assertFalse(any(p.startswith("/installer/update") for p in restored.files))
+        self.assertEqual(on_disk(restored.files), {})
+
+    def test_restore_from_the_recovery_screen(self):
+        network, before, files, drive = self.prepared()
+        applied = self.boot(network, files, [drive])
+        failed = self.boot(network, applied.files, [drive], program="fails")
+        failed.press(19, "r")
+        failed.press(21, "y")
+        self.assertIn("PREVIOUS RELEASE RESTORED", failed.text())
+        self.assertEqual(program_files(failed.files), on_core(before))
+
+    def test_unreachable_packages_fail_the_first_start(self):
+        network, before, files, drive = self.prepared(store_matches=False)
+        applied = self.boot(network, files, [drive])
+        objects = {BASE2 + "objects/" + e["object"] for e in json.loads(applied.files["/installer/library.json"])["files"]}
+        failed = self.boot(network, applied.files, [drive], missing=objects)
+        for _ in range(10):  # the download retries wait 1 and 2 seconds per address
+            if "PACKAGES UNAVAILABLE" in failed.text():
+                break
+            failed.state = failed.resume("timer", 1)
+        self.assertIn("PACKAGES UNAVAILABLE", failed.text())
+        self.assertEqual(self.record(failed.files)["phase"], "VERIFYING_BOOT")
+
+    def test_panel_update_command_confirms_and_prepares(self):
+        """Core's panel (Tools > Update core) runs web setup with "update": the release
+        comparison and confirmation, then the same preparation as W."""
+        network, core, _, _ = self.imported()
+        drive = Drive()
+        rerun = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=attach([drive]))
+        self.assertIn("Newest     v" + RELEASE2["version"], rerun.text())
+        self.assertIn("(y/n)", rerun.text())
+        rerun.key("y")
+        self.assertIn("CORE UPDATE READY", rerun.text())
+        rerun.key("enter")
+        self.assertTrue(rerun.lua.globals().REBOOTED)
+        network.pop(0)
+        same = Computer(network, 0, dict(core.files), base=BASE, command="update")
+        self.assertIn("NO NEWER RELEASE", same.text())
+        network.pop(0)
+        core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
+        running = Computer(network, 0, dict(core.files), base=BASE2, command="update")
+        self.assertIn("STOP SYSTEMS before updating core", running.text())
+        self.assertNotIn(UPDATE_RECORD, running.files)
+
+    def test_console_finds_the_newest_release_on_github(self):
+        lua, _ = native_runtime({"/installer/web/source.json": json.dumps({"base": BASE, "releaseId": "x"})})
+        g = lua.globals()
+        g.SOURCE = (ROOT / "source/library/packages/common/console.lua").read_text(encoding="utf-8")
+        g.DECODE = lambda raw: table(lua, json.loads(raw))
+        lua.execute("textutils={unserializeJSON=function(raw) return DECODE(raw) end}")
+        asked = []
+        commit = "fedcba9876543210fedcba9876543210fedcba98"
+        def get(url, headers=None):
+            asked.append((url, python_value(headers)))
+            return lua.table_from({"readAll": lambda: commit, "close": lambda: None})
+        g.HTTP = lua.table_from({"get": get})
+        base = lua.execute("local Console=assert(load(SOURCE))();return Console.newestReleaseBase(HTTP)")
+        self.assertEqual(base, "https://raw.githubusercontent.com/ama/release/" + commit + "/media/")
+        self.assertEqual(asked, [("https://api.github.com/repos/ama/release/commits/release",
+                                  {"Accept": "application/vnd.github.sha"})])
 
     def test_update_is_refused_while_systems_run(self):
         network, core, _, _ = self.imported()
         core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
         rerun = Computer(network, 0, dict(core.files), base=BASE2).key("w")
         self.assertIn("STOP SYSTEMS before updating core", rerun.text())
-        self.assertNotIn("/installer/web-update.json", rerun.files)
-        self.assertNotIn("web-next", rerun.files["/startup.lua"])
+        self.assertNotIn("/installer/update/record.json", rerun.files)
+        self.assertNotIn("recovery", rerun.files["/startup.lua"])
 
     def test_no_update_is_offered_on_core_s_own_release(self):
         network, core, _, _ = self.imported()
         rerun = Computer(network, 0, dict(core.files))
         self.assertNotIn("W: update", rerun.text())
 
-    def test_failed_download_can_be_cancelled_and_core_keeps_its_programs(self):
-        network, core, _, _ = self.imported()
-        programs = core.files["/avionics/main.lua"]
-        started = self.start_update(network, core.files)
-        main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
-        broken = Computer(network, 0, dict(started.files), boot=True, missing={BASE2 + "objects/" + main["object"]})
-        self.assertIn("CORE UPDATE STOPPED", broken.text())
-        self.assertIn("C: cancel", broken.text())
-        broken.press(46, "c")
-        self.assertIn("Update cancelled", broken.text())
-        self.assertEqual(broken.files["/avionics/main.lua"], programs)
-        self.assertEqual(broken.json("/amaryllis-install.json")["releaseId"], RELEASE1["releaseId"])
-        self.assertNotIn("web-setup", broken.files["/startup.lua"])
-        self.assertNotIn("/installer/web-update.json", broken.files)
-        self.assertFalse(any(p.startswith("/installer/web-next") for p in broken.files))
-
-    def test_failed_download_retries_at_the_next_restart(self):
-        network, core, _, _ = self.imported()
-        started = self.start_update(network, core.files)
-        main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
-        broken = Computer(network, 0, dict(started.files), boot=True, missing={BASE2 + "objects/" + main["object"]})
-        broken.key("enter")
-        self.assertTrue(broken.lua.globals().REBOOTED)
+    def test_loader_during_an_open_update_leaves_it_to_the_launcher(self):
+        network, before, files, drive = self.prepared()
+        rerun = Computer(network, 0, dict(files), base=BASE2, prepare=attach([drive]))
+        self.assertIn("CORE UPDATE IN PROGRESS", rerun.text())
+        self.assertEqual(rerun.files, files)
+        # A record left by a preparation that never handed over is removed.
         network.pop(0)
-        retried = Computer(network, 0, dict(broken.files), boot=True)
-        self.assertIn("Core updated to " + RELEASE2["releaseId"], retried.text())
+        stale = dict(files)
+        stale["/startup.lua"] = before["/startup.lua"]
+        again = Computer(network, 0, stale, base=BASE2, prepare=attach([drive]))
+        self.assertIn("W: update to", again.text())
+        self.assertFalse(any(p.startswith("/installer/update") for p in again.files))
 
-    def test_interrupted_folder_swap_is_completed(self):
-        network, core, _, _ = self.imported()
-        done = Computer(network, 0, dict(self.start_update(network, core.files).files), boot=True)
-        # Recreate the moment between the two folder moves: the new release sits in
-        # web-next, the old folder is gone and the update record is still there.
+    def test_interrupted_folder_swap_of_an_earlier_update_is_completed(self):
+        network, before, files, drive = self.prepared()
+        done = self.until_complete(network, files, drive)
+        # An earlier release's web setup stopped between its two folder moves: the new
+        # release sits in web-next, the old folder is gone and its update record is there.
         files = dict(done.files)
         for path in [p for p in files if p.startswith("/installer/web/")]:
             files["/installer/web-next/" + path[len("/installer/web/"):]] = files.pop(path)
@@ -1282,20 +1722,23 @@ class WebUpdateTests(unittest.TestCase):
         self.assertFalse(any(r.startswith(BASE2 + "objects/") for r in resumed.requests), "no second download")
 
     def test_state_reader_is_asked_over_the_wired_modem(self):
-        network, core, nodes, _ = self.imported()
-        started = self.start_update(network, core.files)
+        network, before, files, drive = self.prepared()
+        applied = self.boot(network, files, [drive])
+        verified = self.boot(network, applied.files, [drive])
         sent = []
-        booted = Computer(network, 0, dict(started.files), boot=True, wired=sent)
-        self.assertEqual(booted.state, "INPUT")
-        state_id = booted.json("/installer/web/deployment.json")["computers"]["state"]["id"]
+        closing = self.boot(network, verified.files, [drive], wired=sent)
+        self.assertEqual(closing.state, "INPUT")
+        state_id = closing.json("/installer/web/deployment.json")["computers"]["state"]["id"]
         channel, reply, packet = sent[0]
         self.assertEqual((channel, reply), (45131, 45130))
-        self.assertEqual(packet, {"protocol": "amaryllis.state.v1", "kind": "state_update", "sender": 0,
-                                  "target": state_id, "base": BASE2, "releaseId": RELEASE2["releaseId"]})
-        ack = table(booted.lua, {"protocol": "amaryllis.state.v1", "kind": "state_update_ack", "sender": state_id,
-                                 "target": 0, "releaseId": RELEASE2["releaseId"], "ok": True})
-        booted.state = booted.resume("modem_message", "back", 45130, 45131, ack)
-        self.assertIn("is updating itself", booted.text())
+        self.assertEqual({k: packet[k] for k in ("protocol", "kind", "sender", "target", "base", "releaseId")},
+                         {"protocol": "amaryllis.state.v1", "kind": "state_update", "sender": 0,
+                          "target": state_id, "base": BASE2, "releaseId": RELEASE2["releaseId"]})
+        ack = table(closing.lua, {"protocol": "amaryllis.state.v1", "kind": "state_update_ack", "sender": state_id,
+                                  "target": 0, "releaseId": RELEASE2["releaseId"], "ok": True})
+        closing.state = closing.resume("modem_message", "back", 45130, 45131, ack)
+        self.assertIn("UPDATE COMPLETE: SAFE TO REMOVE DISK", closing.text())
+        self.assertIn("is updating itself", closing.text())
 
     def test_state_reader_updates_itself_and_keeps_its_settings(self):
         network, core, nodes, _ = self.imported()
@@ -1340,10 +1783,13 @@ class WebUpdateTests(unittest.TestCase):
 
     def test_computer_from_the_earlier_release_keeps_its_programs_after_a_reset(self):
         network, core, nodes, order = self.imported()
-        done = Computer(network, 0, dict(self.start_update(network, core.files).files), boot=True)
-        done.key("enter")
+        drive = Drive()
+        started = self.start(network, core.files, [drive])
+        started.key("enter")
         network.pop(0)
-        rerun = Computer(network, 0, dict(done.files), base=BASE2).key("r", "y", "enter")
+        done = self.until_complete(network, started.files, drive)
+        network.pop(0)
+        rerun = Computer(network, 0, on_core(done.files), base=BASE2).key("r", "y", "enter")
         network.pop(0)
         Computer(network, 0, dict(rerun.files), boot=True)
         first = nodes[order[0]]

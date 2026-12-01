@@ -286,6 +286,30 @@ assert(library:refresh() and not library.writable)
 local ok,why=pcall(recorder.media,recorder)
 assert(not ok and tostring(why):find('READ ONLY',1,true))
 """,
+ 'update_disks_are_left_to_core_updates': r"""
+reset()
+local mounts={a='/disk',b='/disk2'}
+local labels={a='amaryllis-update'}
+peripheral.getNames=function() return {'a','b'} end
+disk.getMountPath=function(n) return mounts[n] end
+disk.getID=function(n) return n=='a' and 1 or 2 end
+disk.getLabel=function(n) return labels[n] end
+-- A disk labelled amaryllis-update is skipped; the blank disk serves both writers.
+local library=Modules.Destinations.new()
+assert(library:refresh() and library.media.name=='b')
+local recorder=Modules.Debug.new()
+assert(recorder:media().name=='b')
+-- An unlabelled disk holding an update transaction is skipped as well.
+labels.a=nil
+FILES['/disk/amaryllis-update']=''
+assert(library:refresh() and library.media.name=='b')
+assert(recorder:media().name=='b')
+-- Update content beside waypoints is a conflict for both writers.
+mounts.b=nil
+FILES['/disk/amaryllis-destinations.json']=textutils.serializeJSON({schemaVersion=1,destinations={}})
+assert(not library:refresh())
+assert(not pcall(recorder.media,recorder))
+""",
  'core_names_disks_after_successful_use_and_preserves_custom_labels': r"""
 reset()
 local labels={};local writes=0
@@ -573,8 +597,6 @@ io,f,p,clock=setup(disk);sample(io,clock,11);p:update(io,f,11)
 check(f.controls.modes.heading=="SEL","validated JSON backup can restore selection")
 '''
 }
-def native_source():
- return fixture_source()+'\n'+''.join('do\n'+case+'\nend\n'for case in MODE_TESTS.values())+'\nreturn checks'
 def runtime():
  lua=LuaRuntime(unpack_returned_tuples=True)
  lua.globals().CONFIG=table(lua,json.loads((BASE/'avionics/config.json').read_bytes()))

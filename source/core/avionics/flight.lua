@@ -5491,7 +5491,7 @@ local function systemsVerifyStartup(self,io,now,s,balanced,balancedReason)
             end
             envelopeReady=false;envelopeReason=why
         else
-            local capped,capReason,limited=self:capBalancedTargets(io,maps,balanced)
+            local capped,capReason=self:capBalancedTargets(io,maps,balanced)
             if not capped then
                 envelopeReady=false;envelopeReason=capReason or "BALANCED PROVIDER FLOOR LIMIT UNAVAILABLE"
                 s.balancedReason=envelopeReason

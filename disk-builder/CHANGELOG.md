@@ -5,6 +5,62 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Housekeeping sweep (details in docs/development/DEAD-CODE-AUDIT.md,
+  2026-12-01): removed the unused older CSV recorder (avionics/recorder.lua),
+  15 unused exports of update-recovery.lua, web-setup.lua's leftover boot
+  program of the earlier in-place update, two unused bindings in flight.lua
+  and chamber-hardware.lua, and unused test helpers. runtime_metrics.lua has
+  one line ending throughout. The core file-responsibilities document links
+  resolve again (84 were broken) and cover the current modules, saved-state
+  documents and update files.
+
+- Core's panel has Tools > Update core, below Fix gas mix lag. The page shows
+  the installed release (version, main commit, release ID), the update disk core
+  would use, systems (STOPPED / RUNNING) and assignments (IMPORTED). Check for
+  update and install opens a tool tab that asks GitHub for the newest commit on
+  the release branch of core's own repository, downloads that release's
+  web-setup.lua and runs it with "update": NO NEWER RELEASE when core runs it,
+  otherwise the same checks and confirmation as W, then the update screens.
+
+- Core's update has progress screens on its terminal. Preparation lists its
+  five steps (two downloads, staging on the disk, backups, launcher) with file
+  counts and megabytes, the file being written with a bar, and the space each
+  drive needs and has free. Replacement and restore show the phase list, the
+  file being written and all files, each with a bar, the disk and core's free
+  space. VERIFYING BOOT shows its three checks (programs started, core
+  identity, package check) and the seconds waited of 180; core's own screens
+  draw into a hidden window during that start. The stopped screen marks the
+  phase that stopped, the reason and the file it stopped before. Files are
+  written in 64 KiB pieces so the bars move within main.lua.
+- Releases are named by version and source commit on core's screens:
+  `W: update to v4.0.0 (main 1a2b3c4)`, the setup title and row 2 of the update
+  screens (`*` marks uncommitted edits; builds outside Git show their release ID).
+
+- Web updates of core run through an update disk (`update-recovery.lua`, a new
+  media file); core's drive needs room for one file at a time. The new
+  core files and a backup of every file they replace go to a disk
+  labelled `amaryllis-update` (a single blank disk is labelled automatically;
+  other files on it are kept), about 3.7 MB for the current release. Both
+  sets are read back before core's programs change. Core keeps a standalone
+  launcher and a transaction record in `/installer/update` and boots into it
+  through PREPARING, READY, APPLYING, VERIFYING BOOT and COMPLETE; RESTORING
+  copies the backups back. Each replaced file is verified and recorded, so a
+  restart resumes the replacement or the restore. The record names the disk
+  ID and transaction ID, so another disk cannot supply the update. The new
+  programs start once under the launcher, which waits for a valid core
+  identity and reads one role package from the package store or the web
+  release; then the update closes with UPDATE COMPLETE: SAFE TO REMOVE DISK
+  and core runs without the disk. A package store whose catalog differs from
+  the new library is deleted after that handover. The debug recorder and
+  waypoint library skip update disks. Updates started by an earlier release's
+  web setup still finish in place.
+
+- SEL heading reads HOLDING once she is within 0.5 degrees of the selected
+  heading and yawing below 0.1 deg/s. The heading loop keeps a trace of yaw
+  demand while it holds (0.1-0.3% in the 2026-12-01 recording, 0.002-0.06
+  degrees off), and any demand above zero used to show TURNING indefinitely.
+  Control is unchanged.
+
 - A run is complete once she is anchored at the destination X and Z within
   5 blocks of its Y (was 1). From then on she stays ARRIVED: altitude hold
   finishes the last blocks, and the descent or climb status (and with it the

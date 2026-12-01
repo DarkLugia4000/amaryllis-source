@@ -1028,6 +1028,54 @@ local function roleRuntime()
     end
     restorePrint()
 end
+-- Reads the pinned web address in /installer/web/source.json
+-- (https://raw.githubusercontent.com/<owner>/<repo>/<commit>/media/), asks
+-- GitHub (httpApi.get) for the newest commit on that repository's release
+-- branch and returns that commit's media address. Raises when core's address
+-- names another host or GitHub answers with anything other than a 40-hex commit.
+-- Summary: Resolve the newest Amaryllis release's media address for this core's repository.
+function Console.newestReleaseBase(httpApi)
+    local source = readJson("/installer/web/source.json")
+    local base = type(source) == "table" and source.base
+    local repository = type(base) == "string" and
+        base:match("^https://raw%.githubusercontent%.com/([%w%-%._]+/[%w%-%._]+)/%x+/media/$")
+    assert(repository, "Core was installed from an address outside GitHub's release branch")
+    local response = httpApi.get("https://api.github.com/repos/" .. repository .. "/commits/release",
+        { Accept = "application/vnd.github.sha" })
+    assert(response, "GitHub did not answer")
+    local commit = response.readAll() or ""
+    response.close()
+    assert(#commit == 40 and commit:match("^%x+$"), "GitHub did not name the newest release commit")
+    return "https://raw.githubusercontent.com/" .. repository .. "/" .. commit .. "/media/"
+end
+
+-- Downloads web-setup.lua from the newest release (Console.newestReleaseBase)
+-- and runs it with that address and "update" in the computer's own
+-- environment: its file writes reach core's drive, past this bundle's
+-- read-only view of its own files. Web setup compares the releases, asks
+-- before updating and shows the update screens. A failure is printed and
+-- the tab waits for a key.
+-- Summary: Run the newest release's web setup in update mode (panel Tools > Update core).
+local function runCoreUpdate()
+    local meta = getmetatable(_ENV)
+    local outer = type(meta) == "table" and type(meta.__index) == "table" and meta.__index or _ENV
+    local ok, issue = pcall(function()
+        assert(http, "HTTP is disabled in the ComputerCraft config (http.enabled)")
+        print("Looking up the newest release...")
+        local base = Console.newestReleaseBase(http)
+        local response = assert(http.get({ url = base .. "web-setup.lua", binary = true }), "Cannot download web-setup.lua")
+        local source = response.readAll()
+        response.close()
+        assert(load(source, "=web-setup.lua", "t", outer))(base, "update")
+    end)
+    if not ok then
+        printError("Core update: " .. safeText(issue))
+        print("Press any key")
+        os.pullEvent("key")
+    end
+end
+Console.runCoreUpdate = runCoreUpdate
+
 local function openTab(arguments, title)
     local ok, tab = pcall(shell.openTab, "/startup.lua", table.unpack(arguments))
     if not ok or type(tab) ~= "number" then return nil, safeText(tab) end
@@ -1496,6 +1544,11 @@ function Console.start(arguments)
         return
     end
     if mode == "diagnostics" then runDiagnostics(); return end
+    if mode == "update" then
+        if not Console.isCore() then print("Core updates run on core only.");return end
+        runCoreUpdate()
+        return
+    end
     if mode == "hardware" then
         local path="/avionics/data/chamber-hardware.json"
         if fs.exists(path) then shell.run("/rom/programs/edit.lua",path)

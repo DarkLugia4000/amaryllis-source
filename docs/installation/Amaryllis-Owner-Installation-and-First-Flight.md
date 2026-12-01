@@ -373,17 +373,67 @@ mechanical shutdown only after support and the software stop are established.
 
 ### Web-installed systems
 
+Core updates through an update disk. The disk holds the new core programs and
+a backup of every core file the update replaces, about 3.7 MB for the current
+release, so ComputerCraft's `floppy_space_limit` must allow that (the Windows
+builder's ComputerCraft settings use 4000000). Core's own drive only needs room
+for one file at a time.
+
+Core's screens name a release by its version and the `main` commit it was
+built from, for example `v4.0.0 (main 1a2b3c4)`; `*` after the commit marks a
+build with uncommitted edits, and a build made outside Git shows its release
+ID instead (`v4.0.0 (id 73037d18068e)`). The completion screen also shows the
+release ID (`amaryllis-...`). On GitHub, each commit on the `release` branch is
+named `Release <release ID> from <main commit>`.
+
+During the update, core's terminal shows the phase list (PREPARING, READY,
+APPLYING, VERIFYING BOOT, COMPLETE; RESTORING during a restore), the file being
+written with its own bar, a bar for all files, the disk and core's free space.
+
 1. Support the vessel and stop flight systems before opening update setup.
-2. Run `pastebin run bn1RbWtb` on core.
-3. If a newer release is available, core's setup screen offers **W**. Select it,
-   review the release and confirm the update. Import assignments first if setup
-   says they have not been imported.
-4. Core stages the new release and restarts to complete installation. It requests
-   a state-reader update over the wired link and serves updated wireless packages.
-5. Check state and all auxiliaries for successful installation and role startup.
+2. Attach a disk drive to core and insert a blank disk, or a disk labelled
+   `amaryllis-update`. Core labels a blank disk `amaryllis-update`. Other files
+   on a labelled update disk are kept. Debug and waypoint disks are refused for
+   updates, and the recorder and waypoint library skip the update disk.
+3. On core's panel, open **Tools > Update core**. It shows the installed release,
+   the update disk core would use, whether systems are stopped and whether
+   assignments are imported. **Check for update and install** looks up the newest
+   release on the `release` branch and asks before updating; it reports
+   **NO NEWER RELEASE** when core already runs it. Running
+   `pastebin run bn1RbWtb` on core and pressing **W** does the same. Import
+   assignments first if setup says they have not been imported.
+4. Core downloads the release, checks the space on its drive and on the disk,
+   writes the new files and the backups to the disk and reads each one back.
+   **CORE UPDATE READY** names the disk. Core's programs are unchanged at this
+   point; its startup now runs the update launcher. Press a key; core restarts.
+5. Core replaces its programs from the disk (**APPLYING**), restarts, and runs
+   the new programs once under the launcher (**VERIFYING BOOT**). Once core's
+   runtime reports a valid core identity and core reads one role package from
+   its package store or its web release, the update is confirmed. Core restarts,
+   asks the state reader to update over the wired link, removes the update
+   files from the disk and shows **UPDATE COMPLETE: SAFE TO REMOVE DISK**. It
+   then restarts and serves the new wireless packages without the disk.
+6. Check state and all auxiliaries for successful installation and role startup.
    If state did not update, run the loader on state and use **4 Update this state
    reader to the newest release**, after updating core.
-6. Verify versions and fresh telemetry before recommissioning the affected controls.
+7. Verify versions and fresh telemetry before recommissioning the affected controls.
+
+If the update stops, **CORE UPDATE STOPPED** shows its phase and the reason.
+
+| Phase | Actions |
+|---|---|
+| READY (programs unchanged) | **Enter** retries; **C** cancels, and core restarts on its current programs. |
+| APPLYING, VERIFYING BOOT | **Enter** retries; **R** restores the previous release from the update disk. |
+| RESTORING, COMPLETE | **Enter** retries. |
+
+A restart at any point continues the update where it stopped: replacement and
+restoration resume at the first file not yet recorded. The update accepts only
+the disk it started with (its disk ID and transaction ID); **INSERT UPDATE DISK
+#N** names it, and inserting a disk retries. Settings, learned calibration,
+fleet assignments and vessel data stay through the update and through a
+restore. A package store (`/installer/local-library`) whose catalog differs from
+the new release's library is deleted once the update completes; core then
+serves packages from its pinned web release.
 
 Core retains package objects for its pinned release. Do not reset registrations
 just to perform an ordinary supported update. Read displayed retry/failure

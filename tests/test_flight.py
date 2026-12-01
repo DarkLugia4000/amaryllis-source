@@ -1384,6 +1384,36 @@ end
         self.assertGreaterEqual(min(trims),-0.5)
         self.assertGreater(trims[-1],0,'the trim builds in the turn direction once she is turning')
 
+    def test_heading_state_reads_holding_on_target_with_a_trace_of_demand(self):
+        # Recording 0-1796134135045: 0.002-0.06 deg off with no measurable yaw, the
+        # loop kept 0.001-0.003 yaw demand and the status read TURNING throughout.
+        from tools.flight_model import PlanarPlant
+        persistence.PersistenceTests.setUpClass()
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG=table(lua,json.loads((project.ROOT/'source/core/avionics/config.json').read_bytes()))
+        lua.execute(AP_HARNESS)
+        lua.execute(r"""
+A,IO,C,T=fixture();IO.autopilot=nil;C.modes.heading='SEL';C.targets.heading=180
+function headingStep(at,heading)
+ sample(IO,at,0,0,heading,0,0)
+ local demand=T:headingDriveDemand(IO,at,C)
+ return demand,T.headingControl.state
+end
+""")
+        plant=PlanarPlant(heading=150)
+        states=[]
+        for tick in range(600):
+            demand,state=lua.globals().headingStep(10+tick*.5,plant.heading)
+            plant.step(demand,0,0,.5);states.append((state,demand,abs(((180-plant.heading)+180)%360-180)))
+        self.assertIn(states[20][0],('TURNING','SATURATED'),'30 degrees off: turning')
+        self.assertEqual(states[-1][0],'HOLDING',states[-1])
+        self.assertLess(states[-1][2],.5)
+        # The recorded case: a trace of demand, a few hundredths off, no yaw.
+        lua.execute("T.headingLoop.output=.0024;T.headingLoop.measuredYawRate=0")
+        self.assertEqual(lua.eval("""(function()
+ local loop=T.headingLoop;sample(IO,loop.lastSampleAt,0,0,179.94,0,0)
+ T:headingDriveDemand(IO,loop.lastSampleAt,C);return T.headingControl.state end)()"""),'HOLDING')
+
     def test_sudden_sink_does_not_ratchet_the_hover_integral_against_the_climb(self):
         # Near the target the hold band is only about +/-0.0076 support wide (5 b/s over
         # 60 s, gravity 11). A sink faster than about 0.63 b/s makes the proportional term
@@ -2808,6 +2838,37 @@ class PanelGasMixTests(unittest.TestCase):
         self.assertEqual(lua.execute("return QUEUED[1][1]"), "amaryllis_core_action")
         self.assertEqual(lua.execute("return QUEUED[1][2].type"), "maintenance_probe_cycle")
 
+    def test_tools_page_offers_update_core_below_the_gas_mix_fix(self):
+        lua = self.panel()
+        lua.execute('panel:choose("tools")')
+        lua.execute('panel.offsets.tools=2')
+        rows = lua.execute("return screen()").split("\n")
+        gas = next(i for i, r in enumerate(rows) if "Fix gas mix lag >" in r)
+        self.assertIn("Update core >", rows[gas + 2])
+        lua.execute('TOOLS={};panel.deps.tool=function(mode) TOOLS[#TOOLS+1]=mode end')
+        lua.execute('panel.deps.updateState=function() return {installed="v4.0.0 (main 1a2b3c4)",'
+                    'releaseId="amaryllis-0123456789ab",disk="#5 BLANK",systems="STOPPED",imported=true} end')
+        lua.execute('press("Update core >")')
+        text = lua.execute("return screen()")
+        for expected in ("UPDATE CORE", "v4.0.0 (main 1a2b3c4)", "amaryllis-0123456789ab", "#5 BLANK", "STOPPED", "IMPORTED"):
+            self.assertIn(expected, text)
+        lua.execute('press("Check for update and install >")')
+        self.assertEqual(lua.execute("return TOOLS[1]"), "update")
+        lua.execute('panel:back()')
+        self.assertEqual(lua.execute("return panel.page"), "tools")
+
+    def test_update_state_reads_core_s_release_and_systems(self):
+        lua = self.panel()
+        release = '{"version":"4.0.0","releaseId":"amaryllis-0123456789ab","source":{"commit":"1a2b3c4d5e6f","dirty":false}}'
+        lua.globals().RELEASE = release
+        lua.globals().textutils = lua.table_from({"unserializeJSON": lambda raw: support.table(lua, json.loads(raw))})
+        state = lua.execute(r"""
+local h=fs.open("/installer/web/release.json","w");h.write(RELEASE);h.close()
+h=fs.open("/avionics/data/vessel-state.json","w");h.write('{"sections":{"systemsIntent":{"active":true}}}');h.close()
+local s=panel:updateState()
+return s.installed.."|"..s.releaseId.."|"..s.disk.."|"..s.systems.."|"..tostring(s.imported)""")
+        self.assertEqual(state, "v4.0.0 (main 1a2b3c4)|amaryllis-0123456789ab|--|RUNNING|false")
+
     def test_status_shows_refusal_and_progress(self):
         lua = self.panel()
         lua.execute('panel:choose("gasMix")')
@@ -2828,20 +2889,24 @@ class PanelGasMixTests(unittest.TestCase):
         lua.execute('panel:choose("tools")')
         text = lua.execute("return screen()")
         self.assertIn("Shell >", text)
-        self.assertIn("1-7 / 8", text)
+        self.assertIn("1-7 / 9", text)
         self.assertNotIn("Background services >", text)
         lua.execute('panel:input("key",keys.down)')
         text = lua.execute("return screen()")
         self.assertNotIn("Shell >", text)
+        self.assertIn("Update core >", text)
+        self.assertIn("2-8 / 9", text)
+        lua.execute('panel:input("key",keys.down)')
+        text = lua.execute("return screen()")
         self.assertIn("Background services >", text)
-        self.assertIn("2-8 / 8", text)
-        lua.execute('panel:input("mouse_scroll",-1)')
+        self.assertIn("3-9 / 9", text)
+        lua.execute('panel:input("mouse_scroll",-2)')
         self.assertIn("Shell >", lua.execute("return screen()"))
         lua.execute('press("Fix gas mix lag >")')
         self.assertIn("FIX GAS MIX LAG", lua.execute("return screen()"))
         tall = lua.execute('panel:choose("tools");local f=panel:frame(CONTEXT,51,24);return table.concat(f.text,"\\n")')
         self.assertIn("Background services >", tall)
-        self.assertNotIn("/ 8", tall)
+        self.assertNotIn("/ 9", tall)
 
 
 # ======================================================================

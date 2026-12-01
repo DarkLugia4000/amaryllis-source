@@ -17,6 +17,65 @@ labels and hardware routing remain in use. Historical fixtures remain intact.
 Cleanup validation: all 478 tests passed in isolated suite processes, and
 project validation and whitespace checks passed.
 
+## 2026-12-01 sweep
+
+Method: the lexical function scan over every Lua file in `source/` and
+`disk-builder/assets/` (qualified references across the repository, local
+references within the file), a scan for local declarations that are never read
+again, pyflakes and vulture over the Python files, the documentation summary
+catalog against the defined functions, `config.json` keys against their Lua
+readers, every relative Markdown link, line endings and trailing whitespace.
+
+Removed:
+
+- `source/core/avionics/recorder.lua`, the older START SYSTEMS CSV recorder.
+  No module requires it; core records through `debug_recorder.lua`. Its
+  section entry in `source_notes.py` went with it.
+- `update-recovery.lua`: 15 exported names (paths, constants and file helpers)
+  that only the file itself uses.
+- `web-setup.lua`: `UPDATE_BOOT`, the boot program of the earlier in-place
+  update, which only the replaced `startCoreUpdate` wrote, and an unused
+  `pcall` return.
+- `flight.lua`: the unused third return binding of `capBalancedTargets`;
+  `chamber-hardware.lua`: the unused `copy` alias.
+- Tests: the unused `native_source` helper (test_state), two unused
+  simulation bindings (test_route_guidance), a self-reassigning
+  `term.redirect` in the update harness, two lines of trailing whitespace.
+- `runtime_metrics.lua` mixed LF and CRLF lines; it is CRLF throughout.
+
+Documentation: `Amaryllis-Core-File-Responsibilities.md` had 84 broken links.
+Records that exist only on an installed core are now plain names, and package
+rows link the maintained module under `source/library/packages/`. It gains
+rows for `config_registry.lua`, `mathx.lua`, `media.lua`, `runtime_state.lua`,
+`state_update.lua`, `common/console.lua`, `installer/web/`,
+`installer/local-library/`, `installer/update/` and `update-recovery.lua`;
+the saved-data table describes the `pilot-presets.json` and
+`vessel-state.json` section documents and the files they import.
+
+Checked: every summary catalog entry names an existing function; every
+`config.json` key has a Lua reader; the only Lua functions without a caller
+are the runtime loader's file-handle methods and `env.dofile` (retained, see
+below); pyflakes reports only the repeated import blocks of the merged test
+modules.
+
+Open for the owner:
+
+- Findings 5-9 below are unchanged: the fixed-50 vent protocol, the
+  `altitude_engage` controller, the non-independent sensor mode, the `ops.lua`
+  remote AP app and `calibrate()` in `tools/flight_model.py`.
+- `benchmark()` and `hotpath_benchmark()` in `tests/test_flight.py` have no caller.
+- The merged test modules repeat their import blocks (about 70 redefinitions).
+- `thrust.lua` line 876 TODO: replace the output-based primary rundown with
+  measured shaft decay once shaft RPM is recorded.
+- 37 links in `docs/plans/UI-PRESENTATION-PLAN.md`,
+  `docs/plans/NAVIGATOR-INFORMATION-PLAN.md` and the maintenance catalogue
+  point into `diagnostics/` and `releases/`, which `.gitignore` excludes; they
+  resolve on the owner's machine only.
+- Adler-32 is written out in four standalone files (`setup.lua`,
+  `web-setup.lua`, `update-recovery.lua`, `core-media.lua`) and the release
+  label in `web-setup.lua` and `panel-console.lua`. Each file runs without the
+  others; sharing them would need a loader.
+
 ## Scope and method
 
 Reviewed the current working tree, including the pending flight refactor and

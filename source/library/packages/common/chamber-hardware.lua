@@ -89,7 +89,6 @@ end
 -- Summary: Read and decode the selected JSON record.
 local readJSON = Endpoint.readJSON
 local saveJSON = Endpoint.saveJSON
-local copy = Endpoint.copy
 Hardware.loadConfig = Endpoint.loadConfig
 function Hardware.steamCount(config)
     if config.providerDiscovery then return type(config.providerDiscovery)=="table" and config.providerDiscovery.steamCount or 0 end

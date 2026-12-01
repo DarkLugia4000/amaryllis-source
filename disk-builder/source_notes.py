@@ -226,6 +226,8 @@ def summary_for(path, frame, text):
 
 
 SUMMARIES.update({
+ 'Console.newestReleaseBase': "Resolve the newest Amaryllis release's media address for this core's repository.",
+ 'runCoreUpdate': "Run the newest release's web setup in update mode (panel Tools > Update core).",
  'AP:resetGuidance': 'Reset transient propulsion demands and begin a fresh course alignment.',
  'AP:reportedState': 'Report anchor-owned final approach separately from settled arrival at the destination.',
  'AP:displayState': 'State shown on every AP status display: FINAL in place of DECEL on final approach.',
@@ -998,7 +1000,6 @@ PURPOSES.update({
  "/avionics/diagnostics.lua":"Diagnostic client | Bounded inventory, cached status and permitted read requests.",
  "/packages/common/diagnostics.lua":"Diagnostic client | Bounded inventory, cached status and permitted read requests.",
  "/avionics/debug_recorder.lua":"Debug recording | Removable-media capture and paced buffered writes.",
- "/avionics/recorder.lua":"Systems recording | Cached startup/hold observations appended to CSV.",
  "/avionics/destinations.lua":"Destination library | Mounted-media validation, listing and accepted edits.",
  "/avionics/fleet.lua":"Fleet registry | Role assignment validation and stored computer IDs.",
  "/avionics/motion_warnings.lua":"Motion advisories | Measured impact and sustained-obstruction evidence.",

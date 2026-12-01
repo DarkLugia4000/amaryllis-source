@@ -167,6 +167,51 @@ function Panel.relatedLogs(context,computer)
     return rows
 end
 
+-- Summary: Name a release manifest as on web setup's screens: "v4.0.0 (main 1a2b3c4)".
+-- "*" after the commit marks a build with uncommitted edits; a build outside
+-- Git shows its release ID, "v4.0.0 (id 73037d18068e)"; "--" for no manifest.
+local function releaseLabel(release)
+    if type(release)~="table" then return "--" end
+    if not release.version then return clean(release.releaseId) end
+    local source=type(release.source)=="table" and release.source or {}
+    if type(source.commit)~="string" or #source.commit<7 then
+        return "v"..clean(release.version).." (id "..clean(release.releaseId):gsub("^amaryllis%-","")..")"
+    end
+    return "v"..clean(release.version).." (main "..source.commit:sub(1,7)..(source.dirty==true and "*" or "")..")"
+end
+Panel.releaseLabel=releaseLabel
+
+-- Summary: Read the state shown on Tools > Update core from core's drive and disk drives.
+-- installed: the label of /installer/web/release.json; releaseId; disk: the
+-- update disk core's update would use (Recovery.selectDisk from
+-- /installer/web/update-recovery.lua, loaded once): "#5 amaryllis-update",
+-- "#5 BLANK", "NONE INSERTED", "SEVERAL DISKS", "DEBUG OR WAYPOINT DISK", or
+-- "--" without that file; systems: RUNNING while the saved systems intent is
+-- active, else STOPPED; imported: core's assignments are imported.
+function Panel:updateState()
+    local release=readJSON("/installer/web/release.json")
+    local state={installed=releaseLabel(release),releaseId=type(release)=="table" and clean(release.releaseId) or "--",disk="--"}
+    if self.recovery==nil then
+        local ok,module=pcall(function()return assert(loadfile("/installer/web/update-recovery.lua",nil,_ENV))("library")end)
+        self.recovery=ok and type(module)=="table" and module or false
+    end
+    if self.recovery then
+        local ok,drive,blank=pcall(self.recovery.selectDisk)
+        if ok then state.disk="#"..clean(drive.id)..(blank and " BLANK" or " "..clean(drive.label or "amaryllis-update"))
+        else
+            local issue=tostring(drive)
+            state.disk=issue:find("SEVERAL",1,true) and "SEVERAL DISKS" or issue:find("DEBUG OR WAYPOINT",1,true) and
+                "DEBUG OR WAYPOINT DISK" or "NONE INSERTED"
+        end
+    end
+    local vessel=readJSON("/avionics/data/vessel-state.json") or readJSON("/avionics/data/vessel-state.json.bak") or {}
+    local intent=type(vessel.sections)=="table" and vessel.sections.systemsIntent
+    state.systems=type(intent)=="table" and intent.active==true and "RUNNING" or "STOPPED"
+    local deployment=readJSON("/installer/web/deployment.json")
+    state.imported=type(deployment)=="table" and deployment.imported==true
+    return state
+end
+
 function Panel.new(console,dependencies)
     return setmetatable({console=console,deps=dependencies or {},page="home",offsets={},anchors={},anchorOffsets={},listPage=1,links={},selected="core",previous={}}, {__index=Panel})
 end
@@ -174,7 +219,7 @@ function Panel:choose(page)
     self.page=page;self.previous={};self.gasMixConfirm=nil
 end
 function Panel:back()
-    local parent={status="home",computers="home",installation="home",logs="home",tools="home",services="tools",gasMix="tools",
+    local parent={status="home",computers="home",installation="home",logs="home",tools="home",services="tools",gasMix="tools",update="tools",
         computer="computers",errors="computer",details="computer",related="computer",installDetails="installation",
         overview="status",lift="status",propulsion="status",navigation="status",fleet="status"}
     self:choose(parent[self.page]or "home")
@@ -206,7 +251,7 @@ function Panel:frame(context,width,height)
         return frame
     end
     local titles={home="HOME",status="STATUS",computers="COMPUTERS",computer="COMPUTER",errors="COMPUTER ERRORS",details="COMPUTER DETAILS",
-        related="RELATED CORE LOGS",installation="INSTALLATION",installDetails="INSTALLATION DETAILS",logs="LOGS",tools="TOOLS",services="BACKGROUND SERVICES",gasMix="FIX GAS MIX LAG",
+        related="RELATED CORE LOGS",installation="INSTALLATION",installDetails="INSTALLATION DETAILS",logs="LOGS",tools="TOOLS",services="BACKGROUND SERVICES",gasMix="FIX GAS MIX LAG",update="UPDATE CORE",
         overview="OVERVIEW",lift="FLIGHT / LIFT",propulsion="PROPULSION",navigation="NAVIGATION",fleet="FLEET DIAGNOSTICS"}
     if self.page=="home" then put(2,3,"HOME")else button(2,3,8,1,"< Back","back");put(12,3,titles[self.page]or self.page:upper())end
     local computers=Panel.computers(context);local selected,firstIssue,online,issueCount=nil,nil,0,0
@@ -296,13 +341,13 @@ function Panel:frame(context,width,height)
         put(2,4,"F2: recovery shell")
         local list={{"Shell","shell"},{"Lua","lua"},{"Diagnostic client","diagnostics"},{"Full core view / edit IDs","fleet"},
             {"Install / pair remote","remote-install"},{"Remote flight access","remote-ops"},{"Fix gas mix lag","gasMix"},
-            {"Background services","services"}}
+            {"Update core","update"},{"Background services","services"}}
         -- Buttons sit on every second row; the list scrolls (arrows, page keys, mouse wheel)
         -- when they do not all fit, with the visible range shown bottom right.
         local fit=math.max(1,math.floor((height-2-5)/2)+1);local max=math.max(0,#list-fit)
         local offset=math.max(0,math.min(max,self.offsets.tools or 0));self.offsets.tools=offset
         for i=offset+1,math.min(#list,offset+fit)do
-            local item=list[i];local page=item[2]=="services"or item[2]=="gasMix"
+            local item=list[i];local page=item[2]=="services"or item[2]=="gasMix"or item[2]=="update"
             button(2,5+(i-offset-1)*2,width-3,1,item[1].." >",page and item[2]or"tool:"..item[2])
         end
         if max>0 then put(width-13,height-1,string.format("%d-%d / %d",offset+1,math.min(#list,offset+fit),#list))end
@@ -321,6 +366,16 @@ function Panel:frame(context,width,height)
         if self.gasMixConfirm then
             button(2,height-2,half,1,"Confirm","gasmix:confirm");button(right,height-2,half,1,"Cancel","gasmix:cancel")
         else button(2,height-2,width-3,1,"Fix gas mix lag","gasmix:ask")end
+    elseif self.page=="update" then
+        -- Update core: the installed release and the conditions web setup checks;
+        -- the button runs the newest release's web setup in a tool tab (Console mode "update").
+        local state=(self.deps.updateState or Panel.updateState)(self)
+        pair(5,"Installed",state.installed)
+        pair(6,"Release ID",state.releaseId)
+        pair(8,"Update disk",state.disk)
+        pair(9,"Systems",state.systems)
+        pair(10,"Assignments",state.imported and "IMPORTED" or "NOT IMPORTED")
+        button(2,height-2,width-3,1,"Check for update and install >","tool:update")
     else
         local rows={}
         if self.page=="errors" then rows=selected.errors;if #rows==0 then rows={"No current errors reported."}end

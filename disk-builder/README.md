@@ -174,6 +174,26 @@ largely deprecated; use the Pastebin installer for new installations. The legacy
 floppy-disk route below remains available as a fallback when web installation
 is unavailable.
 
+### Update a web-installed core
+
+**W** on core's screen updates core to the release the loader found, through an
+update disk; the owner guide describes the procedure. `web-setup.lua` downloads
+the release and core's payload and builds the new file set (programs, merged
+`/avionics/config.json`, calibration defaults new to core, installation record
+and the new `/installer/web` folder with the carried assignments).
+`update-recovery.lua`, a media file of the new release, runs the transaction:
+
+- Disk: `<disk>/amaryllis-update/transaction.json` (transaction ID, core ID,
+  both release IDs), `new/<path>` for each new file and `old/<path>` for each
+  core file it replaces or removes. A blank disk is labelled `amaryllis-update`.
+- Core: `/installer/update/recovery.lua` (the launcher), `record.json` (phase,
+  disk ID, transaction ID, each file's size and Adler-32 for both versions,
+  progress), `previous-startup.lua` and `next-startup.lua`. `/startup.lua`
+  runs the launcher until the transaction closes.
+- Phases: PREPARING, READY, APPLYING, VERIFYING BOOT, COMPLETE; RESTORING
+  copies the backups back. The space check charges each file at least 512
+  bytes and keeps 32 KiB free on core at every replacement step.
+
 ## Installer floppy disk (deprecated)
 
 Floppy-disk installation is largely deprecated. Use the

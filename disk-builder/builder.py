@@ -375,7 +375,7 @@ def collect(core, include_learning=True, log=lambda s: None):
         notes.append("Saved learning was intentionally excluded.")
     assets_manifest = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
     assets = {}
-    for name in ("setup.lua", "startup.lua", "auxiliary-startup.lua", "bootstrap-launcher.lua", "installer.lua", "core-progress.lua", "core-media.lua", "runtime-loader.lua", "panel-console.lua", "remote-panel.lua", "disk-download.lua", "web-setup.lua", "pastebin-loader.lua"):
+    for name in ("setup.lua", "startup.lua", "auxiliary-startup.lua", "bootstrap-launcher.lua", "installer.lua", "core-progress.lua", "core-media.lua", "runtime-loader.lua", "panel-console.lua", "remote-panel.lua", "disk-download.lua", "web-setup.lua", "update-recovery.lua", "pastebin-loader.lua"):
         data = (HOME / "assets" / name).read_bytes()
         require(sha(data) == assets_manifest.get(name), f"Builder support file changed or is damaged: {name}. Restore the utility's assets folder.")
         assets[name] = data
@@ -530,7 +530,7 @@ def installer_readme(manifest, report):
 # order: objects first, the installer and manifests next, startup.lua last, so a
 # disk boots only from a complete download. The index lists neither itself nor
 # loader.lua, whose repository the release workflow fills in after the build.
-DOWNLOAD_LAST = ("library.json", "setup.lua", "download.lua", "web-setup.lua", "release.json", "startup.lua")
+DOWNLOAD_LAST = ("library.json", "setup.lua", "download.lua", "web-setup.lua", "update-recovery.lua", "release.json", "startup.lua")
 
 
 def write_download_index(media, release_id):
@@ -607,6 +607,8 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
         # Web install: web-setup.lua runs on every computer; loader.lua is the Pastebin
         # text, its repository filled in by the GitHub Actions release workflow.
         (media / "web-setup.lua").write_bytes(source["assets"]["web-setup.lua"])
+        # Core's update transaction and recovery launcher, run by web-setup.lua.
+        (media / "update-recovery.lua").write_bytes(source["assets"]["update-recovery.lua"])
         (media / "loader.lua").write_bytes(source["assets"]["pastebin-loader.lua"])
         write_download_index(media, manifest["releaseId"])
         core_bytes = sum(e["bytes"] for e in manifest["core"]) + sum(len(d) for d in source["calibration"].values())
