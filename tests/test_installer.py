@@ -1191,6 +1191,22 @@ window={create=function(parent,x,y,w,h,visible)
 end}
 os.pullEventRaw=os.pullEvent
 colors.lightGray=256
+-- Windows builds of Lua 5.2 (and the CI runner) hold a "%d" argument in a 32-bit long.
+local format=string.format
+string.format=function(pattern,...)
+    local args=table.pack(...)
+    local index=0
+    for spec in pattern:gmatch("%%[-+ #0]*%d*%.?%d*([%a%%])") do
+        if spec~="%" then
+            index=index+1
+            local value=args[index]
+            if (spec=="d" or spec=="i") and type(value)=="number" and math.abs(value)>=2^31 then
+                error("bad argument #"..(index+1).." to 'format' (not a number in proper range)",2)
+            end
+        end
+    end
+    return format(pattern,...)
+end
 local realLoadfile=loadfile
 loadfile=function(path,...)
     if path=="/avionics/main.lua" and CORE_PROGRAM then return CORE_PROGRAM end

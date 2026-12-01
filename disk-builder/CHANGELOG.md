@@ -5,6 +5,11 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Core update: the transaction ID formats its start time with "%.0f". Lua 5.2
+  builds where "%d" holds a 32-bit long (the Windows test runner) refused the
+  13-digit millisecond time, so preparation stopped before writing anything.
+  The update tests' environment now applies the same 32-bit limit.
+
 - Tools > Update core keeps its tab open after web setup prints a failure,
   until a key is pressed; the reason stays readable. The page names the
   release core runs from its installation record (after a Windows update,
