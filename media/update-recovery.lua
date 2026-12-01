@@ -645,8 +645,11 @@ function Recovery.prepare(spec)
         return a.path<b.path
     end)
     local previousStartup=readFile("/startup.lua") or ""
-    local record={schemaVersion=1,transaction=string.format("%d-%d-%06d",spec.id,
-        os.epoch and os.epoch("utc") or math.floor(os.clock()*1000),math.random(0,999999)),
+    -- Transaction ID: core ID, start time in UTC milliseconds and a random part.
+    -- "%.0f" carries the 13-digit time; "%d" is limited to 32 bits on some Lua builds.
+    local started=os.epoch and os.epoch("utc") or os.clock()*1000
+    local record={schemaVersion=1,transaction=string.format("%d-%.0f-%06d",spec.id,math.floor(started),
+        math.random(0,999999)),
         coreID=spec.id,disk={id=drive.id},phase="PREPARING",base=spec.base,releaseId=spec.releaseId,
         from=spec.from,fromLabel=spec.fromLabel,toLabel=spec.toLabel,applied=0,restored=0,files={}}
     for _,item in ipairs(items) do
