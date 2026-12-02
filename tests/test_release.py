@@ -226,6 +226,45 @@ class ProjectReleaseTests(unittest.TestCase):
         u.restore(backup)
         self.assertEqual(u.current(plan), plan.before)
 
+    def test_update_moves_lateral_bindings_from_the_earlier_sides(self):
+        """An endpoint holding the earlier left-port layout gets the current right-port sides."""
+        computers = self.work / "lateral-sides/computercraft/computer"
+        shutil.copytree(self.seed, computers)
+        earlier = {"thrust-rb": "rb", "chamber_bl": "ls"}
+        for role, quad in earlier.items():
+            target = computers / str(self.registry["computers"][role]["id"]) / "avionics/config.json"
+            config = json.loads(target.read_bytes())
+            config["bindings"]["lateral-" + quad + "-p"]["networkSide"] = "left"
+            config["bindings"]["lateral-" + quad + "-s"]["networkSide"] = "right"
+            config["bindingFingerprint"] = (config["bindingFingerprint"]
+                .replace("lateral-" + quad + "-p=@right", "lateral-" + quad + "-p=@left")
+                .replace("lateral-" + quad + "-s=@left", "lateral-" + quad + "-s=@right"))
+            config["drives"]["lateral-" + quad + "-p"]["rampPerSecond"] = 0.2
+            target.write_bytes(u.encode(config))
+        plan = u.preview(computers / "600", self.media_parent)
+        backup_parent = self.work / "lateral-sides-backups"
+        backup_parent.mkdir()
+        u.apply(plan, backup_parent)
+        for role, quad in earlier.items():
+            cid = str(self.registry["computers"][role]["id"])
+            config = json.loads((computers / cid / "avionics/config.json").read_bytes())
+            package = json.loads(self.groups["library"]["/packages/" + b.FOLDERS[role] + "/config.json"])
+            self.assertEqual(config["bindings"], package["bindings"], role)
+            self.assertEqual(config["bindingFingerprint"], package["bindingFingerprint"], role)
+            self.assertEqual(config["drives"]["lateral-" + quad + "-p"]["rampPerSecond"], 0.2, role)
+
+    def test_lateral_side_migration_leaves_current_and_other_configs_as_stored(self):
+        current = {"bindings": {"lateral-lb-p": {"networkSide": "right"}, "lateral-lb-s": {"networkSide": "left"}},
+                   "bindingFingerprint": "thrust-lb|lateral-lb-p=@right|lateral-lb-s=@left"}
+        self.assertEqual(u.migrate_lateral_sides(current), current)
+        self.assertEqual(u.migrate_lateral_sides({"thrust": {"enabled": True}}), {"thrust": {"enabled": True}})
+        earlier = {"bindings": {"lateral-lb-p": {"networkSide": "left"}, "lateral-lb-s": {"networkSide": "right"}},
+                   "bindingFingerprint": "thrust-lb|lateral-lb-p=@left|lateral-lb-s=@right"}
+        moved = u.migrate_lateral_sides(earlier)
+        self.assertEqual(moved, current)
+        self.assertEqual(earlier["bindings"]["lateral-lb-p"]["networkSide"], "left")
+        self.assertEqual(u.migrate_lateral_sides(moved), current)
+
     def test_conflicting_legacy_identity_aborts_update_before_writes(self):
         computers=self.work/'identity-conflict/computercraft/computer'
         shutil.copytree(self.seed,computers)

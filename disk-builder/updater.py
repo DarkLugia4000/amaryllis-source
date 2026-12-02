@@ -251,9 +251,45 @@ def managed(path):
                     "installer/paused", "installer/reinstall", "installer/commissioning.json"}
 
 
+def migrate_lateral_sides(config):
+    """Move stored lateral thruster bindings to the current sides and update the fingerprint.
+
+    Earlier packages bound lateral-<quad>-p to the thrust computer's left
+    network and lateral-<quad>-s to its right one. The current packages bind
+    the port thruster (-p) to the right network and the starboard thruster
+    (-s) to the left one. The merge keeps stored values, so a stored pair on
+    the earlier sides is swapped here, along with its entries in
+    bindingFingerprint. A pair already on the current sides stays as stored.
+    """
+    bindings = config.get("bindings")
+    if not isinstance(bindings, dict):
+        return config
+    swaps = []
+    for drive, binding in bindings.items():
+        if not (isinstance(drive, str) and drive.startswith("lateral-") and drive.endswith("-p")):
+            continue
+        starboard = bindings.get(drive[:-1] + "s")
+        if (isinstance(binding, dict) and isinstance(starboard, dict)
+                and binding.get("networkSide") == "left" and starboard.get("networkSide") == "right"):
+            swaps.append((drive, drive[:-1] + "s"))
+    if not swaps:
+        return config
+    result = copy.deepcopy(config)
+    fingerprint = result.get("bindingFingerprint")
+    for port, starboard in swaps:
+        result["bindings"][port]["networkSide"] = "right"
+        result["bindings"][starboard]["networkSide"] = "left"
+        if isinstance(fingerprint, str):
+            fingerprint = (fingerprint.replace(port + "=@left", port + "=@right")
+                           .replace(starboard + "=@right", starboard + "=@left"))
+    if isinstance(fingerprint, str):
+        result["bindingFingerprint"] = fingerprint
+    return result
+
+
 # Check an installed receipt against the fleet role and core assignment.
 def canonical_config(config):
-    """Copy and migrate identity aliases and the legacy primary drive limit before planning writes."""
+    """Copy and migrate identity aliases, the legacy primary drive limit and earlier lateral binding sides before planning writes."""
     try:
         result = app_identity.normalize(config)
         thrust = result.get("thrust")
@@ -265,7 +301,7 @@ def canonical_config(config):
             if "primary_max_rpm" not in thrust:
                 thrust["primary_max_rpm"] = max(1, int(legacy * 256 + 0.5))
             result["thrust"] = thrust
-        return result
+        return migrate_lateral_sides(result)
     except ValueError as issue:
         raise UpdateError(str(issue)) from issue
 
