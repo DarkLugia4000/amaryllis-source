@@ -3,7 +3,7 @@
 local P=require('avionics.pixels')
 -- UNAVAILABLE_NOTICE_SECONDS: how long an unavailable ENGAGE AP, START ROUTE or GO TO
 -- button shows, in place of its label, the reason it cannot be used after a touch.
-local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3,CREDITS_SCROLL_MAX=80}
+local UI={KILL_REVIEW_SECONDS=10,UNAVAILABLE_NOTICE_SECONDS=3,REJECTED_NOTICE_SECONDS=8,CREDITS_SCROLL_MAX=80}
 UI.PAGES={'FLIGHT','NAV','SHIP','SETTINGS'}
 local quads={'FL','FR','BL','BR'}
 local roles={FL='lb',FR='rb',BL='ls',BR='rs'}
@@ -45,12 +45,17 @@ local function issue(r,s)
     if #(s.faults or {})>0 then local fault=tostring(s.faults[1]);return fault,fault:find('CHECK BOILER',1,true) and 'yellow' or 'red' end
     local motion=s.motionWarnings or {}
     if motion.active then return motion.text or 'MOTION WARNING',motion.tone or 'yellow' end
-    if (s.bridgeRequest or {}).status=='REJECTED' then return s.bridgeRequest.reason or 'REQUEST REJECTED','yellow' end
+    -- Core's refusal of the latest request, for REJECTED_NOTICE_SECONDS after its answer.
+    local request=s.bridgeRequest or {}
+    if request.status=='REJECTED' and type(request.answeredAt)=='number' and
+        os.clock()-request.answeredAt<UI.REJECTED_NOTICE_SECONDS then
+        return request.reason or 'REQUEST REJECTED','yellow'
+    end
     if (s.autopilot or {}).reason then return s.autopilot.reason,'yellow' end
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     local systems=s.systemsStartup or {}
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
-    return 'STATUS CLEAR','green'
+    return 'SYSTEMS NORMAL','green'
 end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
 -- Stop, cancellation and the emergency kill remain available during fleet faults.
@@ -978,9 +983,9 @@ function UI:settings(f,s)
     elseif sub=='ISSUES' then
         local faults=copy(s.faults or {})
         local current=issue(self,s)
-        if current~='STATUS CLEAR' then table.insert(faults,1,current) end
+        if current~='SYSTEMS NORMAL' then table.insert(faults,1,current) end
         local offset=self:settingsPager(f,#faults,8)
-        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and 'STATUS CLEAR' or ''),#faults>0 and 'yellow' or 'green',1,330) end
+        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and 'SYSTEMS NORMAL' or ''),#faults>0 and 'yellow' or 'green',1,330) end
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)
@@ -996,7 +1001,7 @@ function UI:settings(f,s)
             self:button(f,5+(i-1)*67,100,63,20,scope,{type='maintenance_review',scope=scope},s,not m.job)
         end
         f:text(5,90,'RESTART LIFT COMPUTERS','cyan')
-        f:text(5,139,m.status or 'STATUS CLEAR',m.status and 'yellow' or 'green',1,330)
+        f:text(5,139,m.status or 'SYSTEMS NORMAL',m.status and 'yellow' or 'green',1,330)
     elseif sub=='TUNING' then
         local t=s.tuning or {}
         if t.active then

@@ -5,6 +5,14 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Navigator: the status line, the empty faults list and the maintenance status
+  row read SYSTEMS NORMAL (formerly STATUS CLEAR) when nothing is reported.
+
+- Navigator: core's refusal of a request (for example AUTOPILOT ALREADY
+  ACTIVE) leaves the status line 8 seconds after core's answer. The bridge
+  records when core answered each request; before, the refusal stayed until
+  the next request.
+
 - Core update: the transaction ID formats its start time with "%.0f". Lua 5.2
   builds where "%d" holds a 32-bit long (the Windows test runner) refused the
   13-digit millisecond time, so preparation stopped before writing anything.

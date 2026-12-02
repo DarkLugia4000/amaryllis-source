@@ -226,6 +226,7 @@ def summary_for(path, frame, text):
 
 
 SUMMARIES.update({
+ 'Requests:ack': "Record core's matching answer to a sent request: its status, reason and answer time.",
  'Console.newestReleaseBase': "Resolve the newest Amaryllis release's media address for this core's repository.",
  'runCoreUpdate': "Run the newest release's web setup in update mode (panel Tools > Update core).",
  'AP:resetGuidance': 'Reset transient propulsion demands and begin a fresh course alignment.',

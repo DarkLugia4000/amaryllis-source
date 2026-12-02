@@ -219,17 +219,20 @@ function Requests:step(receiver,now,epoch,send)
         seq=e.seq,expiresAt=e.expiresAt,action=e.action},self.protocol)
     if not ok or sent~=true then e.reason="WAITING FOR CORE LINK" end
 end
+-- Summary: Record core's matching answer to a sent request: its status, reason and answer time.
 function Requests:ack(sender,message,protocol,receiver,now)
     local e=type(message)=="table" and self.records[message.seq] or nil
     if not bridgeAckMatches(sender,protocol,message,self.coreId,self.protocol,receiver,e,self.timeout,now) then return false end
     e.status=message.accepted==true and "ACCEPTED" or "REJECTED";e.reason=message.reason
+    -- os.clock() time of core's answer; the status line shows a refusal for a few seconds from it.
+    e.answeredAt=now
     if self.active==e then self.active=nil end
     return true
 end
 function Requests:feedback()
     local e=self.latest;if not e then return nil end
     return {status=e.status,reason=e.reason,seq=e.seq,session=e.session,actionType=e.actionType,
-        at=e.at,attempts=e.attempts,queuedCount=#self.queue+(self.active and 1 or 0)}
+        at=e.at,answeredAt=e.answeredAt,attempts=e.attempts,queuedCount=#self.queue+(self.active and 1 or 0)}
 end
 
 -- Test hook exposes receipt logic without starting peripherals or events.

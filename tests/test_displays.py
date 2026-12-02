@@ -1321,6 +1321,16 @@ assert(ui:draw(s));assert(region('ap_handover_skip').enabled)
 s.autopilot.handover=nil;assert(ui:draw(s));assert(not hasText('AP HANDOVER') and not region('ap_handover_skip'))
 """)
 
+    def test_refused_request_leaves_the_status_line_after_its_notice(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.bridgeRequest={status='REJECTED',reason='AUTOPILOT ALREADY ACTIVE',seq=4,answeredAt=os.clock()}
+assert(ui:draw(s));assert(hasText('AUTOPILOT ALREADY ACTIVE'))
+-- REJECTED_NOTICE_SECONDS after core's answer the status line returns to the ship's state.
+s.bridgeRequest.answeredAt=os.clock()-UI.REJECTED_NOTICE_SECONDS-1
+assert(ui:draw(s));assert(not hasText('AUTOPILOT ALREADY ACTIVE') and hasText('SYSTEMS NORMAL'))
+""")
+
     def test_route_page_holds_forced_stops(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'NAV')
