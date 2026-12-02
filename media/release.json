@@ -58,9 +58,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "B3D9EDEF",
+      "adler32": "9669EE05",
       "bytes": 9832,
-      "object": "9af658016327b33b6a62c6a5b9dd7c5ff378047b6ac31557170ecb43b047f1b3",
+      "object": "97722c5524dcb4164c70e4d42e2c26f951adfc93c573a4ee852f13f21f7e5187",
       "path": "/installer/library.json"
     },
     {
@@ -214,9 +214,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "590B3D8B",
-      "bytes": 273815,
-      "object": "b3b2cc064564392665aa444a7bc92da9f437c1480c38910bf281ef882f9b5981",
+      "adler32": "FED20D62",
+      "bytes": 276122,
+      "object": "25088365c1e0e15d66ad29c54d30d0af69e97176f8e8ea38c1b8be924b724372",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -334,9 +334,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "2759e41f0769ec89e21366e6c523d9d7063a7fc2d3601b39ad64ba04d2134282",
+  "libraryId": "1d83d1365c973c8396ee1b73a2724241193714081ae7eb6af8d4d104df628877",
   "minimumComputerSpaceBytes": 4000000,
-  "releaseId": "amaryllis-7f1a9d90976a",
+  "releaseId": "amaryllis-d596e0e4e401",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -406,10 +406,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "bae48773b2ea33fc2558bd15a5acabbd52a626b3",
+    "commit": "c50d0ad91ffd5f1b8d990de987915096073b84a9",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "6fec3843888faf057f627e1d8f4fb9e43135abb0e5ac1c25b5a38a2aad842ee2"
+    "sourceTreeSHA256": "462b386db1f7a4ba3a24b7522b45eea17b9d658f4c5b793541556ed6c1fd6c8c"
   },
   "state": [
     {
