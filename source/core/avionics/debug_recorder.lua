@@ -3,7 +3,7 @@ local Media = require("avionics.media")
 -- Section: Debug recording | Removable-media capture and paced buffered writes.
 -- Optional removable-media diagnostics. Only the worker performs disk I/O.
 local Debug={};Debug.__index=Debug
-local BUILD="amaryllis-debug-disk-v160-course-guidance"
+local BUILD="amaryllis-debug-disk-v161-selected-strafe-profile"
 local columns={"epoch_ms","sample","sample_dt","ap_phase","ap_active","distance","cross_track","cross_speed",
  "selected_speed","cruise_speed","planned_speed","forward_speed","acceleration","sensor_age","sensor_at","speed_error","speed_integral",
  "speed_output","request_left","request_right","applied_left","applied_right","left_direction","right_direction",
@@ -48,6 +48,7 @@ local throttleColumns={"throttle_mode","effective_throttle_mode","prop_forward_s
 for _,key in ipairs(throttleColumns) do columns[#columns+1]=key end
 local strafeColumns={"strafe_mode","strafe_state","strafe_offset_blocks","strafe_remaining_blocks",
  "strafe_sideways_speed_bps","strafe_reference_heading_deg","lateral_demand",
+ "strafe_target_speed_bps","strafe_speed_integral","strafe_output","strafe_stopping_distance_blocks",
  "strafe_left_signal","strafe_right_signal","yaw_feedback_demand","strafe_yaw_feed_forward"}
 -- Per-drive request and fresh applied readback retain normalized 0..1 units.
 for _,quad in ipairs({"lb","rb","ls","rs"}) do
@@ -167,7 +168,7 @@ function Debug:start(io)
  end
  self.path=self.fs.combine(folder,run..".csv");self.runID=run
  self.eventPath=self.fs.combine(folder,run..".events.csv")
- local metadata={schemaVersion=11,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
+ local metadata={schemaVersion=12,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
   motionWarningThresholds=io.motionWarnings and io.motionWarnings:settings() or nil,
   coreSession=io.session,config=io.config,columns=columns,sampleIntervalSeconds=.5,
   eventColumns=eventColumns,eventFile=run..".events.csv",
@@ -191,6 +192,7 @@ function Debug:start(io)
    yaw_feedback_demand="Signed heading-controller yaw demand before strafe feed-forward, normalized from -1 to 1",
    strafe_yaw_feed_forward="Additive normalized yaw correction for commanded strafe, before combined yaw clamping; trial full-left correction is +0.04",
    strafe_remaining_blocks="Signed selected offset minus projected sideways travel",
+   strafe_control="Target speed in blocks/s, signed integral/output in normalized drive units, stopping distance in blocks including configured response delay",
    strafe_position="Last strafe evaluation: world X/Z before and after projection, core-clock sample and evaluation times, signed displacement credited on that evaluation and cumulative travel before any reset",
    manual_turn_yaw_rate_deg_s="Absolute heading rate used by the MAN neutral turn pause, in degrees per second",
    manual_acceleration="Lever acceleration target and filtered controller measurement in blocks/s^2; manual_hold_speed is the captured neutral speed in blocks/s",
@@ -380,6 +382,8 @@ function Debug:capture(snapshot,io,now,flight)
  for _,key in ipairs(throttleColumns) do nextColumn=nextColumn+1;row[nextColumn]=throttleData[key] end
  local strafe=snapshot.lateralControl or {}
  local strafeData={strafe_mode=(snapshot.modes or {}).lateral or strafe.mode,strafe_state=strafe.state,
+  strafe_target_speed_bps=strafe.targetSpeed,strafe_speed_integral=strafe.speedIntegral,
+  strafe_output=strafe.output,strafe_stopping_distance_blocks=strafe.stoppingDistance,
   strafe_offset_blocks=strafe.offset,strafe_remaining_blocks=strafe.remaining,
   strafe_sideways_speed_bps=strafe.sidewaysSpeed,strafe_reference_heading_deg=strafe.referenceHeading,
   lateral_demand=request.sideDemand,strafe_left_signal=raw.left_lift,strafe_right_signal=raw.right_lift,

@@ -481,7 +481,7 @@ def installer_readme(manifest, report):
             + f"Includes uncommitted changes: {edits}\n"
             + f"Source fingerprint: {report['source']['sourceTreeSHA256']}\n\n" +
             "Copy the contents of media/ to an empty, writable ComputerCraft installer disk.\n"
-            f"Allow at least {report['minimumMediaCapacityBytes']:,} bytes of disk capacity and 4,000,000 bytes per computer.\n\n"
+            f"Allow at least {max(report['minimumMediaCapacityBytes'], 4_500_000):,} bytes of disk capacity and 4,500,000 bytes per computer.\n\n"
             "Web install: the GitHub release workflow publishes media/ on the release branch, and the\n"
             "Pastebin loader (media/loader.lua) runs web-setup.lua on each computer: install core first,\n"
             "then register every other computer with core over rednet, then import on core.\n"
@@ -623,7 +623,7 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                     "bootstrap": entries({"/installer.lua": source["assets"]["installer.lua"],
                                           "/startup.lua": source["assets"]["bootstrap-launcher.lua"],
                                           "/installer/commissioning.lua": source["assets"]["auxiliary-startup.lua"]}),
-                    "minimumComputerSpaceBytes": 4_000_000}
+                    "minimumComputerSpaceBytes": 4_500_000}
         # Web-only core files: listed in release.json, stored in web/objects.
         manifest["webOnly"] = entries({path: source["assets"][name] for path, name in WEB_ONLY_CORE.items()},
                                       web / "objects")
@@ -647,7 +647,7 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
         (media / "loader.lua").write_bytes(source["assets"]["pastebin-loader.lua"])
         write_download_index(media, manifest["releaseId"], web)
         core_bytes = sum(e["bytes"] for e in manifest["core"]) + sum(len(d) for d in source["calibration"].values())
-        require(core_bytes + 65536 < 4_000_000, "Core payload no longer fits the supported 4 MB installation budget.")
+        require(core_bytes + 65536 < 4_500_000, "Core payload no longer fits the supported 4.5 MB installation budget.")
         media_bytes = sum(p.stat().st_size for p in media.rglob("*") if p.is_file())
         report = {"builderVersion": VERSION, "version": manifest["version"], "releaseId": manifest["releaseId"],
                   "builtAtUTC": datetime.now(timezone.utc).isoformat(), "sourceCore": str(source["core"]),
@@ -678,7 +678,7 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                 "Run Configure ComputerCraft.cmd on Windows. It uses the python folder next to this one when present,\n"
                 "otherwise Python 3.11+ with Tcl/Tk.\n"
                 "Select the active computercraft-server.toml, load it, and preview capacity/thread\n"
-                "changes. Capacities require at least 4 MB and can only increase. Threads start\n"
+                "changes. Capacities require at least 4.5 MB and can only increase. Threads start\n"
                 "at the current value; higher counts can affect lag and mod compatibility.\n\n"
                 "Close Minecraft/server fully before applying. The helper checks running Java\n"
                 "processes too, but cannot identify every custom launcher. It changes only the\n"

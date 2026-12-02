@@ -955,6 +955,20 @@ REPLACED = {
 
 
 class ConfigRegistryTests(unittest.TestCase):
+    def test_selected_strafe_motion_settings_are_optional_and_bounded(self):
+        """Load older cockpit configs and reject unsafe new motion-tuning values."""
+        bounds={"lateral_selected_speed":(.1,2),"lateral_deceleration":(.01,1),
+                "lateral_response_seconds":(0,10)}
+        earlier=copy.deepcopy(self.config)
+        for key in bounds:
+            earlier["cockpit"].pop(key,None)
+        self.assertTrue(self.valid(earlier))
+        for key,(low,high) in bounds.items():
+            for value,valid in ((low,True),(high,True),(low-.01,False),(high+.01,False)):
+                with self.subTest(key=key,value=value):
+                    config=copy.deepcopy(self.config);config["cockpit"][key]=value
+                    self.assertEqual(self.valid(config),valid)
+
     def test_retired_noop_fields_are_optional_and_old_configs_still_load(self):
         """Accept older stored extra fields while new defaults omit retired settings."""
         self.assertNotIn("commission_wait_seconds", self.config["network"])

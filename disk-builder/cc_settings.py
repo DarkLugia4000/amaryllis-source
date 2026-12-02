@@ -22,7 +22,7 @@ except ImportError:
     tomllib = None
 import uuid
 
-CAPACITY_MIN = 4_000_000
+CAPACITY_MIN = 4_500_000
 INTEGER_MAX = 2_147_483_647
 KEYS = ("computer_space_limit", "floppy_space_limit", "execution.computer_threads")
 LABELS = ("Computer capacity", "Disk capacity", "Execution threads")
@@ -109,7 +109,7 @@ def plan(path, desired):
     need(set(desired) == set(KEYS), "Specify only computer capacity, disk capacity and execution threads.")
     for key in KEYS[:2]:
         need(type(desired[key]) is int and max(CAPACITY_MIN, old[key]) <= desired[key] <= INTEGER_MAX,
-             "Amaryllis requires at least 4 MB of computer capacity. Review values and try again.")
+             "Amaryllis requires at least 4.5 MB for computer and disk capacity. Review values and try again.")
     need(type(desired[KEYS[2]]) is int and 1 <= desired[KEYS[2]] <= 64, "Computer Threads: Enter a value from 1 to 64.")
     section = ""
     found = set()
@@ -306,7 +306,7 @@ def megabytes(text):
         need(0 <= value <= INTEGER_MAX, "Capacity must fit ComputerCraft's signed integer setting.")
         return int(value)
     except (DecimalException, ValueError) as error:
-        raise SettingsError("Enter a capacity in MB, for example 4 or 8.") from error
+        raise SettingsError("Enter a capacity in MB, for example 4.5 or 8.") from error
 
 
 # Find ComputerCraft server configuration files near the selected ship.
@@ -349,7 +349,7 @@ def open_dialog(parent=None, source=""):
             ttk.Combobox(form, textvariable=variable, values=(1, 2, 4, 8, 16, 32, 64), width=17).grid(row=index, column=1, padx=12)
         else:
             ttk.Entry(form, textvariable=variable, width=20).grid(row=index, column=1, padx=12)
-    hint("Capacities can only increase and must meet 4 MB.")
+    hint("Capacities can only increase and must meet 4.5 MB.")
     hint("Threads start at the current value. Extra threads can affect lag and mod compatibility.", pady=(5, 10))
     closed = tk.BooleanVar(value=False)
     ttk.Checkbutton(frame, text="Minecraft / the server is fully closed", variable=closed).pack(anchor="w")

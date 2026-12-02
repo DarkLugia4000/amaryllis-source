@@ -817,6 +817,9 @@ field("STRAFE SETTINGS","lateral_strength_percent","Manual strafe strength (%)",
 field("STRAFE SETTINGS","lateral_offset_step_blocks","Offset per pull (blocks)",{"cockpit","lateral_offset_step_blocks"},.1,10,.1)
 field("STRAFE SETTINGS","lateral_hold_delay_seconds","Hold delay (seconds)",{"cockpit","lateral_hold_delay_seconds"},.1,3,.1)
 field("STRAFE SETTINGS","lateral_adjustment_blocks_per_second","Held adjustment speed (blocks/s)",{"cockpit","lateral_adjustment_blocks_per_second"},.1,10,.1)
+field("STRAFE SETTINGS","lateral_selected_speed","Selected strafe max b/s",{"cockpit","lateral_selected_speed"},.1,2,.1)
+field("STRAFE SETTINGS","lateral_deceleration","Strafe deceleration b/s^2",{"cockpit","lateral_deceleration"},.01,1,.01)
+field("STRAFE SETTINGS","lateral_response_seconds","Strafe response delay s",{"cockpit","lateral_response_seconds"},0,10,.5)
 for _,f in ipairs(NavigationSettings.fields) do
     field(f.group=="anchor" and "NAV ANCHOR" or "NAV AUTOPILOT","nav_"..f.group.."_"..f.key,
         f.label,{"navigation",f.group,f.key},f.min,f.max,f.step)

@@ -10,7 +10,18 @@ local function delta(a,b) return (a-b+180)%360-180 end
 -- Prop spin-down holds a strong push for several seconds after release, so a
 -- full bias near the target carries her through it and into a growing swing.
 local STARTING_BIAS_FULL_BLOCKS=6
+local CRUISE_FULL_BLOCKS=20
+local SELECTED_INTEGRAL_LIMIT=.75
+local APPROACH_INTEGRAL_LIMIT=.3
+-- Summary: Create sideways guidance and populate missing selected-strafe tuning.
+-- Speeds are blocks/s, deceleration is blocks/s^2 and response delay is seconds.
 function Lateral.new(config)
+ local c=config.cockpit
+ if type(c)=='table' then
+  if c.lateral_selected_speed==nil then c.lateral_selected_speed=1 end
+  if c.lateral_deceleration==nil then c.lateral_deceleration=.08 end
+  if c.lateral_response_seconds==nil then c.lateral_response_seconds=3 end
+ end
  return setmetatable({config=config,mode="MANUAL",state="MANUAL",waitNeutral=false,offset=0,output=0},Lateral)
 end
 -- Summary: Clear lateral demand and guidance history; strafe input acts from the next sample.
@@ -20,6 +31,8 @@ function Lateral:cancel()
  self.settledAt=nil;self.lastAt=nil;self.turnQuietUntil=nil
  self.positionTrace=nil
  self.manualEngaged=false;self.releaseBraking=false
+ self.targetSpeed=nil;self.stoppingDistance=nil
+ self.lastSpeed=nil;self.speedAcceleration=0
 end
 -- Section: Sideways guidance | Selected displacement, braking and pilot handover.
 -- Summary: Validate the vessel observations used for sideways position guidance.
@@ -85,6 +98,7 @@ function Lateral:input(raw,at,dt)
 end
 -- Summary: Compute sideways demand and braking from the current offset and velocity.
 function Lateral:evaluate(io,now,controls,yaw)
+ self.targetSpeed=nil;self.stoppingDistance=nil
  if controls.lateralStopLock or controls.available~=true or io.autopilot and io.autopilot.active or io.positionAnchor and io.positionAnchor.active then
   self:cancel();return 0
  end
@@ -168,6 +182,7 @@ function Lateral:evaluate(io,now,controls,yaw)
  if self.mode=="SEL" then
   if turning then self.turnQuietUntil=now+1 end
   if self.turnQuietUntil and now<self.turnQuietUntil then
+   self.lastSpeed=nil;self.speedAcceleration=0
    self.output=0;self.integral=0;self.settledAt=nil;self.state="TURNING";return 0
   end
   if not self.pending then
@@ -189,14 +204,48 @@ function Lateral:evaluate(io,now,controls,yaw)
   else self.state="IDLE" end
   return 0
  end
- local desired=self.braking and 0 or clamp((error-speed*3)*.25,-.5,.5)
+ local c=self.config.cockpit or {}
+ local cruise=finite(c.lateral_selected_speed) and clamp(c.lateral_selected_speed,.1,2) or 1
+ local deceleration=finite(c.lateral_deceleration) and clamp(c.lateral_deceleration,.01,1) or .08
+ local response=finite(c.lateral_response_seconds) and clamp(c.lateral_response_seconds,0,10) or 3
+ local distance=math.abs(error)
+ -- Blend the old 0.5 b/s approach into cruise from 6 to 20 blocks remaining.
+ -- The stopping-speed solution reserves response*v + v^2/(2*a) blocks. Keep
+ -- the existing slow approach below 0.5 b/s; position feedback handles its lead.
+ local approach=math.min(.5,cruise)
+ local blend=clamp((distance-STARTING_BIAS_FULL_BLOCKS)/(CRUISE_FULL_BLOCKS-STARTING_BIAS_FULL_BLOCKS),0,1)
+ local speedLimit=approach+(cruise-approach)*blend
+ local stoppingSpeed=deceleration*(math.sqrt(response*response+2*math.max(0,distance-.2)/deceleration)-response)
+ speedLimit=math.min(speedLimit,math.max(approach,stoppingSpeed))
+ local desired=self.braking and 0 or clamp((error-speed*response)*.25,-speedLimit,speedLimit)
+ self.targetSpeed=desired
+ self.stoppingDistance=math.abs(speed)*response+speed*speed/(2*deceleration)
+ -- Lead cruise-speed feedback through the response delay. Smooth the
+ -- quantized derivative over one second and fade prediction out with cruise
+ -- so the existing slow final positioning keeps its measured-speed feedback.
+ if dt>0 and finite(self.lastSpeed) then
+  local acceleration=clamp((speed-self.lastSpeed)/dt,-1,1)
+  local alpha=dt/(1+dt)
+  self.speedAcceleration=(self.speedAcceleration or 0)+alpha*(acceleration-(self.speedAcceleration or 0))
+ end
+ self.lastSpeed=speed
+ local lead=self.mode=='SEL' and not self.braking and blend or 0
+ local projectedSpeed=speed+(self.speedAcceleration or 0)*response*lead
  local velocityError=desired-speed
- local integral=self.integral or 0
+ local feedbackError=desired-projectedSpeed
+ local integralLimit=APPROACH_INTEGRAL_LIMIT+(SELECTED_INTEGRAL_LIMIT-APPROACH_INTEGRAL_LIMIT)*blend
+ local integral=clamp(self.integral or 0,-integralLimit,integralLimit)
  -- Accumulate only during a selected approach. Shed drive bias as soon as
  -- motion requires braking; keep stopping and handover free of stored thrust.
- if self.braking or speed*velocityError<0 or integral*velocityError<0 then integral=0 end
- if not self.braking and not settled then integral=clamp(integral+.08*velocityError*dt,-.15,.15) end
- self.integral=integral
+ if settled or self.braking or speed*velocityError<0 or integral*velocityError<0 then integral=0 end
+ local previousIntegral=integral
+ -- Sustained motion needs enough learned drive to overcome drag. The previous
+ -- 15-point limit stranded the recorded 0.5 b/s request at 0.351 b/s. Retain
+ -- up to 75 points in cruise, tapering to 30 near the target; clear it on
+ -- braking/reversal and freeze accumulation at saturation.
+ if not self.braking and not settled then
+  integral=clamp(integral+.08*velocityError*dt,-integralLimit,integralLimit)
+ end
  -- Add up to 55 percentage points while selected travel accelerates toward
  -- its target. At rest with a 0.5 b/s request and 6 or more blocks to go this
  -- lifts the proportional baseline from 20% to 75%, before integral correction
@@ -209,7 +258,15 @@ function Lateral:evaluate(io,now,controls,yaw)
   startingBias=.55*clamp(math.abs(velocityError)/.5,0,1)*clamp(math.abs(error)/STARTING_BIAS_FULL_BLOCKS,0,1)
    *(velocityError>0 and 1 or -1)
  end
- local wanted=clamp(.4*velocityError+integral+startingBias,-1,1)
+ local rawWanted=.4*feedbackError+integral+startingBias
+ if (rawWanted>1 and velocityError>0) or (rawWanted< -1 and velocityError<0) then
+  integral=previousIntegral
+  rawWanted=.4*feedbackError+integral+startingBias
+ end
+ self.integral=integral
+ -- Stop feeding the residual correction as soon as the quiet band is reached;
+ -- otherwise delayed drive can repeatedly break the one-second settle check.
+ local wanted=settled and 0 or clamp(rawWanted,-1,1)
  -- Active braking is thrust against the current motion. Drag stops the vessel quickly
  -- below the configured speed, so that thrust is withheld and the drives stay idle.
  -- A selected approach that has passed its target by more than the settle tolerance
@@ -217,7 +274,12 @@ function Lateral:evaluate(io,now,controls,yaw)
  local brakeMinimum=(self.config.cockpit or {}).lateral_brake_minimum_speed
  if not finite(brakeMinimum) then brakeMinimum=2 end
  local passedTarget=not self.braking and error*speed<0 and math.abs(error)>.2
- if wanted*speed<0 and math.abs(speed)<brakeMinimum and not passedTarget then wanted=0 end
+ -- Selected positioning must brake before its response/coast budget reaches
+ -- the target, even below the general 2 b/s coast threshold. Keep the 0.05 b/s
+ -- quiet band and the existing explicit/manual stop behavior.
+ local selectedBrake=self.mode=='SEL' and not self.braking and math.abs(speed)>.05 and
+  (error*speed>0 or distance<=.2) and distance<=self.stoppingDistance+.2
+ if wanted*speed<0 and math.abs(speed)<brakeMinimum and not passedTarget and not selectedBrake then wanted=0 end
  self.output=clamp(wanted,(self.output or 0)-.5*dt,(self.output or 0)+.5*dt)
  self.state=self.braking and "BRAKING" or (speed*(desired-speed)<0 and "BRAKING" or "MOVING")
  -- Guidance normal follows current/selected heading; actuators follow the bow.
@@ -226,6 +288,7 @@ end
 function Lateral:snapshot()
  return {mode=self.mode,state=self.state,offset=self.offset,remaining=self.remaining,
   sidewaysSpeed=self.speed,referenceHeading=self.referenceHeading,active=self.pending or self.braking or self.releaseBraking or false,
-  waitingForNeutral=self.waitNeutral,reason=self.reason}
+  waitingForNeutral=self.waitNeutral,reason=self.reason,targetSpeed=self.targetSpeed,
+  speedIntegral=self.integral,output=self.output,stoppingDistance=self.stoppingDistance}
 end
 return Lateral

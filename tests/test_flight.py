@@ -752,12 +752,98 @@ for _,direction in ipairs({-1,1}) do
 end
 """)
 
+    def test_selected_strafe_cruise_settings_and_sustained_speed_correction(self):
+        """Older configs gain motion defaults; cruise and continued drive work in both directions."""
+        self.runtime().execute(r'''
+local Lateral=require('avionics.lateral')
+for _,direction in ipairs({-1,1}) do
+ local ap,io,c=fixture(90,0);io.autopilot=nil
+ io.config.cockpit.lateral_selected_speed=nil
+ io.config.cockpit.lateral_deceleration=nil
+ io.config.cockpit.lateral_response_seconds=nil
+ local lateral=Lateral.new(io.config);c.lateral=lateral
+ assert(io.config.cockpit.lateral_selected_speed==1)
+ assert(lateral:select('SEL',io,10));lateral.pending=true;lateral.offset=direction*100
+ lateral.integral=direction*.15;lateral.output=direction*.37
+ for i=0,40 do
+  sample(io,10+i*.5,0,0,90,0,direction*.350879289803)
+  lateral:evaluate(io,10+i*.5,c,0)
+ end
+ local s=lateral:snapshot()
+ assert(math.abs(s.targetSpeed-direction)<1e-9,'long-distance speed target')
+ assert(s.speedIntegral*direction>.15 and math.abs(s.speedIntegral)<=.75)
+ assert(s.output*direction>.6 and math.abs(s.output)<=1,'steady correction grows beyond the old plateau')
+ io.config.cockpit.lateral_selected_speed=.5
+ sample(io,31,0,0,90,0,0);lateral:evaluate(io,31,c,0)
+ assert(math.abs(lateral.targetSpeed)==.5,'configured speed ceiling applies live')
+ lateral:cancel();assert(lateral:snapshot().targetSpeed==nil)
+end
+''')
+
+    def test_selected_strafe_long_trips_on_sluggish_and_breakaway_plants(self):
+        """Reach both 100-block offsets with prop rundown, velocity steps and extra observation delay."""
+        lua=self.runtime()
+        reports=lua.execute(r'''
+local Lateral=require('avionics.lateral')
+local reports={}
+for _,model in ipairs({'linear','breakaway'}) do
+ for _,lag in ipairs({0,2}) do
+  for _,direction in ipairs({-1,1}) do
+   local ap,io,c=fixture(90,0);io.autopilot=nil
+   local lateral=Lateral.new(io.config);c.lateral=lateral
+   sample(io,10,0,0,90,0,0);assert(lateral:select('SEL',io,10))
+   lateral.pending=true;lateral.offset=direction*100
+   local z,v,applied,t,peak,overshoot=0,0,0,10,0,0
+   local history,index={},1
+   for i=1,900 do
+    sample(io,t,0,z,90,0,math.floor(v/.0879+.5)*.0879)
+    local request=lateral:evaluate(io,t,c,0)
+    assert(request==request and math.abs(request)<=1)
+    history[#history+1]={at=t,output=request}
+    while history[index+1] and history[index+1].at<=t-lag do index=index+1 end
+    local u=history[index].at<=t-lag and history[index].output or 0
+    for _=1,20 do
+     local h=.025
+     if applied~=0 and (u*applied<0 or u==0) then
+      applied=applied>0 and math.max(0,applied-.07*h) or math.min(0,applied+.07*h)
+     elseif math.abs(u)>math.abs(applied) then
+      applied=u>0 and math.min(u,applied+.1*h) or math.max(u,applied-.1*h)
+     else
+      applied=u>0 and math.max(u,applied-.07*h) or math.min(u,applied+.07*h)
+     end
+     if model=='linear' then v=v+(.234*applied-v/12)*h
+     else
+      local goal=1.4*math.max(0,(math.abs(applied)-.2)/.6)*(applied>0 and 1 or -1)
+      v=goal+(v-goal)*math.exp(-h/.7)
+     end
+     z=z+v*h;peak=math.max(peak,math.abs(v))
+     overshoot=math.max(overshoot,direction*z-100)
+    end
+    t=t+.5
+    if not lateral.pending then break end
+   end
+   assert(not lateral.pending,'long trip settles: '..model..' lag '..lag..' Y '..z)
+   assert(t-10<240,'bounded long-trip time: '..(t-10))
+   assert(peak>.85 and peak<1.3,'approaches the 1 b/s trial cruise: '..peak)
+   assert(math.abs(z-direction*100)<=.25,'fine endpoint: '..z)
+   assert(overshoot<1,'bounded approach overshoot: '..overshoot)
+   reports[#reports+1]={model=model,delay=lag,direction=direction,seconds=t-10,peak=peak,error=z-direction*100}
+  end
+ end
+end
+return reports
+''')
+        output=project.ROOT/'output/tests/selected-strafe-profile.json'
+        output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(python_value(reports),indent=2)+'\n',encoding='utf-8')
+
     def test_selected_strafe_starting_bias_is_symmetric_and_fades_at_speed(self):
         lua=self.runtime()
         lua.execute("Lateral=require('avionics.lateral')")
         lua.execute(r"""
 local function selected(direction,speed)
  local ap,io,c=fixture(90,0);io.autopilot=nil
+ io.config.cockpit.lateral_selected_speed=.5
  local lateral=Lateral.new(io.config);c.lateral=lateral
  assert(lateral:select('SEL',io,10))
  lateral.pending=true;lateral.offset=direction*10
@@ -780,6 +866,7 @@ assert(selected(1,.5)==0 and selected(-1,.5)==0,'starting bias disappears at req
         lua.execute(r"""
 local function fromRest(offset,start)
  local ap,io,c=fixture(90,0);io.autopilot=nil
+ io.config.cockpit.lateral_selected_speed=.5
  local lateral=Lateral.new(io.config);c.lateral=lateral
  assert(lateral:select('SEL',io,10))
  lateral.pending=true;lateral.offset=offset
@@ -909,20 +996,21 @@ assert(braker(1.5,0)<0)
 assert(braker(3,4)==0)
 """)
 
-    def test_selected_strafe_withholds_approach_braking_but_returns_after_overshoot(self):
+    def test_selected_strafe_brakes_inside_its_stopping_budget_and_returns_after_overshoot(self):
         lua=self.runtime()
         lua.execute("Lateral=require('avionics.lateral')")
         lua.execute(r"""
-local function selected(z,vz)
+local function selected(z,vz,target)
  local ap,io,c=fixture(90,0);io.autopilot=nil
  local lateral=Lateral.new(io.config);c.lateral=lateral
- lateral.mode='SEL';lateral.pending=true;lateral.offset=3;lateral.track={x=0,z=0,travelled=0};lateral.waitNeutral=false
+ lateral.mode='SEL';lateral.pending=true;lateral.offset=target or 3;lateral.track={x=0,z=0,travelled=0};lateral.waitNeutral=false
  sample(io,10,0,z,90,0,vz);lateral:evaluate(io,10,c,0)
  sample(io,10.2,0,z,90,0,vz)
  return lateral:evaluate(io,10.2,c,0)
 end
--- Still short of the target and moving toward it: the slow-down is left to drag.
-assert(selected(0,1.5)==0,'approach braking is withheld below the minimum speed')
+-- A close selected approach needs braking below the general 2 b/s coast threshold.
+assert(selected(0,1.5)<0,'selected positioning brakes inside its stopping budget')
+assert(selected(0,1.5,30)==0,'a distant target retains low-speed coasting when there is room')
 -- Past the target by more than the settle tolerance: the return thrust still acts.
 assert(selected(3.6,1.5)<0,'a selected strafe returns from an overshoot')
 -- Fast approach still brakes.
@@ -986,26 +1074,27 @@ end
 ap.routeHeading=90;ap.crossDemand=.125;ap.primaryIdle=true
 recorder:capture({},io,10,{})
 assert(#recorder.queue==1)
-assert(baseRow(recorder.queue[1]):match(',90,0%.125,1'..string.rep(',',50)..'\\n$'))
+assert(baseRow(recorder.queue[1]):match(',90,0%.125,1'..string.rep(',',54)..'\\n$'))
 local snapshot={modes={throttle='MANUAL'},effectiveModes={throttle='MANUAL'},
  inputs={valid=true,raw={prop_forward=0,prop_reverse=0}},cockpitControl={propulsionRequestPercent=0},
  thrust={request={manualDriveOutput={left=.2,right=.2}},manualAcceleration={
   targetAcceleration=0,measuredAcceleration=-.25,holdingSpeed=5,state='HOLDING',turnYawRate=.125}}}
 recorder:capture(snapshot,io,10.5,{})
-assert(baseRow(recorder.queue[2]):match(',MANUAL,MANUAL,0,0,0,0,%-0%.25,5,HOLDING,,,0%.125'..string.rep(',',38)..'\\n$'))
+assert(baseRow(recorder.queue[2]):match(',MANUAL,MANUAL,0,0,0,0,%-0%.25,5,HOLDING,,,0%.125'..string.rep(',',42)..'\\n$'))
 snapshot.inputs.valid=false
 snapshot.effectiveModes.throttle='SEL'
 snapshot.thrust.request={throttleReason='PRIMARY ENGINES IDLE'}
 recorder:capture(snapshot,io,11,{})
-assert(baseRow(recorder.queue[3]):match(',MANUAL,SEL,,,0'..string.rep(',',6)..'PRIMARY ENGINES IDLE'..string.rep(',',39)..'\\n$'))
+assert(baseRow(recorder.queue[3]):match(',MANUAL,SEL,,,0'..string.rep(',',6)..'PRIMARY ENGINES IDLE'..string.rep(',',43)..'\\n$'))
 snapshot.inputs={valid=true,raw={left_lift=0,right_lift=15}}
 snapshot.modes.lateral='SEL'
-snapshot.lateralControl={state='MOVING',offset=2,remaining=-.25,sidewaysSpeed=.125,referenceHeading=57}
+snapshot.lateralControl={state='MOVING',offset=2,remaining=-.25,sidewaysSpeed=.125,referenceHeading=57,
+ targetSpeed=.8,speedIntegral=.2,output=.6,stoppingDistance=4.2}
 snapshot.thrust.request={sideDemand=-.5,yawFeedbackDemand=.06,strafeYawFeedForward=.02}
 local flight={controls={lateral={positionTrace={rawX=10,rawZ=20,x=11,z=19,
  sampleAt=11,projectedAt=11.5,velocityAt=10.9,evaluatedAt=11.5,credited=-.25,travelled=2.25,turning=false}}}}
 recorder:capture(snapshot,io,11.5,flight)
-assert(baseRow(recorder.queue[4]):match(',SEL,MOVING,2,%-0%.25,0%.125,57,%-0%.5,0,15,0%.06,0%.02,,,,,,,,,,,,,,,,,10,20,11,19,11,11%.5,10%.9,11%.5,%-0%.25,2%.25,0\\n$'))
+assert(baseRow(recorder.queue[4]):match(',SEL,MOVING,2,%-0%.25,0%.125,57,%-0%.5,0%.8,0%.2,0%.6,4%.2,0,15,0%.06,0%.02,,,,,,,,,,,,,,,,,10,20,11,19,11,11%.5,10%.9,11%.5,%-0%.25,2%.25,0\\n$'))
 io.thrust.speedControl={brakeReleaseLossBps=4,coastThresholdBps=5,zeroCoast=true}
 io.thrust.primaryRundown={epoch=10000,magnitude=.3,rate=.08,direction=-1}
 io.thrust.controllers={['thrust-ls']={boot='boot-left',status={primaryRundownVersion=2,
@@ -3140,10 +3229,10 @@ class StrafeBalanceTests(unittest.TestCase):
 
 
     def test_strafe_settings_live_under_cockpit_inputs(self):
-        """The four cockpit strafe settings form the STRAFE SETTINGS group; page 2 keeps only the system buttons."""
+        """Cockpit strafe inputs and motion tuning share one settings group."""
         import re
         source = (project.ROOT / "source/core/avionics/flight.lua").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r'field\("STRAFE SETTINGS"', source)), 4)
+        self.assertEqual(len(re.findall(r'field\("STRAFE SETTINGS"', source)), 7)
         self.assertNotIn('field("LATERAL"', source)
         ui = (project.ROOT / "source/library/packages/navigation/ui.lua").read_text(encoding="utf-8")
         self.assertNotIn('entry.group=="LATERAL"', ui)

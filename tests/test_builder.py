@@ -406,8 +406,9 @@ end''')
     def test_payload_counts_and_capacity(self):
         self.assertEqual(len(self.manifest["core"]), 5)
         self.assertEqual(len(self.manifest["state"]), 3)
-        self.assertLess(self.report["minimumMediaCapacityBytes"], 4_000_000)
-        self.assertLess(self.report["corePayloadBytes"] + 65536, 4_000_000)
+        self.assertEqual(self.manifest["minimumComputerSpaceBytes"], 4_500_000)
+        self.assertLess(self.report["minimumMediaCapacityBytes"], 4_500_000)
+        self.assertLess(self.report["corePayloadBytes"] + 65536, 4_500_000)
         for role in bundled_builder.FOLDERS:
             self.assertEqual(self.report["bundling"][role]["after"], 3)
         for entry in self.manifest["library"]:

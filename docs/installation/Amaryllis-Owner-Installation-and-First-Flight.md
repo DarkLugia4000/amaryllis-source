@@ -35,8 +35,8 @@ the server administrator applies these settings.
 Edit existing keys and sections in place:
 
 ```toml
-computer_space_limit = 4000000
-floppy_space_limit = 4000000
+computer_space_limit = 4500000
+floppy_space_limit = 4500000
 
 [execution]
 computer_threads = 2
@@ -45,7 +45,7 @@ computer_threads = 2
 enabled = true
 ```
 
-- **Storage:** the values are bytes. Make sure each limit is at least 4,000,000
+- **Storage:** the values are bytes. Make sure each limit is at least 4,500,000
   bytes, preserving higher existing values. If a generated installer's README
   specifies a larger media requirement, use that value. Debug recordings need
   additional free disk space.
@@ -230,6 +230,15 @@ and hold rates, so use the configured values rather than assuming a fixed step.
 | Strafe SEL | Input changes a sideways offset; both inputs brake and return to manual strafe. |
 | Altitude | Up/down changes the retained altitude target, with configured tap and hold behavior. |
 
+Selected strafe requests up to **1 b/s** on long offsets, tapering toward the
+slow approach between 20 and 6 blocks remaining. Under **COCKPIT INPUTS > STRAFE
+SETTINGS**, **Selected strafe max b/s** changes this ceiling; **Strafe deceleration
+b/s^2** and **Strafe response delay s** control the stopping forecast. The shipped
+deceleration is 0.08 b/s^2 and response delay is 3 seconds. These are initial tuning
+values for the faster profile. Selected positioning can apply reverse thrust
+below the general strafe-brake minimum when its stopping budget reaches the target.
+Manual release braking, heading balance and the 100-block offset limit are unchanged.
+
 Levers act at their current positions after ordinary handovers. A held throttle
 can produce **THRUST NOT NEUTRAL**. Anchor release requires every lever to return
 to neutral before cockpit input acts again. See the
@@ -383,7 +392,7 @@ mechanical shutdown only after support and the software stop are established.
 Core updates through an update disk. The disk holds the new core programs and
 a backup of every core file the update replaces, about 3.7 MB for the current
 release, so ComputerCraft's `floppy_space_limit` must allow that (the Windows
-builder's ComputerCraft settings use 4000000). Core's own drive only needs room
+builder's ComputerCraft settings use 4500000). Core's own drive only needs room
 for one file at a time.
 
 Core's screens name a release by its version and the `main` commit it was

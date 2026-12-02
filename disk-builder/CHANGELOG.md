@@ -5,6 +5,19 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Selected strafe: add a configurable 1 b/s long-distance cruise, taper to the
+  slow approach, and forecast stopping distance with deceleration and response
+  delay. Increase bounded steady-speed correction, predict cruise-speed response
+  and permit necessary position braking below the general coast threshold.
+  Add three STRAFE SETTINGS controls and schema-12 recording fields for target
+  speed, speed integral, output and stopping distance. Manual release and yaw
+  mixing retain their behavior.
+
+- ComputerCraft storage: raise the supported computer and floppy disk capacity
+  baseline to 4,500,000 bytes (4.5 MB). The settings helper, generated installation
+  instructions, release metadata and capacity checks use the new baseline.
+  Existing higher configured limits are preserved.
+
 - Navigator: during systems launch the header reads SYS LAUNCHING and the
   status line LAUNCH PHASE: <step> (PROBING, VERIFYING, OPENING STEAM VENTS,
   STATIC INFLATION, CAPTURING PITCH ZERO, ACQUIRING SEL ALT) until core

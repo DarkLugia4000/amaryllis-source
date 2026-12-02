@@ -178,7 +178,8 @@ function Storage.validateConfig(config)
         end
         for key,bounds in pairs({lateral_strength_percent={5,100},lateral_offset_step_blocks={.1,10},
             lateral_hold_delay_seconds={.1,3},lateral_adjustment_blocks_per_second={.1,10},
-            lateral_brake_minimum_speed={0,10}}) do
+            lateral_brake_minimum_speed={0,10},lateral_selected_speed={.1,2},
+            lateral_deceleration={.01,1},lateral_response_seconds={0,10}}) do
             if cockpit[key]~=nil and (not finite(cockpit[key]) or cockpit[key]<bounds[1] or cockpit[key]>bounds[2]) then
                 return false,"cockpit."..key.." is outside its documented bounds"
             end

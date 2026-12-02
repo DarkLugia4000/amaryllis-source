@@ -78,8 +78,8 @@ the Windows updater (from the build's `web/` folder) install them; a disk instal
 skips them. Core's pixel install screen, `/installer/progress_pixels.lua`, is
 one: cores installed from a disk draw the install screen in text.
 
-Use the exact floppy disk capacity in the generated README. Current media is
-approximately 3.3 MB; supported computer capacity is at least 4,000,000 bytes.
+Computer and floppy disk capacities must each be at least 4,500,000 bytes.
+Use a larger floppy disk capacity if the generated README requires it.
 The settings utility applies storage changes separately.
 
 Failed builds remain labelled `Amaryllis-INCOMPLETE-...`. Use the completed build
@@ -283,7 +283,7 @@ execution.computer_threads
 http.enabled
 ```
 
-Capacity changes only increase limits and require at least 4,000,000 bytes.
+Capacity changes only increase limits and require at least 4,500,000 bytes.
 Use the larger requirement from the generated installer README. The worker
 selector supports 1-64. Applying the settings enables ComputerCraft HTTP and
 keeps the existing HTTP rules. Unrelated settings, comments and line endings are preserved.
