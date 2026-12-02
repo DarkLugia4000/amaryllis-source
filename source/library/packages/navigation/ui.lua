@@ -32,10 +32,27 @@ local function vessel(s,key)
     local v=s.vessel or {}
     return live(s) and v.valid~=false and (v.validFields or {})[key]~=false and v[key..'Valid']~=false and v[key] or nil
 end
+-- Summary: Name the startup step while systems launch, or nil once launch is complete.
+-- Launch runs from systems start (PROBING, VERIFYING, OPENING STEAM VENTS, STATIC
+-- INFLATION, CAPTURING PITCH ZERO, ACQUIRING SEL ALT) until core captures the
+-- hover baseline and reports phase READY. Reads systemsStartup.displayPhase;
+-- core also reports READY there during MAIN_LIFT after the pilot changes the
+-- selected altitude, which this names ACQUIRING SEL ALT. A systems restart
+-- (phase RESTARTING) and stopped systems return nil.
+local function launchStep(system)
+    if system.active~=true or system.phase=='READY' or system.phase=='RESTARTING' then return nil end
+    local step=system.displayPhase
+    if step==nil or step=='READY' then
+        step=system.phase=='MAIN_LIFT' and 'ACQUIRING SEL ALT' or system.phase or 'STARTING'
+    end
+    return (tostring(step):gsub('_',' '))
+end
 -- Summary: Select the first current issue for the common message line.
 -- Reads receipt validity, assembly, emergency, fleet and fault state to choose one current status message.
--- With nothing to report it returns SYSTEMS NORMAL while systems run (systemsStartup.active)
--- and an empty message while they are stopped.
+-- With nothing to report it describes the systems: LAUNCH PHASE: <step> during launch,
+-- SYSTEMS RESTARTING during a restart, SYSTEMS NORMAL once airborne and holding altitude
+-- (phase READY), and an empty message while systems are stopped. The third result is true
+-- for these system-state lines, which the ISSUES list shows only in place of an empty list.
 local function issue(r,s)
     if not live(s) then return 'WAITING FOR FRESH CORE STATUS','yellow' end
     if disassembled(s) then return 'VESSEL DISASSEMBLED','red' end
@@ -57,8 +74,11 @@ local function issue(r,s)
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     local systems=s.systemsStartup or {}
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
-    if systems.active~=true then return '','green' end
-    return 'SYSTEMS NORMAL','green'
+    if systems.active~=true then return '','green',true end
+    local step=launchStep(systems)
+    if step then return 'LAUNCH PHASE: '..step,'yellow',true end
+    if systems.phase=='RESTARTING' then return 'SYSTEMS RESTARTING','yellow',true end
+    return 'SYSTEMS NORMAL','green',true
 end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
 -- Stop, cancellation and the emergency kill remain available during fleet faults.
@@ -129,6 +149,7 @@ function UI:header(f,s)
     elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ALIGN');tone='purple'
     elseif (s.emergencyLift or {}).latched then status='KILL ARMED';tone='red'
     elseif system.active and system.phase=='READY' then status='SYSTEMS ONLINE';tone='green'
+    elseif launchStep(system) then status='SYS LAUNCHING';tone='yellow'
     elseif system.active then status='SYS '..tostring(system.displayPhase or system.phase or 'STARTING');tone='yellow'
     else status='SYSTEMS OFF';tone='gray' end
     f:text(329-math.min(#status*6-1,statusWidth),6,status,tone,1,statusWidth)
@@ -985,12 +1006,13 @@ function UI:settings(f,s)
         end
     elseif sub=='ISSUES' then
         local faults=copy(s.faults or {})
-        local current=issue(self,s)
-        if current~='SYSTEMS NORMAL' and current~='' then table.insert(faults,1,current) end
+        local current,currentTone,systemState=issue(self,s)
+        if not systemState then table.insert(faults,1,current) end
         local offset=self:settingsPager(f,#faults,8)
-        -- An empty list reads SYSTEMS NORMAL while systems run and stays blank while they are stopped.
-        local empty=current=='SYSTEMS NORMAL' and 'SYSTEMS NORMAL' or ''
-        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and empty or ''),#faults>0 and 'yellow' or 'green',1,330) end
+        -- An empty list shows the system-state line: SYSTEMS NORMAL, the launch
+        -- phase, SYSTEMS RESTARTING, or nothing while systems are stopped.
+        local empty=systemState and current or ''
+        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and empty or ''),#faults>0 and 'yellow' or currentTone,1,330) end
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)

@@ -1342,6 +1342,34 @@ s.faults={'CHAMBER FL OFFLINE'}
 assert(ui:draw(s));assert(hasText('CHAMBER FL OFFLINE'))
 """)
 
+    def test_launch_shows_its_phase_until_core_reports_ready(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+local function shows(system,line,header)
+ s.systemsStartup=system
+ assert(ui:draw(s))
+ assert(hasText(line),line)
+ assert(hasText(header),header)
+end
+shows({active=true,phase='PROBING',displayPhase='PROBING'},'LAUNCH PHASE: PROBING','SYS LAUNCHING')
+shows({active=true,phase='VENT_IGNITION',displayPhase='OPENING STEAM VENTS'},'LAUNCH PHASE: OPENING STEAM VENTS','SYS LAUNCHING')
+shows({active=true,phase='MAIN_LIFT',displayPhase='STATIC INFLATION'},'LAUNCH PHASE: STATIC INFLATION','SYS LAUNCHING')
+shows({active=true,phase='LAUNCH',displayPhase='CAPTURING PITCH ZERO'},'LAUNCH PHASE: CAPTURING PITCH ZERO','SYS LAUNCHING')
+-- Core reports displayPhase READY during MAIN_LIFT once the pilot changes the selected altitude.
+shows({active=true,phase='MAIN_LIFT',displayPhase='READY'},'LAUNCH PHASE: ACQUIRING SEL ALT','SYS LAUNCHING')
+assert(not hasText('SYSTEMS NORMAL') and not hasText('SYSTEMS ONLINE'))
+shows({active=true,phase='RESTARTING'},'SYSTEMS RESTARTING','SYS RESTARTING')
+shows({active=true,phase='READY',displayPhase='READY'},'SYSTEMS NORMAL','SYSTEMS ONLINE')
+assert(not hasText('LAUNCH PHASE'))
+-- The ISSUES list shows the launch phase only in place of an empty list.
+s.systemsStartup={active=true,phase='MAIN_LIFT',displayPhase='STATIC INFLATION'}
+ui.page='SETTINGS';ui.settingsView='ISSUES';assert(ui:draw(s))
+assert(hasText('LAUNCH PHASE: STATIC INFLATION'))
+-- A fault replaces it on the status line and the list holds only the fault.
+s.faults={'CHAMBER FL OFFLINE'};assert(ui:draw(s))
+assert(hasText('CHAMBER FL OFFLINE') and not hasText('LAUNCH PHASE'))
+""")
+
     def test_route_page_holds_forced_stops(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'NAV')

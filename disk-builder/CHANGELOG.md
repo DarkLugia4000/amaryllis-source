@@ -5,6 +5,14 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Navigator: during systems launch the header reads SYS LAUNCHING and the
+  status line LAUNCH PHASE: <step> (PROBING, VERIFYING, OPENING STEAM VENTS,
+  STATIC INFLATION, CAPTURING PITCH ZERO, ACQUIRING SEL ALT) until core
+  captures the hover baseline (phase READY); then SYSTEMS ONLINE and SYSTEMS
+  NORMAL. A systems restart reads SYSTEMS RESTARTING. Faults and other
+  messages still take the status line first; the ISSUES list shows these
+  system-state lines only in place of an empty list.
+
 - Navigator: with nothing to report, the status line reads SYSTEMS NORMAL only
   while systems run (systemsStartup.active) and is blank while they are
   stopped; faults and other messages still show. The ISSUES list's empty row
