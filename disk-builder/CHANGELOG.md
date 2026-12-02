@@ -5,6 +5,26 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Updater: endpoint configs stored with the earlier lateral sides
+  (`lateral-<quad>-p` on the left network, `-s` on the right) are moved to
+  the current sides, with their binding fingerprint, before the merge with
+  the release defaults. The merge keeps stored values, so the first update to
+  the new sides left thrust-rb's stored bindings in place, and its validator
+  reported LATERAL NETWORK SIDE INVALID FOR lateral-rb-p. Pairs already on
+  the current sides and the other stored settings stay as stored.
+
+- Lateral thrusters: each drive name now matches its thruster's side.
+  `lateral-<quad>-p` is the port thruster and is bound to its thrust
+  computer's right network; `lateral-<quad>-s` is the starboard thruster on
+  the left network. The thrust and chamber package configs, their binding
+  fingerprints and the thrust validator carry the new sides, and core's mixer
+  sends positive output (a push toward port) to `-s`. Thruster behaviour in
+  flight is unchanged; the navigator's LATERAL DRIVES P and S columns now read
+  the port and starboard thrusters. In flight a left turn ran FL's starboard
+  thruster while the navigator labelled it P. Thrust computers need the new
+  package: a computer still holding the earlier config reverses the lateral
+  thrusters against this core.
+
 - Navigator: the status line, the empty faults list and the maintenance status
   row read SYSTEMS NORMAL (formerly STATUS CLEAR) when nothing is reported.
 

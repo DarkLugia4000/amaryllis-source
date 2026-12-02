@@ -3089,12 +3089,32 @@ class StrafeBalanceTests(unittest.TestCase):
         self.run_lua(r"""
             local equal=Thrust.mixLateral(1,0,Thrust.balanceStrafe(mixer(),100))
             local reduced=Thrust.mixLateral(1,0,Thrust.balanceStrafe(mixer(),60))
-            assert(near(equal['lateral-lb-s'],1) and near(equal['lateral-rb-s'],1))
-            assert(near(reduced['lateral-lb-s'],0.6) and near(reduced['lateral-rb-s'],0.6))
-            for _,drive in ipairs({'lateral-ls-s','lateral-rs-s'}) do
+            assert(near(equal['lateral-lb-p'],1) and near(equal['lateral-rb-p'],1))
+            assert(near(reduced['lateral-lb-p'],0.6) and near(reduced['lateral-rb-p'],0.6))
+            for _,drive in ipairs({'lateral-ls-p','lateral-rs-p'}) do
                 assert(near(reduced[drive],1),drive)
             end
         """)
+
+    def test_left_turn_runs_the_front_left_starboard_thruster(self):
+        self.run_lua(r"""
+            local out=Thrust.mixLateral(0,-1,mixer())
+            assert(near(out['lateral-lb-s'],1) and out['lateral-lb-p']==0)
+            assert(near(out['lateral-rs-p'],1) and out['lateral-rs-s']==0)
+            local right=Thrust.mixLateral(0,1,mixer())
+            assert(near(right['lateral-lb-p'],1) and right['lateral-lb-s']==0)
+        """)
+
+    def test_packages_wire_port_thrusters_right_and_starboard_thrusters_left(self):
+        packages = ROOT / "source/library/packages"
+        for folder in ("thrust/lb", "thrust/rb", "thrust/ls", "thrust/rs",
+                       "chamber/fl", "chamber/fr", "chamber/bl", "chamber/br"):
+            config = json.loads((packages / folder / "config.json").read_text(encoding="utf-8"))
+            lateral = {name: binding for name, binding in config["bindings"].items() if name.startswith("lateral-")}
+            self.assertEqual(len(lateral), 2, folder)
+            for name, binding in lateral.items():
+                self.assertEqual(binding["networkSide"], "right" if name.endswith("-p") else "left", folder + " " + name)
+                self.assertIn(name + "=@" + binding["networkSide"], config["bindingFingerprint"], folder)
 
     def test_invalid_input_returns_the_mixer_unchanged(self):
         self.run_lua(r"""

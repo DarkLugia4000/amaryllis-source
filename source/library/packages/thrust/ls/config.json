@@ -1,11 +1,11 @@
 {
-  "bindingFingerprint": "thrust-ls|lateral-ls-p=@left|lateral-ls-s=@right|primary-left=@back",
+  "bindingFingerprint": "thrust-ls|lateral-ls-p=@right|lateral-ls-s=@left|primary-left=@back",
   "bindings": {
     "lateral-ls-p": {
-      "networkSide": "left"
+      "networkSide": "right"
     },
     "lateral-ls-s": {
-      "networkSide": "right"
+      "networkSide": "left"
     },
     "primary-left": {
       "networkSide": "back"

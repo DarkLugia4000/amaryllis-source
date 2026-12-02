@@ -20,8 +20,10 @@ Every chamber coordinator uses its back gas network: 32 steam vents, one trim
 burner, and the gas activation Redstone Link Bridge. Corner altitude sensors
 are no longer expected on the gas network. Existing steam/trim frequencies stay.
 
-Each dedicated thrust controller uses left for port lateral, right for starboard
-lateral, and back for its corner altitude sensor. The two stern controllers also
+Each dedicated thrust controller uses right for its port lateral thruster
+(`lateral-<quad>-p`), left for its starboard lateral thruster (`lateral-<quad>-s`),
+and back for its corner altitude sensor. The drive names identify thrusters;
+the thrust controller computers carry the `thrust-<quad>` roles. The two stern controllers also
 have their primary transmission and dedicated reversal link bridge on back.
 Left primary reversal remains comparator/hopper; right remains
 comparator/observer. Transmission input remains 256 RPM.

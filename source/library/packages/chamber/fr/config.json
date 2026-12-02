@@ -46,7 +46,7 @@
   "tuningEnabled": true,
   "enabled": true,
   "bindingsVerified": true,
-  "bindingFingerprint": "thrust-rb|lateral-rb-p=@left|lateral-rb-s=@right",
+  "bindingFingerprint": "thrust-rb|lateral-rb-p=@right|lateral-rb-s=@left",
   "maxCommandTtlSeconds": 1.0,
   "readbackStaleSeconds": 1.0,
   "controlIntervalSeconds": 0.1,
@@ -62,10 +62,10 @@
   },
   "bindings": {
     "lateral-rb-p": {
-      "networkSide": "left"
+      "networkSide": "right"
     },
     "lateral-rb-s": {
-      "networkSide": "right"
+      "networkSide": "left"
     }
   },
   "commissionZeroOnStartup": false,

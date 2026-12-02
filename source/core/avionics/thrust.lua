@@ -6,6 +6,10 @@ local PropulsionModel = require("avionics.propulsion_model")
 local Thrust = {}
 local CONTROLLERS = {"thrust-lb", "thrust-rb", "thrust-ls", "thrust-rs"}
 local UNITS = {"primary-left", "primary-right"}
+-- Each drive name identifies one thruster, and the thrust computer that runs
+-- it is listed in CONTROLLER_DRIVES. "lateral-<quad>-p" is the port-side
+-- thruster of quadrant lb, rb, ls or rs, and "lateral-<quad>-s" is its
+-- starboard-side thruster.
 local DRIVES = {"primary-left", "primary-right", "lateral-lb-p", "lateral-lb-s",
     "lateral-rb-p", "lateral-rb-s", "lateral-ls-p", "lateral-ls-s", "lateral-rs-p", "lateral-rs-s"}
 local CONTROLLER_DRIVES = {
@@ -671,8 +675,12 @@ function Thrust.mixLateral(sideDemand,yawDemand,mixer)
         local signed=c.side_gain*c.side_sign*sideDemand-c.yaw_gain*YAW_SIGN[quad]*yawDemand
         if math.abs(signed)>1 then saturated=true end
         signed=clamp(signed,-1,1)
-        if signed>0 then outputs["lateral-"..quad.."-p"]=signed
-        elseif signed<0 then outputs["lateral-"..quad.."-s"]=-signed end
+        -- A thruster pushes its quadrant away from its own side. Positive
+        -- output pushes the quadrant toward port, so it runs the starboard
+        -- thruster (-s); negative output pushes toward starboard and runs the
+        -- port thruster (-p). A left turn therefore runs FL's starboard thruster.
+        if signed>0 then outputs["lateral-"..quad.."-s"]=signed
+        elseif signed<0 then outputs["lateral-"..quad.."-p"]=-signed end
     end
     return outputs,saturated
 end

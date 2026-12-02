@@ -387,7 +387,10 @@ function Support.new(Thrust, Hardware, runtime)
             if definition.commissionModeOnCommand ~= nil then
                 return false, "MODE COMMISSIONING IS MANUAL; REMOVE commissionModeOnCommand"
             end
-            local expectedSide = drive:match("%-p$") and "left" or drive:match("%-s$") and "right"
+            -- On Amaryllis each thrust computer's right network reaches the
+            -- port thruster (-p) and its left network reaches the starboard
+            -- thruster (-s), as observed in flight.
+            local expectedSide = drive:match("%-p$") and "right" or drive:match("%-s$") and "left"
             if expectedSide and binding.networkSide ~= expectedSide then return false, "LATERAL NETWORK SIDE INVALID FOR " .. drive end
             if drive:match("^primary%-") and ((config.coordinatorRole and binding.networkSide~="back") or
                 (not config.coordinatorRole and binding.peripheral~="top")) then return false, "PRIMARY TRANSMISSION ROUTE INVALID FOR " .. drive end

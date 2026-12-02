@@ -8,7 +8,7 @@
   "statusIntervalSeconds": 0.5,
   "enabled": true,
   "bindingsVerified": true,
-  "bindingFingerprint": "thrust-rb|lateral-rb-p=@left|lateral-rb-s=@right",
+  "bindingFingerprint": "thrust-rb|lateral-rb-p=@right|lateral-rb-s=@left",
   "maxCommandTtlSeconds": 1,
   "readbackStaleSeconds": 1,
   "controlIntervalSeconds": 0.1,
@@ -24,10 +24,10 @@
   },
   "bindings": {
     "lateral-rb-p": {
-      "networkSide": "left"
+      "networkSide": "right"
     },
     "lateral-rb-s": {
-      "networkSide": "right"
+      "networkSide": "left"
     }
   },
   "networks": {
