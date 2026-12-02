@@ -256,7 +256,7 @@
       "path": "update-recovery.lua"
     },
     {
-      "adler32": "F7DEE619",
+      "adler32": "5258E393",
       "bytes": 12889,
       "path": "release.json"
     },
@@ -266,6 +266,6 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-64bfced68ba4",
+  "releaseId": "amaryllis-606306837561",
   "schemaVersion": 1
 }
