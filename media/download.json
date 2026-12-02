@@ -56,11 +56,6 @@
       "path": "objects/32edec109c45e9c8b35554aad7d9b2cf37ec03da4b61f4670983a900e8ed2a8b"
     },
     {
-      "adler32": "9308C2EE",
-      "bytes": 272606,
-      "path": "objects/399fe5e2fd7ba4c43e823330cae0bd77dc956bf44df7422674b80acd7a8885d1"
-    },
-    {
       "adler32": "DA336FD2",
       "bytes": 309,
       "path": "objects/3bb8e6c0206d9e5142f3419533ec8c0fe5aa7950b28c79cf490e34321693b302"
@@ -101,6 +96,11 @@
       "path": "objects/525e5622c8514f6a999ccb6f27b08995360c98e6d5aa50b74bc2f2042fef892d"
     },
     {
+      "adler32": "863D8089",
+      "bytes": 273225,
+      "path": "objects/5d9980e721348865a78b89b46192f5231da5a55df2aaa4c2ea732043a8045cb6"
+    },
+    {
       "adler32": "47E00B55",
       "bytes": 1837,
       "path": "objects/5ebd7fd34cce88c6c1325391857df1b04b9dd9983a66e80f5ad2fc4a06c8536f"
@@ -134,11 +134,6 @@
       "adler32": "752B14E3",
       "bytes": 87,
       "path": "objects/830ad34c820a170ddb6653a9eee9355f539b2c2179623991c593f28146da34e0"
-    },
-    {
-      "adler32": "71A5F11E",
-      "bytes": 9832,
-      "path": "objects/85968bee559cd13a8d130d5ea11e4440dd68d7dd1f135656575988a3021c3c10"
     },
     {
       "adler32": "62394B3E",
@@ -191,6 +186,11 @@
       "path": "objects/bbca76d9560245fc676ac7fe710c3a9e8319d511e5779f8ec2ec5b03806fe65d"
     },
     {
+      "adler32": "B307EF53",
+      "bytes": 9832,
+      "path": "objects/cda4a866b7039e64a50245285206f7dddda94dac1cf1a50e561887ab9f2bb4a4"
+    },
+    {
       "adler32": "40CFE8D4",
       "bytes": 771,
       "path": "objects/d2788c684626ba749db254a39afef097d720ff7f0bb8a25937f02c1bea2de52a"
@@ -231,7 +231,7 @@
       "path": "objects/f9755509227d5a71e66b8345450cb59edafbc88084ea3334bcdec9925322814b"
     },
     {
-      "adler32": "71A5F11E",
+      "adler32": "B307EF53",
       "bytes": 9832,
       "path": "library.json"
     },
@@ -256,7 +256,7 @@
       "path": "update-recovery.lua"
     },
     {
-      "adler32": "B9ADE918",
+      "adler32": "DB99E86D",
       "bytes": 12889,
       "path": "release.json"
     },
@@ -266,6 +266,6 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-6e46fc299b4b",
+  "releaseId": "amaryllis-6b55afc2f36a",
   "schemaVersion": 1
 }
