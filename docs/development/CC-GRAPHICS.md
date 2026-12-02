@@ -109,6 +109,28 @@ Kill Lift opens a ten-second confirmation and changes to Disarm Kill while latch
 Recover Lift is absent from the new interface. Core retains the existing command
 validation, acknowledged request transport and actuator authority.
 
+## Core's first-boot installation screen
+
+Core's package installer screen (`disk-builder/assets/install-screen.lua`,
+installed as `/installer/progress.lua`) draws on core's own terminal during first
+boot. Its pixel renderer is the separate web-only file
+`disk-builder/assets/install-pixels.lua` (`/installer/progress_pixels.lua`):
+web installs and core's web update write it, disk installs leave it out and draw
+in text. When that file is installed and the native terminal offers `setGraphicsMode` and `drawPixels` and holds
+at least 306 by 171 pixels (core's 51 by 19 terminal), it uses mode 1 with the
+navigator's 5-by-7 font, scaled by whole steps and centred; otherwise, and in the
+installer's multishell tab, it draws the same content in text. A failed or
+undersized pixel draw returns the terminal to text mode and continues in text.
+
+The pixel layout: title and core ID; the installed count at double size with
+elapsed time; one segment per computer coloured by its state (a sending computer's
+segment fills with its percent); the computer being served with its file, a
+transfer bar and KiB; a two-column table of the 14 package computers with a state
+square, ID, role and state (DONE, WAIT, CHECK, OFFER, a send percent, VERIFY,
+FAULT, NO REPLY, NO ID); and the S skip key with the state reader note. The skip
+confirmation is a yellow-outlined box listing unfinished computers with the Y and
+N keys. IDs show as plain numbers because the font has no `#` glyph.
+
 ## Requirements and installation
 
 Install [CC: Graphics](https://modrinth.com/mod/cc-graphics/) for Minecraft

@@ -198,6 +198,9 @@ class ProjectReleaseTests(unittest.TestCase):
         self.assertEqual(u.current(plan), plan.after)
         self.assertEqual((core / "fleet.json").read_bytes(), u.encode(self.registry))
         self.assertIn(marker, (core / "avionics/main.lua").read_bytes())
+        # The build's web folder supplies the web-only pixel install screen.
+        self.assertEqual((core / "installer/progress_pixels.lua").read_bytes(),
+                         (project.HOME / "assets/install-pixels.lua").read_bytes())
         cfg = json.loads((core / "avionics/config.json").read_bytes())
         self.assertEqual(cfg["ownerPID"], {"gain": 0.731})
         self.assertTrue(cfg["thrust"]["enabled"])

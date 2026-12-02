@@ -1016,7 +1016,8 @@ PURPOSES.update({
  "/avionics/identity_watch.lua":"Identity advisory | Bounded observations of competing registered claims.",
  "/avionics/display_payload.lua":"Display transport | Compact cached fields for heading instruments.",
  "/installer/server.lua":"Package service | Trusted removable-media offers and acknowledged transfer.",
- "/installer/progress.lua":"Installation progress | Cached per-role state and terminal frames.",
+ "/installer/progress.lua":"Installation progress | Per-role package state drawn in pixels or text.",
+ "/installer/first_boot.lua":"First boot | Package installation before flight software on core's first start.",
  "/installer/media.lua":"Package media | Matching release discovery and verified object reads.",
  "/installer/bundle_cache.lua":"Package cache | Verified source-object lookup by fingerprint.",
  "/startup.lua":"Boot entry | Load the installed console and role application environment.",
@@ -1565,4 +1566,16 @@ SUMMARIES.update({
 SHORT_SUMMARIES.update({
     '/avionics/propulsion_model.lua#M.thrustStep': 'Advance bearing thrust toward the steady value for an output over h seconds.',
     '/avionics/propulsion_model.lua#M.project': 'Project a bearing thrust reading to now, assuming the output held since it was read.',
+})
+
+SUMMARIES.update({
+ '/installer/first_boot.lua#M.pending': 'Report whether this start runs the first-boot installation: the marker exists and no core update record is open.',
+ '/installer/first_boot.lua#M.finish': 'Remove the first-boot marker so the next start is a normal boot.',
+ '/installer/first_boot.lua#copyComputers': "Copy the fleet's computer entries into a new table of role IDs and labels.",
+ '/installer/first_boot.lua#coreIO': "Build core's network identity (session, registry, modems) from its config and /fleet.json.",
+ '/installer/first_boot.lua#loadModule': 'Load a module file that returns its table.',
+ '/installer/first_boot.lua#M.run': "Install every computer's package with the first-boot screen, then remove the marker and restart core.",
+ '/installer/first_boot.lua#installerTask': 'Run the package installer until the screen task finishes, restarting it 2 s after it stops.',
+ '/installer/first_boot.lua#registryTask': 'Answer registry requests from assigned computers and broadcast the fleet registry every 5 s.',
+ '/installer/first_boot.lua#screenTask': 'Redraw every 0.5 s, handle the S, Y and N keys and count down once every package is installed.',
 })

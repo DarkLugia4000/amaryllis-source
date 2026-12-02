@@ -5,6 +5,31 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- First boot installation: importing the fleet's assignments writes
+  /installer/first-boot.json. Core's next plain start (/startup.lua) runs
+  /installer/first_boot.lua before the console: core answers registry
+  requests and runs the package installer full screen while flight software
+  waits. Every computer's row shows CHECK, OFFER, a send percent, VERIFY,
+  DONE, FAULT or NO REPLY (no contact for 30 s while nothing else installs).
+  When all 14 packages are DONE, core counts down 3 seconds, removes the
+  marker and restarts into normal boot. S opens a skip confirmation listing
+  the unfinished computers; Y removes the marker and restarts (the
+  background installer finishes them), N returns to the table. A start with an
+  open core update transaction, a failure to run (the marker is then removed)
+  and resetting the installation all lead to normal boot.
+- Install screen: core-progress.lua is replaced by install-screen.lua
+  (/installer/progress.lua), used on first boot and in the installer tab.
+  It draws in text everywhere and in CC: Graphics pixels on first boot through
+  the web-only install-pixels.lua (/installer/progress_pixels.lua): a
+  306 x 171 canvas with the navigator's 5 x 7 font, scaled by whole steps.
+- Web-only files: release.json lists webOnly core files and download.json
+  lists web-only files under "web"; the builder writes them to web/ beside
+  media/ and the release workflow publishes them under media/. Installer
+  disks (media/ copies and download.lua fills) leave out update-recovery.lua
+  and the pixel file; web setup, core's web update and the Windows updater
+  install the pixel file, and a disk install skips it. The installer disk
+  needs 3,966,230 bytes (4,028,456 with these files on it).
+
 - Updater: endpoint configs stored with the earlier lateral sides
   (`lateral-<quad>-p` on the left network, `-s` on the right) are moved to
   the current sides, with their binding fingerprint, before the merge with

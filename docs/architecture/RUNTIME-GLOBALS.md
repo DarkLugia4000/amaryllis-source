@@ -18,7 +18,7 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 | `__amaryllisCapturedPrinters` | Console | none | none (held to keep printer captures alive) | Console session. Replaced. |
 | `__amaryllisDiagnosticTabLaunched` | Console | none | Console (launch guard) | Computer boot. Never cleared, so the diagnostic tab opens once per boot. |
 | `__amaryllisCloseDiagnostic` | `diagnostics.lua` (core and package copies) | none | diagnostics shutdown | Diagnostic socket session. Replaced. |
-| `__amaryllisFleetRegistry` | Console or `auxiliary-startup.lua` asset when a core session is accepted; core `main.lua` on start | none | installer, setup, `server.lua`, diagnostics, `chamber_link.lua`, heading and navigator packages | Core session. Cleared when a session is retired. |
+| `__amaryllisFleetRegistry` | Console or `auxiliary-startup.lua` asset when a core session is accepted; core `main.lua` on start; `installer/first_boot.lua` during first boot | none | installer, setup, `server.lua`, diagnostics, `chamber_link.lua`, heading and navigator packages | Core session. Cleared when a session is retired. |
 | `__amaryllisCoreLink` | Auxiliary console after a validated registry reply; state after a validated wired context | none | console reachability status | Incoming core traffic. Expires after ten seconds and is replaced on recovery. |
 | `__amaryllisCoreConnectionState` | Shared console module | none | console status and chamber child-link presentation | Console session. Reports CONNECTED or CORE UNREACHABLE for auxiliaries; core is exempt. |
 | `__amaryllisIdentity` | Same acceptance paths as the fleet registry; core `main.lua`; `state_reader.lua` | Console fresh-install path | diagnostics | Core session for auxiliaries; boot for core and state. Cleared with the fleet registry. |
@@ -27,7 +27,7 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 | `__amaryllisPagedConsole` | Console or `panel-console.lua` asset | none | `main.lua` | Computer boot. Set once, never cleared. |
 | `__amaryllisPanelOwner` | `panel-console.lua` asset | none | Console (focus an existing panel) | Panel session. Replaced. |
 | `__amaryllisPanelView` | `panel-console.lua` asset | none | none outside the panel | Panel session. Replaced. |
-| `__amaryllisInstallerProgress` | `core-progress.lua` asset | none | `panel-console.lua` asset | Installer run. Replaced. |
+| `__amaryllisInstallerProgress` | `install-screen.lua` asset | none | `panel-console.lua` asset | Installer run. Replaced. |
 | `__amaryllisInstallerProbe` | `installer/server.lua` | none | diagnostics | Installer session. Replaced. |
 | `__amaryllisCoreMonitorOwner` | Core `main.lua` monitor | none | Core monitor (single-owner guard) | Monitor session. Cleared when the monitor stops. |
 | `__amaryllisRemoteAP` | Core `main.lua` | none | consoles, `remote_install.lua` | Core session. Replaced. |
@@ -44,5 +44,5 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 
 ## Notes for changes
 
-- `panel-console.lua`, `auxiliary-startup.lua`, `core-progress.lua`, `installer.lua` and `setup.lua` are hash-locked builder assets, also present on installed media. A rename here must keep the old name working for those files.
+- `panel-console.lua`, `auxiliary-startup.lua`, `install-screen.lua`, `installer.lua` and `setup.lua` are hash-locked builder assets, also present on installed media. A rename here must keep the old name working for those files.
 - Several values are written by both the core console and the package console. Those two consoles are one source: the core copy is generated from `packages/common/console.lua` during collection, and the build rejects a core copy that differs.

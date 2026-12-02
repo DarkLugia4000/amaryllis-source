@@ -20,7 +20,7 @@ use synthetic computer assignments under .cache/fixtures, enabling tests to be r
 The maintained software is this repository. Edit Lua under `source/core/` and
 `source/library/`; shipped hover/level defaults live under `source/calibration/`.
 Five shared installer and console modules have one editing location in the builder's `assets/` folder:
-`core-progress.lua`, `core-media.lua`, `identity-watch.lua`, `panel-console.lua`
+`install-screen.lua`, `core-media.lua`, `identity-watch.lua`, `panel-console.lua`
 and `remote-panel.lua`. Their installed paths are mapped by `source/baseline.json`.
 The migration fingerprints in that file are historical reference values.
 

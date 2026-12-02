@@ -375,7 +375,7 @@ def collect(core, include_learning=True, log=lambda s: None):
         notes.append("Saved learning was intentionally excluded.")
     assets_manifest = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
     assets = {}
-    for name in ("setup.lua", "startup.lua", "auxiliary-startup.lua", "bootstrap-launcher.lua", "installer.lua", "core-progress.lua", "core-media.lua", "runtime-loader.lua", "panel-console.lua", "remote-panel.lua", "disk-download.lua", "web-setup.lua", "update-recovery.lua", "pastebin-loader.lua"):
+    for name in ("setup.lua", "startup.lua", "auxiliary-startup.lua", "bootstrap-launcher.lua", "installer.lua", "install-screen.lua", "core-media.lua", "runtime-loader.lua", "panel-console.lua", "remote-panel.lua", "disk-download.lua", "web-setup.lua", "update-recovery.lua", "pastebin-loader.lua", "install-pixels.lua"):
         data = (HOME / "assets" / name).read_bytes()
         require(sha(data) == assets_manifest.get(name), f"Builder support file changed or is damaged: {name}. Restore the utility's assets folder.")
         assets[name] = data
@@ -383,7 +383,7 @@ def collect(core, include_learning=True, log=lambda s: None):
     require(b'"/installer/progress.lua"' in server and b"deps.progress:setFleet(fleet,ROLE_FILES)" in server and
             b"deps.progress:update(status)" in server and b"deps.progress:draw(status)" in server,
             "Core installer does not expose the supported progress interface. Update the builder for this installer version.")
-    payload["/installer/progress.lua"] = assets["core-progress.lua"]
+    payload["/installer/progress.lua"] = assets["install-screen.lua"]
     payload["/installer/media.lua"] = assets["core-media.lua"]
     package_library = {p: payload.pop(p) for p in list(payload) if p.startswith("/packages/")}
     library_notes,_ = source_notes.annotate(package_library)
@@ -530,17 +530,48 @@ def installer_readme(manifest, report):
 # order: objects first, the installer and manifests next, startup.lua last, so a
 # disk boots only from a complete download. The index lists neither itself nor
 # loader.lua, whose repository the release workflow fills in after the build.
-DOWNLOAD_LAST = ("library.json", "setup.lua", "download.lua", "web-setup.lua", "update-recovery.lua", "release.json", "startup.lua")
+DOWNLOAD_LAST = ("library.json", "setup.lua", "download.lua", "web-setup.lua", "release.json", "startup.lua")
+# Web-only files, built into the "web" folder beside media/: only core's web
+# update uses them, so installer disks (a copy of media/, or a disk filled by
+# download.lua from download.json's "files") leave them out. The release
+# workflow publishes them into the web release's media/ folder. web-setup.lua
+# stays in "files": state readers installed from earlier releases look it up
+# there when core asks them to update.
+WEB_FILES = ("update-recovery.lua",)
+# Core files a web install or web update writes when the web release has them;
+# installs from a disk skip them. Each maps a core path to its builder asset.
+WEB_ONLY_CORE = {"/installer/progress_pixels.lua": "install-pixels.lua"}
 
 
-def write_download_index(media, release_id):
-    """Write media/download.json: every media file with its size and Adler-32, in download order."""
-    def entry(path):
-        data = (media / path).read_bytes()
+def write_download_index(media, release_id, web=None):
+    """Write media/download.json: every media file with its size and Adler-32, in download order.
+
+    "files" lists the installer disk's files. "web" lists the web-only files in
+    the web folder (paths as published under media/), for web setup only.
+    """
+    def entry(root, path):
+        data = (root / path).read_bytes()
         return {"path": path, "bytes": len(data), "adler32": f"{zlib.adler32(data):08X}"}
     objects = sorted("objects/" + p.name for p in (media / "objects").iterdir() if p.is_file())
-    files = [entry(p) for p in objects] + [entry(p) for p in DOWNLOAD_LAST]
-    (media / "download.json").write_bytes(encode({"schemaVersion": 1, "releaseId": release_id, "files": files}))
+    files = [entry(media, p) for p in objects] + [entry(media, p) for p in DOWNLOAD_LAST]
+    index = {"schemaVersion": 1, "releaseId": release_id, "files": files}
+    if web is not None:
+        web_objects = sorted("objects/" + p.name for p in (web / "objects").iterdir() if p.is_file())
+        index["web"] = [entry(web, p) for p in WEB_FILES] + [entry(web, p) for p in web_objects]
+    (media / "download.json").write_bytes(encode(index))
+
+
+def publish_web(result, destination):
+    """Lay out a build result as the web release: media/ plus the web-only files, as the release workflow does."""
+    destination = Path(destination)
+    shutil.copytree(Path(result) / "media", destination, dirs_exist_ok=True)
+    web = Path(result) / "web"
+    for path in web.iterdir():
+        if path.is_file():
+            (destination / path.name).write_bytes(path.read_bytes())
+    for path in (web / "objects").iterdir():
+        (destination / "objects" / path.name).write_bytes(path.read_bytes())
+    return destination
 
 
 def build(selection, output_parent, include_learning=True, log=lambda s: None, bundle=True, *, installer_package=True):
@@ -578,10 +609,11 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
     (staging / "INCOMPLETE.txt").write_text("Build not verified. Do not use this installer.\n")
     try:
         media = staging / "media";objects = media / "objects";objects.mkdir(parents=True)
-        def entries(mapping):
+        web = staging / "web";(web / "objects").mkdir(parents=True)
+        def entries(mapping, folder=None):
             out = []
             for path, data in sorted(mapping.items()):
-                digest = sha(data);(objects / digest).write_bytes(data)
+                digest = sha(data);((folder or objects) / digest).write_bytes(data)
                 out.append({"path": path, "object": digest, "bytes": len(data), "adler32": f"{zlib.adler32(data):08X}"})
             return out
         manifest = {"schemaVersion": 1, "version": RELEASE_VERSION,
@@ -592,6 +624,9 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                                           "/startup.lua": source["assets"]["bootstrap-launcher.lua"],
                                           "/installer/commissioning.lua": source["assets"]["auxiliary-startup.lua"]}),
                     "minimumComputerSpaceBytes": 4_000_000}
+        # Web-only core files: listed in release.json, stored in web/objects.
+        manifest["webOnly"] = entries({path: source["assets"][name] for path, name in WEB_ONLY_CORE.items()},
+                                      web / "objects")
         if source["calibration"]:
             manifest["calibration"] = {"schemaVersion": 1, "name": "Amaryllis learned lift defaults",
                 "capturedDate": datetime.now().date().isoformat(), "files": entries(source["calibration"])}
@@ -608,9 +643,9 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
         # text, its repository filled in by the GitHub Actions release workflow.
         (media / "web-setup.lua").write_bytes(source["assets"]["web-setup.lua"])
         # Core's update transaction and recovery launcher, run by web-setup.lua.
-        (media / "update-recovery.lua").write_bytes(source["assets"]["update-recovery.lua"])
+        (web / "update-recovery.lua").write_bytes(source["assets"]["update-recovery.lua"])
         (media / "loader.lua").write_bytes(source["assets"]["pastebin-loader.lua"])
-        write_download_index(media, manifest["releaseId"])
+        write_download_index(media, manifest["releaseId"], web)
         core_bytes = sum(e["bytes"] for e in manifest["core"]) + sum(len(d) for d in source["calibration"].values())
         require(core_bytes + 65536 < 4_000_000, "Core payload no longer fits the supported 4 MB installation budget.")
         media_bytes = sum(p.stat().st_size for p in media.rglob("*") if p.is_file())
@@ -619,6 +654,7 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                   "coreFiles": len(manifest["core"]), "corePayloadBytes": core_bytes,
                   "libraryBytes": sum(len(d) for d in source["library"].values()),
                   "mediaBytes": media_bytes, "minimumMediaCapacityBytes": media_bytes + 16384,
+                  "webOnlyBytes": sum(p.stat().st_size for p in web.rglob("*") if p.is_file()),
                   "packageVersions": source["versions"], "learningFiles": len(source["calibration"]),
                   "notes": source["notes"], "packageSource": source["packageSource"],
                   "sourceFiles": source["snapshot"].inputs,
@@ -678,10 +714,14 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                 data = (objects / entry["object"]).read_bytes()
                 require(sha(data) == entry["object"] and len(data) == entry["bytes"] and
                         f"{zlib.adler32(data):08X}" == entry["adler32"], "Output object verification failed.")
+        for entry in manifest["webOnly"]:
+            data = (web / "objects" / entry["object"]).read_bytes()
+            require(sha(data) == entry["object"] and len(data) == entry["bytes"] and
+                    f"{zlib.adler32(data):08X}" == entry["adler32"], "Web-only object verification failed.")
         if installer_package:
             share_files = {"README.md": (staging / "README.md").read_bytes(),
                            **{p.relative_to(staging).as_posix(): p.read_bytes()
-                              for folder in (media, helper, update_helper, *([python_folder] if python_folder else []))
+                              for folder in (media, web, helper, update_helper, *([python_folder] if python_folder else []))
                               for p in folder.rglob("*") if p.is_file()}}
             archive_path = staging / "amaryllis-installer.zip"
             with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:

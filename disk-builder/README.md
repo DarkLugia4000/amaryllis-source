@@ -57,6 +57,7 @@ beside the utility.
 |---|---|
 | `amaryllis-installer.zip` | Distributable installation package |
 | `media/` | Files copied onto the installer floppy disk |
+| `web/` | Web-only files: `update-recovery.lua` and `objects/` for core files only web installs get (the pixel install screen). The release workflow publishes them under `media/` |
 | `README.md` | Release instructions and required storage capacity |
 | `windows-settings/` | Standalone ComputerCraft settings utility |
 | `windows-update/` | Standalone updater and backup restore utility |
@@ -69,6 +70,13 @@ and computer IDs and stays outside that ZIP.
 Programs are bundled by computer, with readable embedded source and original
 module names. Configuration and persistent records remain separate. Identical
 objects shared by packages are stored once in `media/objects/`.
+
+`release.json` lists web-only core files under `webOnly` and `download.json`
+lists the web-only files under `web`, so installer disks (a copy of `media/` or
+a disk filled by `download.lua`) leave them out. Web setup, core's web update and
+the Windows updater (from the build's `web/` folder) install them; a disk install
+skips them. Core's pixel install screen, `/installer/progress_pixels.lua`, is
+one: cores installed from a disk draw the install screen in text.
 
 Use the exact floppy disk capacity in the generated README. Current media is
 approximately 3.3 MB; supported computer capacity is at least 4,000,000 bytes.
@@ -132,8 +140,8 @@ named backup to finish recovery before applying another update.
 ## Web install (Pastebin)
 
 Every push to `main` on GitHub runs `.github/workflows/release.yml`, which builds
-the media folder from the repository source and publishes it on the `release`
-branch. The Pastebin loader (`media/loader.lua`, with the repository filled in)
+the media folder from the repository source and publishes it, together with
+the `web/` folder's files, under `media/` on the `release` branch. The Pastebin loader (`media/loader.lua`, with the repository filled in)
 looks up the newest release commit and runs `web-setup.lua` from it, so every
 computer of one installation uses the same build. Computers need HTTP (on by
 default) and a modem. The loader is published at
@@ -181,7 +189,7 @@ update disk; the owner guide describes the procedure. `web-setup.lua` downloads
 the release and core's payload and builds the new file set (programs, merged
 `/avionics/config.json`, calibration defaults new to core, installation record
 and the new `/installer/web` folder with the carried assignments).
-`update-recovery.lua`, a media file of the new release, runs the transaction:
+`update-recovery.lua`, a web-only file of the new release, runs the transaction:
 
 - Disk: `<disk>/amaryllis-update/transaction.json` (transaction ID, core ID,
   both release IDs), `new/<path>` for each new file and `old/<path>` for each

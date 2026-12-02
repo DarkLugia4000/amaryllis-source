@@ -154,6 +154,7 @@ class ResetTests(unittest.TestCase):
         f.files['/avionics/data/hover-offset.json']='retained learning'
         f.files['/avionics/data/restart.json']='retained lift checkpoint'
         f.files['/disk/role-repair.json']=json.dumps({'pending':True})
+        f.files['/installer/first-boot.json']='{"schemaVersion":1}'
         f.lua.execute('peripheral=setmetatable({},{__index=function()error("Unexpected actuator access")end});redstone=peripheral')
         return f
 
@@ -183,10 +184,10 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(state['computers'],{})
         self.assertFalse(state['imported']);self.assertFalse(state['reset']['pending'])
         self.assertEqual(state['assignmentRevision'],0)
-        for name in ('/fleet.json','/fleet.json.bak','/fleet.json.tmp','/disk/role-repair.json'):
+        for name in ('/fleet.json','/fleet.json.bak','/fleet.json.tmp','/disk/role-repair.json','/installer/first-boot.json'):
             self.assertNotIn(name,f.files)
         for name,value in before.items():
-            if name.startswith('/disk/') or name.startswith('/fleet.json'):continue
+            if name.startswith('/disk/') or name.startswith('/fleet.json') or name=='/installer/first-boot.json':continue
             self.assertEqual(f.files[name],value,name)
         f.key('enter');self.assertIn('Install core',f.text())
         self.assertNotIn('Unassign core',f.text())
@@ -257,6 +258,8 @@ class ResetTests(unittest.TestCase):
         f.files.update(disk)
         f.lua.globals().setup.importFleet('/disk',table(f.lua,f.release),0)
         self.assertEqual(json.loads(f.files['/fleet.json'])['computers'],previous)
+        # Core's next start runs the first-boot installation.
+        self.assertEqual(json.loads(f.files['/installer/first-boot.json'])['releaseId'],f.release['releaseId'])
         self.assertTrue(f.deployment()['imported'])
         self.assertNotIn('reset',f.deployment())
 
@@ -398,6 +401,8 @@ class KeyboardInstallerTests(unittest.TestCase):
         self.assertEqual(cfg['computerId'],0);self.assertFalse(cfg['thrust']['enabled'])
         self.assertFalse(json.loads(f.files['/amaryllis-install.json'])['pending'])
         self.assertIn('/fleet.json',f.files)
+        # An installer disk carries no web-only files: core draws its install screen in text.
+        self.assertNotIn('/installer/progress_pixels.lua',f.files)
 
     def test_state_reader_can_be_installed_from_its_page(self):
         f=Fixture();f.key('right',4).key('enter').yes()
@@ -716,7 +721,8 @@ ROOT = project.ROOT
 BASE = "https://raw.githubusercontent.com/ama/release/0123456789abcdef0123456789abcdef01234567/media/"
 _TEMP = tempfile.TemporaryDirectory(prefix="web-setup-", dir=ROOT / ".cache")
 _RESULT, _ = project.builder_module().build(ROOT, Path(_TEMP.name))
-WEB_MEDIA = _RESULT / "media"
+# The web release: media/ plus the web-only files, laid out as the release workflow publishes them.
+WEB_MEDIA = project.builder_module().publish_web(_RESULT, Path(_TEMP.name) / "published")
 # A second, newer release for web updates: the same source with one changed core
 # file and one changed state reader file, so core and the state reader get new
 # programs and a new release ID.
@@ -729,7 +735,7 @@ for _name in ("mathx.lua", "state_update.lua"):
     _path.write_bytes(_path.read_bytes() + b"-- newer release\n")
 (Path(_TEMP.name) / "out2").mkdir()
 _RESULT2, _ = project.builder_module().build(_SOURCE2, Path(_TEMP.name) / "out2")
-WEB_MEDIA2 = _RESULT2 / "media"
+WEB_MEDIA2 = project.builder_module().publish_web(_RESULT2, Path(_TEMP.name) / "published2")
 # Release 1 as published before update-recovery.lua existed: its index lacks that file.
 BASE_OLD = "https://raw.githubusercontent.com/ama/release/fedcba9876543210fedcba9876543210fedcba98/media/"
 WEB_MEDIA_OLD = Path(_TEMP.name) / "older-media"
@@ -737,6 +743,7 @@ _shutil.copytree(WEB_MEDIA, WEB_MEDIA_OLD)
 (WEB_MEDIA_OLD / "update-recovery.lua").unlink()
 _index = json.loads((WEB_MEDIA_OLD / "download.json").read_text())
 _index["files"] = [f for f in _index["files"] if f["path"] != "update-recovery.lua"]
+_index["web"] = [f for f in _index.get("web", []) if f["path"] != "update-recovery.lua"]
 (WEB_MEDIA_OLD / "download.json").write_text(json.dumps(_index))
 MEDIA_FOR = {BASE: WEB_MEDIA, BASE2: WEB_MEDIA2, BASE_OLD: WEB_MEDIA_OLD}
 WEB_KEYS = {"one": 2, "two": 3, "three": 4, "r": 19, "u": 22, "y": 21, "n": 49, "q": 16, "up": 200, "down": 208, "enter": 28, "backspace": 14, "w": 17}
@@ -962,6 +969,9 @@ class WebSetupTests(unittest.TestCase):
         self.assertEqual((journal["role"], journal["id"], journal["pending"]), ("core", 0, False))
         self.assertEqual(core.json("/installer/web/source.json")["base"], BASE)
         self.assertIn("/avionics/main.lua", core.files)
+        # The web-only pixel install screen comes with a web install.
+        pixels = (HOME / "assets/install-pixels.lua").read_text(encoding="utf-8")
+        self.assertEqual(core.files["/installer/progress_pixels.lua"], pixels)
         self.assertEqual(core.json("/installer/web/deployment.json")["computers"]["core"]["id"], 0)
         self.assertTrue(all(r.startswith(BASE) for r in core.requests))
         self.assertIn("/installer/web/web-setup.lua", core.files["/startup.lua"], "core boots into registration until import")
@@ -1430,6 +1440,9 @@ class WebUpdateTests(unittest.TestCase):
         self.assertEqual((state["releaseId"], state["computers"], state["imported"], state["releaseHistory"]),
                          (RELEASE2["releaseId"], previous["computers"], True, [RELEASE1["releaseId"]]))
         self.assertEqual(final["/installer/library.json"], (WEB_MEDIA2 / "library.json").read_bytes().decode("utf-8"))
+        # The update installs the web-only pixel install screen with core's programs.
+        self.assertEqual(final["/installer/progress_pixels.lua"],
+                         (HOME / "assets/install-pixels.lua").read_text(encoding="utf-8"))
         config = done.json("/avionics/config.json")
         self.assertEqual(config["cockpit"]["fine_heading_degrees"], 3, "a stored setting is kept")
         self.assertTrue(config["thrust"]["enabled"], "the propulsion state is kept")
@@ -2348,3 +2361,377 @@ end
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+# ======================================================================
+# First-boot installation: core's package screen and the first-boot controller.
+# ======================================================================
+# The web-only pixel file is offered to Progress.loadPixels through fs and loadfile.
+PIXEL_FILE = r"""
+PIXELS_INSTALLED=true
+fs={exists=function(p) return PIXELS_INSTALLED and p==Progress.PIXELS_PATH end}
+function loadfile(path) return load(PIXEL_SOURCE,"=progress_pixels.lua") end
+"""
+
+SCREEN_HARNESS = r"""
+NOW=0
+CLOCK=function() return NOW end
+ROLES={{2,'heading-left'},{3,'heading-main'},{4,'navigator'},{5,'heading-right'},{6,'chamber_fr'},
+ {7,'thrust-rb'},{8,'thrust-lb'},{9,'chamber_fl'},{10,'chamber_bl'},{11,'thrust-ls'},{12,'thrust-rs'},
+ {13,'chamber_br'},{14,'primary_r'},{15,'primary_l'}}
+FLEET={computers={core={id=0,label='core'},state={id=1,label='state'}}}
+FILES={}
+for _,r in ipairs(ROLES) do FLEET.computers[r[2]]={id=r[1],label=r[2]};FILES[r[2]]=true end
+-- A terminal that records text rows and, when graphics is enabled, pixel rows.
+function makeScreen(graphics,pixelW,pixelH)
+ local s={text={},pixels={},modes={},w=51,h=19}
+ local cx,cy=1,1
+ function s.getSize(mode) if mode==1 then return pixelW or 306,pixelH or 171 end return s.w,s.h end
+ function s.setCursorPos(x,y) cx,cy=x,y end
+ function s.setTextColor() end
+ function s.setBackgroundColor() end
+ function s.write(t)
+  local line=s.text[cy] or string.rep(" ",s.w)
+  s.text[cy]=(line:sub(1,cx-1)..t..line:sub(cx+#t)):sub(1,s.w);cx=cx+#t
+ end
+ if graphics then
+  function s.setGraphicsMode(m) s.modes[#s.modes+1]=m end
+  function s.drawPixels(x,y,a,w,h)
+   if type(a)=="table" then for i,row in ipairs(a) do s.pixels[y+i]=row end
+   else for yy=y,y+h-1 do s.pixels[yy+1]=string.rep(string.char(a),w) end end
+  end
+ end
+ return s
+end
+function textOf(s) local out={} for y=1,s.h do out[y]=s.text[y] or "" end return table.concat(out,"\n") end
+function report(p,id,role,state,extra)
+ local st={state=state,targetRole=role,targetID=id,coreSession="c1"}
+ for k,v in pairs(extra or {}) do st[k]=v end
+ p:update(st)
+end
+"""
+
+
+class InstallScreenTests(unittest.TestCase):
+    """The package installer screen: rows, silence, completion, pixels and text."""
+
+    def setUp(self):
+        from lupa.lua52 import LuaRuntime
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute("os={}")
+        self.lua.globals().Progress = self.lua.execute((HOME / "assets/install-screen.lua").read_text(encoding="utf-8"))
+        self.lua.globals().PIXEL_SOURCE = (HOME / "assets/install-pixels.lua").read_text(encoding="utf-8")
+        self.lua.execute(PIXEL_FILE)
+        self.lua.execute(SCREEN_HARNESS)
+
+    def run_lua(self, body):
+        return self.lua.execute(body)
+
+    def test_text_screen_shows_counts_transfer_and_send_percent(self):
+        text = self.run_lua(r"""
+            local s=makeScreen(false)
+            local p=Progress.new(s,CLOCK,{firstBoot=true,coreID=0})
+            p:setFleet(FLEET,FILES)
+            for i=1,6 do report(p,ROLES[i][1],ROLES[i][2],"installed") end
+            NOW=102
+            report(p,8,'thrust-lb','transferring',{bytesSent=40960,bytesTotal=81920,fileIndex=4,filesTotal=10,currentPath='/avionics/thrust_support.lua'})
+            p:draw(p.status,true)
+            return textOf(s)
+        """)
+        self.assertIn("AMARYLLIS / FIRST BOOT INSTALLATION", text)
+        self.assertIn("core 0", text)
+        self.assertIn("Installed 6/14   Sending 1   Waiting 7   Faults 0", text)
+        self.assertIn("Elapsed 1:42   Flight software starts when done", text)
+        self.assertIn("#8  thrust-lb", text)
+        self.assertIn("File 4/10  thrust_support.lua", text)
+        self.assertIn("40.0 / 80.0 KiB   Retries 0", text)
+        self.assertIn("#8 thrust-lb         50%", text)
+        self.assertIn("#2 heading-left     DONE", text)
+        self.assertIn("S skip to normal boot", text)
+        self.assertIn("State 1: check wired link", text)
+
+    def test_no_reply_needs_thirty_idle_seconds_without_contact(self):
+        result = self.run_lua(r"""
+            local p=Progress.new(makeScreen(false),CLOCK,{firstBoot=true})
+            p:setFleet(FLEET,FILES)
+            for i=1,14 do if ROLES[i][1]~=13 then report(p,ROLES[i][1],ROLES[i][2],"installed") end end
+            -- Busy with another computer: silence is not judged.
+            report(p,7,'thrust-rb','transferring',{bytesSent=1,bytesTotal=2})
+            NOW=100
+            local busy=p:shownState(p.rows.chamber_br,NOW)
+            report(p,7,'thrust-rb','installed')
+            NOW=129
+            local early=p:shownState(p.rows.chamber_br,NOW)
+            NOW=130
+            local silent=p:shownState(p.rows.chamber_br,NOW)
+            local detail=p:model().detail
+            report(p,13,'chamber_br','checking')
+            local answered=p:shownState(p.rows.chamber_br,NOW)
+            return busy,early,silent,detail[1].text,detail[2].text,answered
+        """)
+        self.assertEqual(result[:3], ("WAIT", "WAIT", "NO REPLY"))
+        self.assertEqual(result[3], "#13  chamber_br")
+        self.assertEqual(result[4], "No reply for 2:10")
+        self.assertEqual(result[5], "CHECK")
+
+    def test_complete_requires_every_row_done_and_an_idle_service(self):
+        result = self.run_lua(r"""
+            local p=Progress.new(makeScreen(false),CLOCK,{firstBoot=true})
+            p:setFleet(FLEET,FILES)
+            for i=1,13 do report(p,ROLES[i][1],ROLES[i][2],"installed") end
+            local partial=p:complete()
+            report(p,15,'primary_l','transferring',{bytesSent=1,bytesTotal=2})
+            local busy=p:complete()
+            report(p,15,'primary_l','installed')
+            local done=p:complete()
+            p:update({state="no_modem",coreSession="c1",lastError="no wireless modem; retrying"})
+            local modem=p:complete()
+            p:update({state="waiting_for_client",coreSession="c1"})
+            p:setCountdown(2.2)
+            local detail=p:model().detail
+            return partial,busy,done,modem,p:complete(),detail[1].text,detail[2].text
+        """)
+        self.assertEqual(result[:5], (False, False, True, False, True))
+        self.assertEqual(result[5], "All 14 packages installed")
+        self.assertEqual(result[6], "Restarting into normal boot in 3")
+
+    def test_skip_prompt_lists_unfinished_computers_and_keys(self):
+        text = self.run_lua(r"""
+            local s=makeScreen(false)
+            local p=Progress.new(s,CLOCK,{firstBoot=true})
+            p:setFleet(FLEET,FILES)
+            for i=1,14 do if ROLES[i][1]~=13 and ROLES[i][1]~=7 then report(p,ROLES[i][1],ROLES[i][2],"installed") end end
+            report(p,7,'thrust-rb','transfer_failed',{lastError='transfer timed out'})
+            p:setPrompt("skip")
+            p:draw(p.status,true)
+            return textOf(s)
+        """)
+        self.assertIn("SKIP TO NORMAL BOOT?", text)
+        self.assertIn("#7 thrust-rb", text)
+        self.assertIn("FAULT", text)
+        self.assertIn("#13 chamber_br", text)
+        self.assertIn("Y skip and restart     N keep waiting", text)
+
+    def test_pixels_fill_the_canvas_at_whole_scale_and_cache_for_the_panel(self):
+        result = self.run_lua(r"""
+            local s=makeScreen(true)
+            local p=Progress.new(s,CLOCK,{firstBoot=true,graphics=true,coreID=0})
+            p:setFleet(FLEET,FILES)
+            report(p,2,'heading-left','installed')
+            p:draw(p.status,true)
+            local cache=os.__amaryllisInstallerProgress
+            local rows,width=0,nil
+            for y,row in pairs(s.pixels) do rows=rows+1;width=width or #row end
+            local big=makeScreen(true,612,342)
+            local q=Progress.new(big,CLOCK,{firstBoot=true,graphics=true})
+            q:setFleet(FLEET,FILES);q:draw({state="waiting_for_client"},true)
+            local bigRows,bigWidth=0,nil
+            for y,row in pairs(big.pixels) do bigRows=bigRows+1;bigWidth=math.max(bigWidth or 0,#row) end
+            return s.modes[1],rows,width,bigRows,bigWidth,cache.rows['heading-left'].state,#cache.order,next(s.text)==nil
+        """)
+        self.assertEqual(result[0], 1)
+        self.assertEqual(result[1:3], (171, 306))
+        self.assertEqual(result[3:5], (342, 612))
+        self.assertEqual(result[5:7], ("DONE", 14))
+        self.assertTrue(result[7], "pixel drawing writes no text")
+
+    def test_without_the_web_only_pixel_file_graphics_terminals_draw_text(self):
+        result = self.run_lua(r"""
+            PIXELS_INSTALLED=false
+            local s=makeScreen(true)
+            local p=Progress.new(s,CLOCK,{firstBoot=true,graphics=true})
+            p:setFleet(FLEET,FILES);p:draw({state="waiting_for_client"},true)
+            return p.graphics,#s.modes,textOf(s)
+        """)
+        self.assertFalse(result[0])
+        self.assertEqual(result[1], 0, "graphics mode is never entered")
+        self.assertIn("FIRST BOOT INSTALLATION", result[2])
+
+    def test_small_or_text_terminals_draw_text(self):
+        result = self.run_lua(r"""
+            local small=makeScreen(true,200,100)
+            local p=Progress.new(small,CLOCK,{firstBoot=true,graphics=true})
+            p:setFleet(FLEET,FILES);p:draw({state="waiting_for_client"},true)
+            local plain=makeScreen(false)
+            local q=Progress.new(plain,CLOCK,{graphics=true})
+            q:setFleet(FLEET,FILES);q:draw({state="waiting_for_client"},true)
+            return p.graphics,textOf(small),q.graphics,textOf(plain)
+        """)
+        self.assertFalse(result[0])
+        self.assertIn("FIRST BOOT INSTALLATION", result[1])
+        self.assertFalse(result[2])
+        self.assertIn("AMARYLLIS / PACKAGE INSTALLER", result[3])
+        self.assertNotIn("skip", result[3])
+
+
+FIRST_BOOT_HARNESS = r"""
+NOW=0
+REBOOTED=0
+FILES={['/installer/first-boot.json']='{}'}
+fsStub={exists=function(p) return FILES[p]~=nil end,delete=function(p) FILES[p]=nil end}
+osStub={clock=function() return NOW end,reboot=function() REBOOTED=REBOOTED+1 end}
+KEYS={s=31,y=21,n=49}
+INPUT={}
+local timerID=0
+-- Cooperative stand-in for parallel.waitForAny: every round advances the
+-- clock 0.5 s, fires the latest timer (or the next queued key) and resumes
+-- each task with it; ends when any task finishes.
+parallelStub={waitForAny=function(...)
+ local tasks={}
+ for i,fn in ipairs({...}) do tasks[i]=coroutine.create(fn) end
+ for _,co in ipairs(tasks) do assert(coroutine.resume(co)) end
+ for round=1,400 do
+  NOW=NOW+0.5
+  local event=table.remove(INPUT,1) or {"timer",timerID}
+  for _,co in ipairs(tasks) do
+   local ok,issue=coroutine.resume(co,table.unpack(event))
+   assert(ok,issue)
+   if coroutine.status(co)=="dead" then return end
+  end
+ end
+ error("first boot did not finish")
+end}
+function startTimer() timerID=timerID+1 return timerID end
+function pullEvent() return coroutine.yield() end
+REGISTRY={requests=0,broadcasts=0}
+rednetStub={receive=function() coroutine.yield() if PENDING_REQUEST then PENDING_REQUEST=nil
+ return 9,{kind="registry_request"},"amaryllis.v1" end end}
+IO={identityReady=true,localID=0,session="s1",config={protocol="amaryllis.v1"},
+ computers={core={id=0,label="core"}},
+ openModems=function() return true end,
+ broadcastFleetRegistry=function() REGISTRY.broadcasts=REGISTRY.broadcasts+1 end,
+ handleRegistryRequest=function(self,sender) REGISTRY.requests=REGISTRY.requests+1 REGISTRY.sender=sender end}
+-- Installer stand-in: reports every package installed after INSTALL_AFTER rounds.
+INSTALL_AFTER=4
+serverStub={run=function(injected)
+ local progress=injected.progress
+ local fleet={computers={}}
+ local files={}
+ for i=2,15 do fleet.computers["r"..i]={id=i,label="r"..i};files["r"..i]=true end
+ progress:setFleet(fleet,files)
+ for _=1,INSTALL_AFTER do coroutine.yield() end
+ for i=2,15 do progress:update({state="installed",targetRole="r"..i,targetID=i,coreSession="c1"}) end
+ progress:update({state="waiting_for_client",coreSession="c1"})
+ while not injected.shouldStop() do coroutine.yield() end
+ return true
+end}
+screenStub={getSize=function(mode) if mode==1 then return 306,171 end return 51,19 end,
+ setGraphicsMode=function(m) LAST_MODE=m end,drawPixels=function() end,
+ setCursorPos=function() end,setTextColor=function() end,setBackgroundColor=function() end,write=function() end}
+termStub={native=function() return screenStub end,current=function() return screenStub end,
+ setBackgroundColor=function() end,clear=function() end,setCursorPos=function() end}
+function print() end
+function deps(extra)
+ local d={fs=fsStub,os=osStub,term=termStub,rednet=rednetStub,parallel=parallelStub,keys=KEYS,
+  sleep=function() coroutine.yield() end,pullEvent=pullEvent,startTimer=startTimer,
+  coreIO=function() return IO end,server=serverStub,Progress=Progress}
+ for k,v in pairs(extra or {}) do d[k]=v end
+ return d
+end
+"""
+
+
+class FirstBootTests(unittest.TestCase):
+    """The first-boot controller: marker, registry answers, completion and skip."""
+
+    def setUp(self):
+        from lupa.lua52 import LuaRuntime
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute("os={}")
+        self.lua.globals().Progress = self.lua.execute((HOME / "assets/install-screen.lua").read_text(encoding="utf-8"))
+        self.lua.globals().PIXEL_SOURCE = (HOME / "assets/install-pixels.lua").read_text(encoding="utf-8")
+        self.lua.execute(PIXEL_FILE)
+        self.lua.globals().FirstBoot = self.lua.execute((ROOT / "source/core/installer/first_boot.lua").read_text(encoding="utf-8"))
+        self.lua.execute(FIRST_BOOT_HARNESS)
+
+    def test_pending_needs_the_marker_and_no_open_core_update(self):
+        result = self.lua.execute(r"""
+            local first=FirstBoot.pending(fsStub)
+            FILES['/installer/update/record.json']='{}'
+            local updating=FirstBoot.pending(fsStub)
+            FILES['/installer/update/record.json']=nil
+            FILES['/installer/first-boot.json']=nil
+            return first,updating,FirstBoot.pending(fsStub)
+        """)
+        self.assertEqual(result, (True, False, False))
+
+    def test_all_packages_installed_counts_down_then_clears_marker_and_restarts(self):
+        result = self.lua.execute(r"""
+            PENDING_REQUEST=true
+            local outcome=FirstBoot.run(deps())
+            return outcome,FILES['/installer/first-boot.json']==nil,REBOOTED,NOW,REGISTRY.requests,REGISTRY.sender,
+                REGISTRY.broadcasts>0,LAST_MODE,osStub.__amaryllisFleetRegistry.session
+        """)
+        self.assertEqual(result[0], "installed")
+        self.assertTrue(result[1])
+        self.assertEqual(result[2], 1)
+        # Installed after round 4 (t=2 s); the 3 s countdown ends 3 s later.
+        self.assertGreaterEqual(result[3], 5.0)
+        self.assertLess(result[3], 6.0)
+        self.assertEqual(result[4:6], (1, 9))
+        self.assertTrue(result[6])
+        self.assertEqual(result[7], 0, "the terminal returns to text mode")
+        self.assertEqual(result[8], "s1")
+
+    def test_skip_confirmation_waits_for_y_and_n_returns_to_the_table(self):
+        result = self.lua.execute(r"""
+            INSTALL_AFTER=1000
+            INPUT={{"key",KEYS.s},{"key",KEYS.n},{"key",KEYS.s},{"key",KEYS.y}}
+            local outcome=FirstBoot.run(deps())
+            return outcome,FILES['/installer/first-boot.json']==nil,REBOOTED
+        """)
+        self.assertEqual(result, ("skipped", True, 1))
+
+    def test_unverified_core_identity_raises_before_installing(self):
+        with self.assertRaisesRegex(Exception, "Core identity: CORE LABEL DOES NOT MATCH FLEET REGISTRY"):
+            self.lua.execute(r"""
+                IO.identityReady=false
+                IO.identityReason="CORE LABEL DOES NOT MATCH FLEET REGISTRY"
+                FirstBoot.run(deps())
+            """)
+        self.assertEqual(self.lua.eval("REBOOTED"), 0)
+
+
+class CoreStartupFirstBootTests(unittest.TestCase):
+    """core's /startup.lua: first boot runs only on a plain start, and a failure continues to normal boot."""
+
+    def run_startup(self, args, run_error=None):
+        from lupa.lua52 import LuaRuntime
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(r"""
+            FILES={['/installer/first-boot.json']='{}'}
+            CALLS={}
+            fs={exists=function(p) return FILES[p]~=nil end,delete=function(p) FILES[p]=nil end}
+            function printError(text) CALLS[#CALLS+1]="error: "..text end
+            function sleep() end
+            FirstBootStub={pending=function(api) return api.exists('/installer/first-boot.json') end,
+                finish=function(api) api.delete('/installer/first-boot.json') end,
+                run=function() CALLS[#CALLS+1]="first boot"; if RUN_ERROR then error(RUN_ERROR,0) end end}
+            ConsoleStub={start=function(arguments) CALLS[#CALLS+1]="console "..tostring(arguments[1]) end}
+            function loadfile(path)
+                if path=="/installer/first_boot.lua" then return function() return FirstBootStub end end
+                if path=="/avionics/common/console.lua" then return function() return ConsoleStub end end
+            end
+        """)
+        lua.globals().RUN_ERROR = run_error
+        chunk = lua.eval("load")((ROOT / "source/core/startup.lua").read_text(encoding="utf-8"))
+        chunk(*args)
+        calls = [lua.eval("CALLS")[i] for i in range(1, len(lua.eval("CALLS")) + 1)]
+        return calls, lua.eval("FILES['/installer/first-boot.json']")
+
+    def test_plain_start_runs_first_boot_before_the_console(self):
+        calls, marker = self.run_startup(())
+        self.assertEqual(calls, ["first boot", "console nil"])
+        self.assertIsNotNone(marker, "the first-boot module removes its own marker")
+
+    def test_worker_tabs_skip_first_boot(self):
+        calls, marker = self.run_startup(("installer",))
+        self.assertEqual(calls, ["console installer"])
+        self.assertIsNotNone(marker)
+
+    def test_failed_first_boot_clears_the_marker_and_boots_normally(self):
+        calls, marker = self.run_startup((), "Core identity: CORE ID DOES NOT MATCH FLEET REGISTRY")
+        self.assertEqual(calls[0], "first boot")
+        self.assertIn("error: First boot installation stopped: Core identity: CORE ID DOES NOT MATCH FLEET REGISTRY", calls)
+        self.assertEqual(calls[-1], "console nil")
+        self.assertIsNone(marker)

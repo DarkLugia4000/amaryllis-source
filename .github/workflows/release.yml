@@ -59,6 +59,12 @@ jobs:
           # Objects accumulate; every other media file is replaced.
           cp "$MEDIA"/objects/* "$RUNNER_TEMP/release/media/objects/"
           find "$MEDIA" -maxdepth 1 -type f -exec cp {} "$RUNNER_TEMP/release/media/" \;
+          # Web-only files (update-recovery.lua, web-only objects) are built beside
+          # media/ so installer disks leave them out; the web release serves them
+          # from media/ like every other file.
+          WEB="$(dirname "$MEDIA")/web"
+          if [ -d "$WEB/objects" ]; then cp "$WEB"/objects/* "$RUNNER_TEMP/release/media/objects/"; fi
+          find "$WEB" -maxdepth 1 -type f -exec cp {} "$RUNNER_TEMP/release/media/" \;
           cd "$RUNNER_TEMP/release"
           git add media
           if git diff --cached --quiet; then echo "No media changes"; exit 0; fi

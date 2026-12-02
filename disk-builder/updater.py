@@ -205,6 +205,28 @@ def read_media(selection):
     need(set(groups["bootstrap"]) == {"/startup.lua", "/installer.lua", "/installer/commissioning.lua"}, "Unsupported bootstrap layout")
     need(set(groups["core"]) == {"/startup.lua", "/avionics/main.lua", "/avionics/config.json", "/installer/config.json", "/installer/library.json"}, "Updater requires a bundled core release")
     need(set(groups["state"]) == {"/startup.lua", "/avionics/main.lua", "/avionics/config.json"}, "Updater requires a bundled state release")
+    # Web-only core files (release.json "webOnly", the pixel install screen) are
+    # stored in the build's web/objects folder beside media/, or in media/objects
+    # in the published web layout. Each one found is installed on core; a build
+    # copied without its web folder installs core without them.
+    web_only = {}
+    entries = release.get("webOnly", [])
+    need(isinstance(entries, list) and len(entries) <= 16, "Invalid webOnly manifest")
+    for entry in entries:
+        path, digest = entry.get("path"), entry.get("object")
+        need(isinstance(path, str) and path.startswith("/installer/") and path.endswith(".lua"), "Invalid web-only path")
+        safe(path[1:])
+        need(re.fullmatch(r"[0-9a-f]{64}", str(digest)), "Invalid object identity")
+        for folder in (root.parent / "web/objects", root / "objects"):
+            file = folder / digest
+            if file.is_file():
+                unlinked(file)
+                data = file.read_bytes()
+                need(type(entry.get("bytes")) is int and len(data) == entry["bytes"] and sha(data) == digest
+                     and f"{zlib.adler32(data):08X}" == entry.get("adler32"), f"Damaged object: {path}")
+                web_only[path] = data
+                break
+    groups["webOnly"] = web_only
     unlinked(root / "library.json")
     catalog_bytes = (root / "library.json").read_bytes()
     catalog = decode(catalog_bytes, "library.json")
@@ -499,6 +521,7 @@ def preview(selection, media_selection):
             trust["maxTotalBytes"] = max(trust.get("maxTotalBytes", 0), 1048576)
             replacements["/config.json"] = encode(trust)
         if role == "core":
+            replacements.update(groups.get("webOnly", {}))
             # Retain the exact package source after temporary build media is removed.
             # Content-addressed objects deduplicate sibling packages; the catalog
             # binds them to this installed build for the package reader.

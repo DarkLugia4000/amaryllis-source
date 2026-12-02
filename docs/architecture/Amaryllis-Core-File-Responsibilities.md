@@ -88,14 +88,17 @@ imported once into it.
 | `avionics/data/core-debug.json` | Worker state saved by the manual `reconnect-diagnostics.lua` command. |
 | `avionics/data/hover-offset.json`, `level-bias.json` | Shipped calibration defaults, written by the installer when absent and imported into `vessel-state.json` when that document is first created. |
 
-## Installer support (9 entries)
+## Installer support (11 entries)
 
 | File | Responsibility |
 |---|---|
 | [installer/bundle_cache.lua](../../source/core/installer/bundle_cache.lua) | Keeps verified package bundles in bounded memory so repeated installer requests can reuse them. |
 | [installer/config.json](../../source/core/installer/config.json) | Package-transfer settings: protocol, chunk/file limits, retries, timeouts and polling/heartbeat intervals. |
+| `installer/first-boot.json` | First-boot marker written by importing assignments and removed when first boot ends or the installation is reset. |
 | `installer/install_status.json` | Saved installer progress/status: target role, transfer totals, package identity, retries, errors and cache statistics. |
-| [installer/progress.lua](<../../disk-builder/assets/core-progress.lua>) | Draws core's installer progress screen from cached transfer state. |
+| [installer/first_boot.lua](../../source/core/installer/first_boot.lua) | First start after import: answers registry requests and runs the package installer full screen with flight software held, restarts into normal boot when every package is installed or after S then Y. Runs while `installer/first-boot.json` exists. |
+| [installer/progress.lua](<../../disk-builder/assets/install-screen.lua>) | Draws core's package installer screen from per-role state: in pixels through `installer/progress_pixels.lua` on first boot when that file is installed and the terminal supports CC: Graphics, in text otherwise (the installer tab, disk installs). |
+| [installer/progress_pixels.lua](<../../disk-builder/assets/install-pixels.lua>) | Web-only pixel renderer for the install screen: 306 x 171 canvas, 5 x 7 font, graphics mode 1. Written by web setup, core's web update and the Windows updater; absent after a disk install. |
 | [installer/server.lua](../../source/core/installer/server.lua) | Package distribution server: identifies registered clients, checks versions, builds offers, transfers files and verifies installation acknowledgements. |
 | `installer/web/` | Web-installed core's release: `release.json`, `library.json`, `setup.lua`, `web-setup.lua`, `update-recovery.lua`, `deployment.json` (assignments) and `source.json` (pinned release address). |
 | `installer/local-library/` | Package store left by the Windows updater; used while its `catalog.json` equals `installer/library.json`, removed by the first web update that changes the library. |

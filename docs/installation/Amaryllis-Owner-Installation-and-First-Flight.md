@@ -158,10 +158,17 @@ Connect state to core with its wired modems before checking operational readines
 2. Compare every role and ID with your computer map. Correct mistakes before
    importing; see section 5.
 3. Press **Enter** and confirm **Import assignments and start core?**
-4. Core will restart, boot into the standard UI and begin to distribute the **14 wireless auxiliary packages** from
-   its pinned release. Keep those computers powered and reachable.
-5. Wait for core's status to switch to "READY". A transfer reaching 100% still needs package
-   verification; wait for successful completion and normal role startup.
+4. Core restarts into **FIRST BOOT INSTALLATION** and sends the **14 wireless auxiliary
+   packages** from its pinned release, one computer at a time. Flight software waits
+   until they are in. Keep those computers powered and reachable. With CC: Graphics
+   installed the screen is drawn in pixels; otherwise in text.
+5. Each computer's row reads DONE once its package is verified. **NO REPLY** marks a
+   computer that has not contacted core for 30 s while nothing else is installing; check
+   its power and wireless modem. When all 14 are DONE, core counts down 3 seconds and
+   restarts into the standard UI.
+6. To start flight software before every package is in, press **S**, then **Y**. Core
+   restarts into the standard UI and its background installer finishes the remaining
+   computers; **N** returns to the table.
 
 While the vessel is unassembled, a flight-readiness message such as
 `VESSEL NOT ASSEMBLED` can be expected. It is separate from package installation.

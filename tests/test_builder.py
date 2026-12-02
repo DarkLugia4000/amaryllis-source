@@ -384,6 +384,25 @@ end''')
                     for name, source in decoded[1].items():
                         self.assertTrue(check(source.decode(), name)[0], name)
 
+    def test_web_only_files_stay_off_the_installer_disk(self):
+        media = self.export / "media"
+        web = self.export / "web"
+        index = json.loads((media / "download.json").read_bytes())
+        disk_paths = {entry["path"] for entry in index["files"]}
+        self.assertNotIn("update-recovery.lua", disk_paths)
+        self.assertFalse((media / "update-recovery.lua").exists())
+        self.assertIn("web-setup.lua", disk_paths)
+        [pixels] = self.manifest["webOnly"]
+        self.assertEqual(pixels["path"], "/installer/progress_pixels.lua")
+        self.assertFalse((media / "objects" / pixels["object"]).exists())
+        self.assertEqual((web / "objects" / pixels["object"]).read_bytes(),
+                         (bundled_builder.HOME / "assets/install-pixels.lua").read_bytes())
+        self.assertEqual([entry["path"] for entry in index["web"]], ["update-recovery.lua", "objects/" + pixels["object"]])
+        published = bundled_builder.publish_web(self.export, self.work / "published-web")
+        for entry in index["files"] + index["web"]:
+            data = (published / entry["path"]).read_bytes()
+            self.assertEqual((len(data), f"{zlib.adler32(data):08X}"), (entry["bytes"], entry["adler32"]))
+
     def test_payload_counts_and_capacity(self):
         self.assertEqual(len(self.manifest["core"]), 5)
         self.assertEqual(len(self.manifest["state"]), 3)
@@ -794,7 +813,7 @@ class WindowsBuilderTests(unittest.TestCase):
         self.assertFalse(any(p.startswith("/packages/") for p in entries))
         self.assertIn("/avionics/common/console.lua", entries)
         self.assertEqual([v[0] for v in windows_builder.source_notes.tokens(data("/installer/progress.lua").decode())],
-                         [v[0] for v in windows_builder.source_notes.tokens((windows_builder.HOME / "assets/core-progress.lua").read_text())])
+                         [v[0] for v in windows_builder.source_notes.tokens((windows_builder.HOME / "assets/install-screen.lua").read_text())])
         self.assertEqual(report["builderOverrides"]["/installer/progress.lua"], windows_builder.sha(data("/installer/progress.lua")))
 
     def test_unsupported_installer_display_hooks_fail_before_output(self):
