@@ -113,16 +113,21 @@ local function installedLabel(journal,release)
     return tostring(journal.releaseId)
 end
 
+-- The index lists installer-disk files under "files" and web-only files
+-- (update-recovery.lua and web-only objects) under "web"; releases built
+-- before that split list every file under "files". Both lists are searched.
 -- An OPTIONAL_FILES entry absent from the index is skipped; every other entry
 -- is required. onFile(name, count done, file count, bytes done, total bytes),
 -- when given, runs before each download and once after the last. Returns the
 -- index, a table of file name -> bytes and the list of names downloaded;
 -- writes nothing.
--- Summary: An OPTIONAL_FILES entry absent from the index is skipped; every other entry is required. onFile(name, count done, file count, bytes done, total bytes), when given, runs before each download and once after the last. Returns the index, a table of file name -> bytes and the list of names downloaded; writes nothing.
+-- Summary: The index lists installer-disk files under "files" and web-only files (update-recovery.lua and web-only objects) under "web"; releases built before that split list every file under "files". Both lists are searched. An OPTIONAL_FILES entry absent from the index is skipped; every other entry is required. onFile(name, count done, file count, bytes done, total bytes), when given, runs before each download and once after the last. Returns the index, a table of file name -> bytes and the list of names downloaded; writes nothing.
 local function fetchRelease(releaseBase,onFile)
     local index=textutils.unserializeJSON(fetch(releaseBase..INDEX))
     assert(type(index)=="table" and index.schemaVersion==1 and type(index.files)=="table","Release index unavailable")
-    local entries={};for _,f in ipairs(index.files) do entries[f.path]=f end
+    local entries={}
+    for _,f in ipairs(index.files) do entries[f.path]=f end
+    for _,f in ipairs(type(index.web)=="table" and index.web or {}) do entries[f.path]=f end
     local names,total={},0
     for _,name in ipairs(RELEASE_FILES) do
         assert(entries[name] or OPTIONAL_FILES[name],"Release index lacks "..name)

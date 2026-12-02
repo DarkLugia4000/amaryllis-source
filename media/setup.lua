@@ -174,9 +174,34 @@ local function keys(value,allowed)
     for k in pairs(value) do if not allowed[k] then return false end end
     return true
 end
+-- A web install or web update reads them through Setup.readObject; an
+-- installer disk leaves their objects out, so a disk install skips them. Each
+-- entry must name a .lua file under /installer/; an unreadable object is skipped
+-- and a readable one is checked when it is written.
+-- Summary: A web install or web update reads them through Setup.readObject; an installer disk leaves their objects out, so a disk install skips them. Each entry must name a .lua file under /installer/; an unreadable object is skipped and a readable one is checked when it is written.
+local function webOnlyEntries(media,release)
+    local found={}
+    local listed=release.webOnly
+    if listed==nil then return found end
+    assert(type(listed)=="table" and #listed<=16,"Invalid web-only file list")
+    for _,entry in ipairs(listed) do
+        assert(type(entry)=="table" and validPath(entry.path) and entry.path:match("^/installer/[%w_%-]+%.lua$"),
+            "Invalid web-only path")
+        local data
+        if Setup.readObject then
+            local ok,value=pcall(Setup.readObject,media,entry.object)
+            data=ok and value or nil
+        elseif media and fs.exists(fs.combine(media,"objects/"..tostring(entry.object))) then
+            data=readFile(fs.combine(media,"objects/"..tostring(entry.object)))
+        end
+        if type(data)=="string" then found[#found+1]=entry end
+    end
+    return found
+end
 -- Summary: Select core payloads and merge retained configuration and learned defaults.
 local function coreEntries(media,release)
     local entries={};for _,entry in ipairs(release.core) do entries[#entries+1]=entry end
+    for _,entry in ipairs(webOnlyEntries(media,release)) do entries[#entries+1]=entry end
     local profile=release.calibration
     if profile==nil then return entries end -- Older installer media has no learning defaults.
     assert(type(profile)=="table" and profile.schemaVersion==1 and type(profile.files)=="table" and
@@ -438,6 +463,9 @@ function Setup.importFleet(media,release,id)
     state.reset=nil
     json(fs.combine(media,"deployment.json"),state)
     json("/fleet.json",{schemaVersion=1,computers=computers})
+    -- Core's next start runs the first-boot installation (/installer/first_boot.lua):
+    -- every computer's package is installed before flight software starts.
+    json("/installer/first-boot.json",{schemaVersion=1,releaseId=release.releaseId})
     print("Fleet imported. Remove disk and reboot core to distribute role packages.")
     print("Verify hardware and directions while disassembled before enabling flight.")
 end
@@ -617,6 +645,9 @@ function Setup.unassignCore(media,release,id)
             reset={coreID=id,previous=previous,pending=true},releaseHistory=state.releaseHistory}
         json(fs.combine(media,"deployment.json"),state)
     end
+    -- A reset before first boot finished also clears the first-boot marker;
+    -- the next import writes it again.
+    if fs.exists("/installer/first-boot.json") then fs.delete("/installer/first-boot.json") end
     for _,path in ipairs({"/fleet.json",fs.combine(media,"role-repair.json")}) do
         for _,suffix in ipairs({"",".bak",".tmp",".amaryllis-tmp",".amaryllis-backup"}) do
             local target=path..suffix
