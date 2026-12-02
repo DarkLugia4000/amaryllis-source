@@ -1331,6 +1331,17 @@ s.bridgeRequest.answeredAt=os.clock()-UI.REJECTED_NOTICE_SECONDS-1
 assert(ui:draw(s));assert(not hasText('AUTOPILOT ALREADY ACTIVE') and hasText('SYSTEMS NORMAL'))
 """)
 
+    def test_status_line_is_blank_while_systems_are_stopped(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+assert(ui:draw(s));assert(hasText('SYSTEMS NORMAL'))
+s.systemsStartup={active=false,available=true,phase='STOPPED'}
+assert(ui:draw(s));assert(not hasText('SYSTEMS NORMAL') and hasText('SYSTEMS OFF'))
+-- A fault still shows while systems are stopped.
+s.faults={'CHAMBER FL OFFLINE'}
+assert(ui:draw(s));assert(hasText('CHAMBER FL OFFLINE'))
+""")
+
     def test_route_page_holds_forced_stops(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'NAV')

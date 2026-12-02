@@ -5,6 +5,11 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Navigator: with nothing to report, the status line reads SYSTEMS NORMAL only
+  while systems run (systemsStartup.active) and is blank while they are
+  stopped; faults and other messages still show. The ISSUES list's empty row
+  follows the same rule.
+
 - First boot installation: importing the fleet's assignments writes
   /installer/first-boot.json. Core's next plain start (/startup.lua) runs
   /installer/first_boot.lua before the console: core answers registry

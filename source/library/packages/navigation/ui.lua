@@ -34,6 +34,8 @@ local function vessel(s,key)
 end
 -- Summary: Select the first current issue for the common message line.
 -- Reads receipt validity, assembly, emergency, fleet and fault state to choose one current status message.
+-- With nothing to report it returns SYSTEMS NORMAL while systems run (systemsStartup.active)
+-- and an empty message while they are stopped.
 local function issue(r,s)
     if not live(s) then return 'WAITING FOR FRESH CORE STATUS','yellow' end
     if disassembled(s) then return 'VESSEL DISASSEMBLED','red' end
@@ -55,6 +57,7 @@ local function issue(r,s)
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     local systems=s.systemsStartup or {}
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
+    if systems.active~=true then return '','green' end
     return 'SYSTEMS NORMAL','green'
 end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
@@ -983,9 +986,11 @@ function UI:settings(f,s)
     elseif sub=='ISSUES' then
         local faults=copy(s.faults or {})
         local current=issue(self,s)
-        if current~='SYSTEMS NORMAL' then table.insert(faults,1,current) end
+        if current~='SYSTEMS NORMAL' and current~='' then table.insert(faults,1,current) end
         local offset=self:settingsPager(f,#faults,8)
-        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and 'SYSTEMS NORMAL' or ''),#faults>0 and 'yellow' or 'green',1,330) end
+        -- An empty list reads SYSTEMS NORMAL while systems run and stays blank while they are stopped.
+        local empty=current=='SYSTEMS NORMAL' and 'SYSTEMS NORMAL' or ''
+        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and empty or ''),#faults>0 and 'yellow' or 'green',1,330) end
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)
