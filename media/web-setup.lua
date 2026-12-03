@@ -260,6 +260,26 @@ local function systemsRunning()
     local legacy=readJSONFile("/avionics/data/systems-intent.json")
     return legacy~=nil and legacy.active==true
 end
+-- True while core's flight software, running beside this setup on the same
+-- computer, reports a definite DISASSEMBLED reading in its published runtime
+-- snapshot (os.__amaryllisRuntime, published within the last 2 seconds).
+-- Disassembly already suspends lift control and keeps the systems intent so
+-- systems resume after reassembly; core's software can then be replaced
+-- safely. A missing, stopped or older snapshot counts as assembled.
+-- Summary: Read core's published runtime snapshot: true for a fresh DISASSEMBLED assembly reading.
+local function vesselDisassembled()
+    local runtime=type(os)=="table" and os.__amaryllisRuntime
+    if type(runtime)~="table" or runtime.running==false or type(runtime.publishedAt)~="number" then return false end
+    local now=os.clock()
+    if now<runtime.publishedAt or now-runtime.publishedAt>2 then return false end
+    local assembly=type(runtime.snapshot)=="table" and runtime.snapshot.assembly
+    return type(assembly)=="table" and assembly.state=="DISASSEMBLED"
+end
+-- The systems lock applies while the saved intent says systems run; a fresh
+-- DISASSEMBLED reading from core's flight software lifts it.
+local function systemsLocked()
+    return systemsRunning() and not vesselDisassembled()
+end
 -- Downloads and checks the new release files and every core payload object
 -- (in memory), builds the new file set (Setup.updatePlan: programs, merged
 -- configuration, calibration defaults new to core, installation record) plus
@@ -402,7 +422,7 @@ local function coreScreen(Setup,release,id,releaseBase,latest)
         elseif event=="char" and a:lower()=="q" then return
         elseif event=="char" and a:lower()=="w" and latest then
             if state.imported~=true then notice="Import assignments before updating core"
-            elseif systemsRunning() then notice="STOP SYSTEMS before updating core"
+            elseif systemsLocked() then notice="STOP SYSTEMS before updating core"
             elseif confirm("Update core to "..latest.label.."?") then
                 local _,issue=startCoreUpdate(id,release,latest)
                 local lines=wrap(tostring(issue),term.getSize()-1)
@@ -713,16 +733,16 @@ end
 
 -- latest: the newer release ({base, releaseId, label}) or nil when core runs
 -- the release the loader found. Refuses before import and while systems run
--- (the checks of W on core's screen). On a failed preparation it shows the
+-- on an assembled vessel (the checks of W on core's screen). On a failed preparation it shows the
 -- reason; on success core restarts into the update.
--- Summary: latest: the newer release ({base, releaseId, label}) or nil when core runs the release the loader found. Refuses before import and while systems run (the checks of W on core's screen). On a failed preparation it shows the reason; on success core restarts into the update.
+-- Summary: latest: the newer release ({base, releaseId, label}) or nil when core runs the release the loader found. Refuses before import and while systems run on an assembled vessel (the checks of W on core's screen). On a failed preparation it shows the reason; on success core restarts into the update.
 local function updateCommand(Setup,release,id,latest)
     if not latest then return message("NO NEWER RELEASE",{"Core runs "..release.installedLabel.."."},GREEN) end
     local state=Setup.deployment(CORE_MEDIA,release)
     if state.imported~=true then
         return message("UPDATE NOT STARTED",{"Import assignments before updating core."},RED)
     end
-    if systemsRunning() then return message("UPDATE NOT STARTED",{"STOP SYSTEMS before updating core."},RED) end
+    if systemsLocked() then return message("UPDATE NOT STARTED",{"STOP SYSTEMS before updating core."},RED) end
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(3,"Installed  "..release.installedLabel)
     line(4,"Newest     "..latest.label)
