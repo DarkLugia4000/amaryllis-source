@@ -139,15 +139,15 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "FED20D62",
-      "bytes": 276122,
-      "object": "25088365c1e0e15d66ad29c54d30d0af69e97176f8e8ea38c1b8be924b724372",
+      "adler32": "E81165CA",
+      "bytes": 279809,
+      "object": "8b1ea10c4dcc8ddca4715981d7cb4c4e06085dd26aa3eb3d9f18429c0472b830",
       "path": "/packages/navigation/main.lua"
     },
     {
-      "adler32": "B16CB970",
+      "adler32": "B189B972",
       "bytes": 621,
-      "object": "e779cab7003cd1492602c877c078e875cba63769306e151a08edca3e0669f676",
+      "object": "90d245c8756a70293ee0aceb50f08da864b021c6ddccab1a90a593683c00e723",
       "path": "/packages/navigation/manifest.json"
     },
     {
@@ -193,15 +193,15 @@
       "path": "/packages/thrust/lb/config.json"
     },
     {
-      "adler32": "8CD04204",
-      "bytes": 259651,
-      "object": "ac32d79abd84a9755680afcf96a71b35a54cc019c534bfabf28e4b37f10bd263",
+      "adler32": "264E9D0D",
+      "bytes": 259934,
+      "object": "b67233d8ed0be277c98742895b2025c8dcf927634355f7cd01ad7cfa0cbd2d6b",
       "path": "/packages/thrust/lb/main.lua"
     },
     {
-      "adler32": "0E5AD6E5",
+      "adler32": "0E76D6E7",
       "bytes": 709,
-      "object": "27d2ce6c0dc1665d1540e5154e1a47958368451c42cb92dd9f6b6543f4ba3e68",
+      "object": "f1319c88f1d2d26778f5d56df303357f4ef6df1742ba7cf2fb06263ae91bed46",
       "path": "/packages/thrust/lb/manifest.json"
     },
     {
@@ -211,15 +211,15 @@
       "path": "/packages/thrust/ls/config.json"
     },
     {
-      "adler32": "8CD04204",
-      "bytes": 259651,
-      "object": "ac32d79abd84a9755680afcf96a71b35a54cc019c534bfabf28e4b37f10bd263",
+      "adler32": "264E9D0D",
+      "bytes": 259934,
+      "object": "b67233d8ed0be277c98742895b2025c8dcf927634355f7cd01ad7cfa0cbd2d6b",
       "path": "/packages/thrust/ls/main.lua"
     },
     {
-      "adler32": "6288D72B",
+      "adler32": "62A4D72D",
       "bytes": 709,
-      "object": "147ea690d63f6007956921ee4d1e8bcb27aea3b065e07864a8d701bebf0866c4",
+      "object": "81fd00dacc1c1e169c9e78d0bb463a421f09ddc62d098f3576a2207667d2f2c3",
       "path": "/packages/thrust/ls/manifest.json"
     },
     {
@@ -229,15 +229,15 @@
       "path": "/packages/thrust/rb/config.json"
     },
     {
-      "adler32": "8CD04204",
-      "bytes": 259651,
-      "object": "ac32d79abd84a9755680afcf96a71b35a54cc019c534bfabf28e4b37f10bd263",
+      "adler32": "264E9D0D",
+      "bytes": 259934,
+      "object": "b67233d8ed0be277c98742895b2025c8dcf927634355f7cd01ad7cfa0cbd2d6b",
       "path": "/packages/thrust/rb/main.lua"
     },
     {
-      "adler32": "2C1ED6FD",
+      "adler32": "2C3AD6FF",
       "bytes": 709,
-      "object": "65bb5b7d6ff4d72d1b38d73ce9ce21017f47469dc5ada3367ba9abf1e42319a2",
+      "object": "241da5da391868067abe5bf6c578fd655c0cc960b15dacd315252b9d50dc37f4",
       "path": "/packages/thrust/rb/manifest.json"
     },
     {
@@ -247,19 +247,19 @@
       "path": "/packages/thrust/rs/config.json"
     },
     {
-      "adler32": "8CD04204",
-      "bytes": 259651,
-      "object": "ac32d79abd84a9755680afcf96a71b35a54cc019c534bfabf28e4b37f10bd263",
+      "adler32": "264E9D0D",
+      "bytes": 259934,
+      "object": "b67233d8ed0be277c98742895b2025c8dcf927634355f7cd01ad7cfa0cbd2d6b",
       "path": "/packages/thrust/rs/main.lua"
     },
     {
-      "adler32": "804CD743",
+      "adler32": "8068D745",
       "bytes": 709,
-      "object": "a37b93b9ed42e53ad511e7ae2f6116395ce961859780af64931937d8eb02c776",
+      "object": "f3ab6c71c56b17b773e9dc29944ee08d2c5fc66beb14933020940b4e7ba00fa7",
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "1d83d1365c973c8396ee1b73a2724241193714081ae7eb6af8d4d104df628877",
+  "libraryId": "4e156567e404e4be08d604e350f6435f66cdf900c5f9f9252963030bcfeb508f",
   "roles": {
     "chamber_bl": {
       "packageId": "amaryllis.chamber.bl",
@@ -291,7 +291,7 @@
     },
     "navigator": {
       "packageId": "amaryllis.navigator",
-      "version": 15
+      "version": 16
     },
     "primary_l": {
       "packageId": "amaryllis.primary.l",
@@ -303,19 +303,19 @@
     },
     "thrust-lb": {
       "packageId": "amaryllis.thrust.lb",
-      "version": 6
+      "version": 7
     },
     "thrust-ls": {
       "packageId": "amaryllis.thrust.ls",
-      "version": 7
+      "version": 8
     },
     "thrust-rb": {
       "packageId": "amaryllis.thrust.rb",
-      "version": 6
+      "version": 7
     },
     "thrust-rs": {
       "packageId": "amaryllis.thrust.rs",
-      "version": 7
+      "version": 8
     }
   },
   "schemaVersion": 1
