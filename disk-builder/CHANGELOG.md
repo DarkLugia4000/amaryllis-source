@@ -5,6 +5,14 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Core update: a disassembled vessel lifts the systems lock. W on core's web
+  setup screen and Tools > Update core proceed while the saved systems intent
+  says running when core's flight software published a DISASSEMBLED assembly
+  reading in the last 2 seconds; an assembled, stale or stopped snapshot keeps
+  STOP SYSTEMS before updating core. The intent stays saved, so systems resume
+  after reassembly as before. The Update core page shows Systems as RUNNING,
+  DISASSEMBLED in that case.
+
 - Navigator AP route progress: waypoints are small filled circles (purple
   once passed) in place of ticks. Waypoints, chevron and destination share one
   scale from the route's start to the destination circle's centre, so each

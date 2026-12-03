@@ -7,12 +7,12 @@
   "install-pixels.lua": "2425d1d8bc48a964ba5b6e801a55f67c4daf54c6f862fbcfcbdd663b9965761d",
   "install-screen.lua": "f77de7667522c2d4159de38bf874e75c318b54a70f73577b7c71b7ed2b32ad5e",
   "installer.lua": "d18128e069e35afc05917a2450ec76549908327a9fed1480b634880b21089f3d",
-  "panel-console.lua": "163bd00cba43f630539a507b47e8e93890d25eb3ce90584ae2353326881c795d",
+  "panel-console.lua": "b6b7ebf847d2958dc04cbabf27f17ca97c6ebe3f0c1b095a957c736c1d805a32",
   "pastebin-loader.lua": "f2e44d4c63a477500572ce09d84503f9de690e9f23b007308946fc237007b13a",
   "remote-panel.lua": "9832468a3abb3d0c3d808db5f7d7fd184a7ee07380c2d27a496bbe9749b62c78",
   "runtime-loader.lua": "1594ed67e19c1141c8544945dc69899f0fc558a20f46e0c6506c5cdeed8bfc02",
   "setup.lua": "a2accde365597ac542c2ad4768aafdc1fe421e50909e21b152aaa995f488b614",
   "startup.lua": "844651c596c554295b66f1e82cde0a68aeb0850295f8e89abfcb339c57ad88da",
   "update-recovery.lua": "f9bcda41894308107239e0b6293f9eb05aac7690f32fa90c3519e2813edadd3b",
-  "web-setup.lua": "f16dbac7884d8e72d1ef4a5ba58dd7dfb1a8af045786f56554be6ba634648faa"
+  "web-setup.lua": "e481e3712fa624e59769ceb7d2691dec8739edcaadbd57def57dd8d33c634174"
 }

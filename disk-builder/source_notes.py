@@ -1517,6 +1517,8 @@ SUMMARIES.update({
  'mergeSettings': 'Merge stored settings over a release\'s defaults, keeping every stored value.',
  'knownRelease': 'Accept this release or an earlier release of the same deployment.',
  'systemsRunning': 'Read core\'s saved systems intent: true while lift control should be running.',
+ 'vesselDisassembled': 'Read core\'s published runtime snapshot: true for a fresh DISASSEMBLED assembly reading.',
+ 'systemsLocked': 'Hold core updates while systems run on an assembled vessel.',
  'startCoreUpdate': 'Download the new release, record the update and boot core into the new web setup.',
  'message': 'Show a titled message and wait for a key, or count down and close on its own before a restart.',
  'removeRegistration': 'Remove this computer\'s registration payload and ask core to clear its role, so it can register again.',

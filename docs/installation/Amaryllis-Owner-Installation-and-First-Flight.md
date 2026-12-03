@@ -407,12 +407,16 @@ APPLYING, VERIFYING BOOT, COMPLETE; RESTORING during a restore), the file being
 written with its own bar, a bar for all files, the disk and core's free space.
 
 1. Support the vessel and stop flight systems before opening update setup.
+   While the vessel is disassembled, core can update with systems still
+   running: disassembly already suspends lift control, and systems resume
+   after reassembly.
 2. Attach a disk drive to core and insert a blank disk, or a disk labelled
    `amaryllis-update`. Core labels a blank disk `amaryllis-update`. Other files
    on a labelled update disk are kept. Debug and waypoint disks are refused for
    updates, and the recorder and waypoint library skip the update disk.
 3. On core's panel, open **Tools > Update core**. It shows the installed release,
-   the update disk core would use, whether systems are stopped and whether
+   the update disk core would use, whether systems are stopped (RUNNING,
+   DISASSEMBLED when the vessel's disassembly lifts the lock) and whether
    assignments are imported. **Check for update and install** looks up the newest
    release on the `release` branch and asks before updating; it reports
    **NO NEWER RELEASE** when core already runs it. Running

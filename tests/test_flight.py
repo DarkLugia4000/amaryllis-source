@@ -2994,6 +2994,14 @@ h=fs.open("/avionics/data/vessel-state.json","w");h.write('{"sections":{"systems
 local s=panel:updateState()
 return s.installed.."|"..s.releaseId.."|"..s.disk.."|"..s.systems.."|"..tostring(s.imported)""")
         self.assertEqual(state, "v4.0.0 (main 1a2b3c4)|amaryllis-0123456789ab|NONE INSERTED|RUNNING|false")
+        # A fresh DISASSEMBLED reading from core's flight software lifts the systems lock;
+        # the panel says so beside RUNNING. A stale snapshot does not.
+        lua.execute("CLOCK=100;os.clock=function() return CLOCK end;"
+                    "os.__amaryllisRuntime={running=true,publishedAt=99,snapshot={assembly={state='DISASSEMBLED'}}}")
+        self.assertEqual(lua.execute("return panel:updateState().systems"), "RUNNING, DISASSEMBLED")
+        lua.execute("CLOCK=105")
+        self.assertEqual(lua.execute("return panel:updateState().systems"), "RUNNING")
+        lua.execute("os.__amaryllisRuntime=nil")
         # After a local update the installation record names another release: the panel shows its commit.
         state = lua.execute(r"""
 local h=fs.open("/amaryllis-install.json","w")

@@ -236,7 +236,9 @@ Panel.updateDisk=updateDisk
 -- Summary: Read the state shown on Tools > Update core from core's drive and disk drives.
 -- installed: installedLabel; releaseId: /amaryllis-install.json's release ID;
 -- disk: updateDisk; systems: RUNNING while the saved systems intent is
--- active, else STOPPED; imported: core's assignments are imported.
+-- active, else STOPPED, with ", DISASSEMBLED" while core's flight software
+-- published a DISASSEMBLED reading in the last 2 seconds (web setup then
+-- allows the update with systems running); imported: core's assignments are imported.
 function Panel:updateState()
     local release=readJSON("/installer/web/release.json")
     local journal=readJSON("/amaryllis-install.json")
@@ -245,6 +247,13 @@ function Panel:updateState()
     local vessel=readJSON("/avionics/data/vessel-state.json") or readJSON("/avionics/data/vessel-state.json.bak") or {}
     local intent=type(vessel.sections)=="table" and vessel.sections.systemsIntent
     state.systems=type(intent)=="table" and intent.active==true and "RUNNING" or "STOPPED"
+    local runtime=type(os)=="table" and os.__amaryllisRuntime
+    local snapshot=type(runtime)=="table" and runtime.running~=false and type(runtime.publishedAt)=="number" and
+        type(os.clock)=="function" and os.clock()>=runtime.publishedAt and os.clock()-runtime.publishedAt<=2 and runtime.snapshot
+    local assembly=type(snapshot)=="table" and snapshot.assembly
+    if state.systems=="RUNNING" and type(assembly)=="table" and assembly.state=="DISASSEMBLED" then
+        state.systems="RUNNING, DISASSEMBLED"
+    end
     local deployment=readJSON("/installer/web/deployment.json")
     state.imported=type(deployment)=="table" and deployment.imported==true
     return state

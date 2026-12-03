@@ -1774,6 +1774,35 @@ return table.concat(printed,"|").."|waited:"..tostring(waited)""")
         self.assertNotIn("/installer/update/record.json", rerun.files)
         self.assertNotIn("recovery", rerun.files["/startup.lua"])
 
+    def test_disassembled_vessel_lifts_the_systems_lock(self):
+        """A fresh DISASSEMBLED reading in core's published runtime snapshot lets W and the
+        panel's Update core proceed while the saved systems intent still says running; a
+        stale or assembled snapshot keeps the lock."""
+        def runtime(state, age=0, running=True):
+            def prepare(computer):
+                attach([Drive()])(computer)
+                computer.lua.execute(
+                    "os.__amaryllisRuntime={running=%s,publishedAt=os.clock()-%s,snapshot={assembly={state='%s'}}}"
+                    % ("true" if running else "false", age, state))
+            return prepare
+        network, core, _, _ = self.imported()
+        core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
+        panel = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=runtime("DISASSEMBLED"))
+        self.assertNotIn("STOP SYSTEMS before updating core", panel.text())
+        self.assertIn("(y/n)", panel.text())
+        panel.key("y")
+        self.assertIn("CORE UPDATE READY", panel.text())
+        network.pop(0)
+        w = Computer(network, 0, dict(core.files), base=BASE2, prepare=runtime("DISASSEMBLED")).key("w")
+        self.assertNotIn("STOP SYSTEMS before updating core", w.text())
+        self.assertIn("(y/n)", w.text())
+        for name, prepare in (("assembled", runtime("ASSEMBLED")), ("stale", runtime("DISASSEMBLED", age=3)),
+                              ("stopped", runtime("DISASSEMBLED", running=False))):
+            network.pop(0)
+            held = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=prepare)
+            self.assertIn("STOP SYSTEMS before updating core", held.text(), name)
+            self.assertNotIn(UPDATE_RECORD, held.files, name)
+
     def test_no_update_is_offered_on_core_s_own_release(self):
         network, core, _, _ = self.imported()
         rerun = Computer(network, 0, dict(core.files))
