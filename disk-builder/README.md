@@ -139,8 +139,10 @@ named backup to finish recovery before applying another update.
 
 ## Web install (Pastebin)
 
-Every push to `main` on GitHub runs `.github/workflows/release.yml`, which builds
-the media folder from the repository source and publishes it, together with
+After a push to `main` on GitHub, `.github/workflows/release.yml` waits for
+`.github/workflows/tests.yml`. When check and the vessel, ui, install and build
+regression areas all pass, it builds the media folder from the tested commit
+and publishes it, together with
 the `web/` folder's files, under `media/` on the `release` branch. The Pastebin loader (`media/loader.lua`, with the repository filled in)
 looks up the newest release commit and runs `web-setup.lua` from it, so every
 computer of one installation uses the same build. Computers need HTTP (on by

@@ -82,9 +82,10 @@ for published web releases, state-reader updates, interrupted-update recovery
 and restarting affected computers. For local source deployments, use the
 [Windows builder and updater](disk-builder/README.md#update-an-existing-ship).
 
-Pushes to `main` trigger the [release workflow](.github/workflows/release.yml).
-After a successful build, installer media is published to the `release` branch
-for the Pastebin loader.
+After a push to `main`, the [release workflow](.github/workflows/release.yml)
+waits for the [source and runtime checks](.github/workflows/tests.yml). When
+check and all four regression areas pass, it builds the tested commit and
+publishes the installer media to the `release` branch for the Pastebin loader.
 
 ## Development
 

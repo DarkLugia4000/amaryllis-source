@@ -120,8 +120,9 @@ Or import, commit and push to the current branch's configured Git upstream:
 `--push` includes the import step and requires a clean checkout synchronized
 with its configured upstream branch. Commit or stash existing development work
 and synchronize the branch first. The generated commit
-contains only the changed tuning files. The normal push workflow then builds
-release media when the destination is `main`. A failed push leaves the local
+contains only the changed tuning files. When the destination is `main`, the
+release workflow builds and publishes release media once the push's checks and
+regression areas pass. A failed push leaves the local
 tuning commit available for `git push` to retry. An unchanged import creates no
 commit and performs no push.
 

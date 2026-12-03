@@ -5,6 +5,15 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Release workflow: publishing waits for the source and runtime checks. After
+  a push to main, release.yml runs when tests.yml finishes and publishes only
+  if check and the vessel, ui, install and build areas all passed. It builds
+  the commit the checks tested, and skips a commit when the release branch
+  already holds media from that commit or a later one, so check runs that
+  finish out of order never replace newer media with older. A manual run
+  still publishes without waiting. A build-area test requires release.yml to
+  name tests.yml's workflow, so renaming one side alone fails the tests.
+
 - Tests: the tests package creates the checkout's .cache folder when it loads,
   so an area run in a fresh checkout has it. The vessel and build areas failed
   on CI because RecordingTests, WindowsBuilderTests and ProjectReleaseTests put

@@ -1247,6 +1247,17 @@ end
         modules = {"tests." + path.stem for path in (project.ROOT / "tests").glob("test_*.py")}
         self.assertEqual(sorted(modules - set(project.SUITES)), [])
 
+    def test_release_publishing_waits_for_the_checks_workflow(self):
+        """release.yml names tests.yml's workflow by its name; renaming one side alone would stop every release."""
+        import re
+        workflows = ROOT / ".github/workflows"
+        checks = re.search(r"^name:\s*(.+?)\s*$", (workflows / "tests.yml").read_text(encoding="utf-8"), re.M)
+        release = (workflows / "release.yml").read_text(encoding="utf-8")
+        self.assertIsNotNone(checks)
+        self.assertIn(f'workflows: ["{checks.group(1)}"]', release)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", release)
+        self.assertNotRegex(release, r"(?m)^  push:")
+
     def test_every_test_class_is_in_exactly_one_area(self):
         """project.py test AREA runs only listed classes; an unplaced or doubly placed class would be skipped or run twice."""
         placed = project.area_classes()
