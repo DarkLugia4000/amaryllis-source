@@ -146,6 +146,24 @@ calibration, not vessel blocks, schematics or a Minecraft save.
 
     .\.venv\Scripts\python.exe project.py test
 
+Run one or more areas with project.py test AREA...; each area imports only its
+own test modules and writes its results to output/tests/<area>:
+
+    .\.venv\Scripts\python.exe project.py test vessel
+    .\.venv\Scripts\python.exe project.py test ui build
+
+| Area | Covers |
+| --- | --- |
+| vessel | Flight control, autopilot and route guidance, propulsion, persistence of flight state, settings validation, core worker recovery |
+| ui | Navigator and heading displays, their pages, settings navigation and status text |
+| install | Disk and web setup, core updates, first boot, endpoint identity, world locks |
+| build | Builder and bundling, releases, repository and source integrity, tuning import |
+
+The areas are listed in project.py AREAS. Each test class belongs to exactly
+one area, which RepositoryTests checks; a new test class in a module that
+spans several areas (test_state, test_release, test_route_guidance) is added
+to AREAS by name.
+
 Run an individual maintained suite from the repository root with:
 
     .\.venv\Scripts\python.exe -m unittest tests.test_displays

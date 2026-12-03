@@ -13,6 +13,30 @@ ROOT = Path(__file__).resolve().parent
 HOME = ROOT / "disk-builder"
 SUITES = ("tests.test_builder", "tests.test_state", "tests.test_displays", "tests.test_flight", "tests.test_route_guidance", "tests.test_propulsion_model",
           "tests.test_installer", "tests.test_release", "tests.test_tuning_import")
+# project.py test AREA...: each test class belongs to exactly one area (whole
+# modules, or single classes from modules that cover several areas). An area run
+# imports only its own modules. RepositoryTests checks that every test class in
+# SUITES is in exactly one area, so a new class has to be placed here.
+AREAS = {
+    # Vessel behaviour: flight control, autopilot and route guidance, propulsion,
+    # persistence of flight state, settings validation and core worker recovery.
+    "vessel": ("tests.test_flight", "tests.test_propulsion_model",
+               "tests.test_route_guidance.RouteGuidanceTests",
+               "tests.test_state.PersistenceTests", "tests.test_state.PersistentModesTests",
+               "tests.test_state.AltitudeCeilingTests", "tests.test_state.LeverHandoverTests",
+               "tests.test_state.PropulsionStartGateTests", "tests.test_state.PrimaryDriveLimitTests",
+               "tests.test_state.ConfigRegistryTests", "tests.test_release.WorkerRecoveryTests"),
+    # Displays: navigator and heading displays, their pages, settings navigation and text.
+    "ui": ("tests.test_displays", "tests.test_route_guidance.NavigatorPhaseTests",
+           "tests.test_state.AltitudeTapeCeilingTests", "tests.test_state.SettingsNavigationTests"),
+    # Installation: disk and web setup, core updates, first boot, endpoint identity and world locks.
+    "install": ("tests.test_installer", "tests.test_state.ApplicationIdentityTests",
+                "tests.test_release.WorldLockTests"),
+    # Build and release: the builder, bundling, releases, repository integrity and tuning import.
+    "build": ("tests.test_builder", "tests.test_release.ProjectReleaseTests",
+              "tests.test_release.RepositoryTests", "tests.test_release.SourceIntegrityTests",
+              "tests.test_tuning_import"),
+}
 # project.py test --quick: display rendering, source quoting/readability and the
 # repository's compile, bundle round-trip and payload-layout checks. Worker integration
 # runs (tests.test_release.WorkerRecoveryTests) are in the full suite only.
@@ -112,10 +136,32 @@ class ProgressResult(unittest.TextTestResult):
             print(f"        {'FAIL' if failed else 'ERROR'} in {subtest.id().removeprefix('tests.')}", flush=True)
 
 
-def tests(quick=False):
-    """Run the maintained regression suites against isolated portable fixtures."""
-    suites = QUICK_SUITES if quick else SUITES
-    output = ROOT / "output/tests"
+def area_classes():
+    """Map every test class in SUITES ("module.Class") to the AREAS entries that include it."""
+    placed = {}
+    for name in SUITES:
+        module = __import__(name, fromlist=["*"])
+        for attribute, value in vars(module).items():
+            if isinstance(value, type) and issubclass(value, unittest.TestCase) and value.__module__ == name:
+                key = name + "." + attribute
+                placed[key] = [area for area, entries in AREAS.items()
+                               for entry in entries if entry in (name, key)]
+    return placed
+
+
+def tests(quick=False, areas=()):
+    """Run the maintained regression suites against isolated portable fixtures.
+
+    With areas, runs only the AREAS entries of those areas and writes the
+    results to output/tests/<areas joined by "+">; otherwise all of SUITES (or
+    QUICK_SUITES with quick) to output/tests.
+    """
+    if areas:
+        suites = tuple(entry for area in areas for entry in AREAS[area])
+        output = ROOT / "output/tests" / "+".join(areas)
+    else:
+        suites = QUICK_SUITES if quick else SUITES
+        output = ROOT / "output/tests"
     output.mkdir(parents=True, exist_ok=True)
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(name) for name in suites)
     ProgressResult.total = suite.countTestCases()
@@ -368,7 +414,9 @@ def main():
     native = commands.add_parser("cobalt")
     native.add_argument("--cc-mod", type=Path, required=True)
     native.add_argument("--java", type=Path)
-    test = commands.add_parser("test")
+    test = commands.add_parser("test", help="Run the regression suites, or only the named areas")
+    test.add_argument("areas", nargs="*", choices=sorted(AREAS), metavar="AREA",
+                      help="Run only these areas: " + ", ".join(sorted(AREAS)))
     test.add_argument("--quick", action="store_true")
     analysis = commands.add_parser("analyze-recording", help="Analyze a recording CSV or directory")
     analysis.add_argument("recording", type=Path)
@@ -393,7 +441,9 @@ def main():
     if args.command == "check":
         check()
     elif args.command == "test":
-        raise SystemExit(tests(args.quick))
+        if args.areas and args.quick:
+            parser.error("test: --quick runs its own selection; name areas or --quick, not both")
+        raise SystemExit(tests(args.quick, tuple(dict.fromkeys(args.areas))))
     elif args.command == "cobalt":
         cobalt(args.cc_mod, args.java)
     elif args.command == "analyze-recording":

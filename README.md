@@ -103,6 +103,12 @@ Run the full regression suite with:
 .\.venv\Scripts\python.exe project.py test
 ```
 
+or only some areas (vessel, ui, install, build) with, for example:
+
+```powershell
+.\.venv\Scripts\python.exe project.py test vessel ui
+```
+
 The Lua tests use Lupa 2.6 with its Lua 5.2 engine. Synthetic computer assignments
 allow the regression suites to run without a Minecraft save. In-game recordings
 are still needed to validate physical handling and tuning.

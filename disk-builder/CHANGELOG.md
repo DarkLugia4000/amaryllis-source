@@ -5,6 +5,15 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Tests: project.py test AREA... runs only the named areas: vessel (flight,
+  autopilot, route guidance, propulsion, flight-state persistence, settings
+  validation, worker recovery), ui (navigator and heading displays), install
+  (setup, updates, first boot, identity, world locks) and build (builder,
+  releases, repository integrity, tuning import). Each area imports only its
+  own modules and writes to output/tests/<area>; project.py test with no area
+  still runs everything. Every test class belongs to exactly one area,
+  checked by RepositoryTests.
+
 - SEL HEADING: new Round held scroll to whole deg setting (ON/OFF, on by default,
   cockpit.heading_hold_rounding 1/0). With it on, a held heading input rounds
   the selected heading to the nearest whole degree and advances through whole

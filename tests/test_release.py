@@ -1247,6 +1247,13 @@ end
         modules = {"tests." + path.stem for path in (project.ROOT / "tests").glob("test_*.py")}
         self.assertEqual(sorted(modules - set(project.SUITES)), [])
 
+    def test_every_test_class_is_in_exactly_one_area(self):
+        """project.py test AREA runs only listed classes; an unplaced or doubly placed class would be skipped or run twice."""
+        placed = project.area_classes()
+        self.assertEqual({name: areas for name, areas in placed.items() if len(areas) != 1}, {})
+        known = set(placed) | set(project.SUITES)
+        self.assertEqual(sorted(entry for entries in project.AREAS.values() for entry in entries if entry not in known), [])
+
     def test_no_program_reseeds_the_shared_random_generator(self):
         """rednet takes message IDs from math.random and drops recently seen IDs; reseeding makes computers collide."""
         import re
