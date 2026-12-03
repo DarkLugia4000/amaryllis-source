@@ -1207,6 +1207,74 @@ s.displayStale=false;s.assembly={state='ASSEMBLED',assembled=true}
 ui.shipView='PROP';assert(ui:draw(s));assert(hasText('MAIN ENGINES'))
 """)
 
+    def test_ap_flight_data_pages(self):
+        lua=self.runtime()
+        lua.execute("""
+local ui,s=navFixture(342,216,'NAV')
+s.autopilot.active=true;s.autopilot.state='CRUISE';s.autopilot.route={kind='waypoints',index=1,entries=s.autopilot.playlist}
+s.autopilot.distance=1200;s.autopilot.requestedSpeed=3.5;s.autopilot.requestedHeading=91
+s.vessel.position={x=-409.8,y=210,z=1291.4};s.autopilot.playlist[1].z=-1288
+local function region(kind,page)
+ for _,r in ipairs(ui.regions) do if r.action.localAction==kind and r.action.page==page then return r end end
+end
+-- Page 1: distance and position, with the destination's X and Z as targets; only > is live.
+assert(ui:draw(s))
+assert(hasText('DIST B') and hasText('1200.0') and hasText('POSITION X, Z') and hasText('-409.8, 1291.4'))
+assert(hasText('1.0, -1288.0') and not hasText('TARGET 1.0, -1288.0'),'destination X, Z without the TARGET word')
+-- ETA under DIST: distance over the destination's cruise speed (1200 / 3 = 400 s), as on the ROUTE page.
+assert(hasText('ETA 6:40'))
+assert(hasText('0%') and not hasText('ROUTE PROGRESS') and not hasText('ROUTE DEVIATION') and not hasText('CROSS-TRACK'))
+s.autopilot.distance=nil;assert(ui:draw(s));assert(hasText('ETA --'));s.autopilot.distance=1200;assert(ui:draw(s))
+assert(not hasText('POS X') and not hasText('POS Z'),'one position field')
+assert(not hasText('SPD B/S') and not hasText('HDG DEG') and not hasText('ALT Y'))
+assert(region('ap_data_page',1).enabled==false and region('ap_data_page',2).enabled==true)
+-- > turns to page 2: speed, heading and altitude with core's targets; only < is live.
+local r=region('ap_data_page',2);assert(ui:touch(r.x+5,r.y+5,s)==nil);assert(ui:draw(s))
+assert(hasText('SPD B/S') and hasText('TARGET 3.5') and hasText('HDG DEG') and hasText('TARGET 91.0') and hasText('ALT Y') and hasText('TARGET 210.0'))
+assert(not hasText('DIST B') and not hasText('POSITION'))
+assert(region('ap_data_page',1).enabled==true and region('ap_data_page',2).enabled==false)
+-- No position while the vessel snapshot is stale; the page stays until AP ends.
+r=region('ap_data_page',1);ui:touch(r.x+5,r.y+5,s);s.displayStale=true;assert(ui:draw(s))
+assert(hasText('--, --') and not hasText('-409.8'))
+s.displayStale=false;ui:touch(region('ap_data_page',2).x+5,region('ap_data_page',2).y+5,s)
+s.autopilot.active=false;assert(ui:draw(s));s.autopilot.active=true;assert(ui:draw(s))
+assert(hasText('DIST B'),'a new AP session starts on page 1')
+""")
+
+    def test_ap_route_progress_line(self):
+        lua=self.runtime()
+        lua.execute("""
+local ui,s=navFixture(342,216,'NAV')
+local entries={{name='A',x=0,z=0,cruiseSpeed=2},{name='B',x=100,z=0,cruiseSpeed=2},{name='C',x=200,z=0,cruiseSpeed=2}}
+s.autopilot.active=true;s.autopilot.state='CRUISE';s.autopilot.route={kind='waypoints',index=1,entries=entries}
+local function colour(x,y) return ui.previous[y+1]:byte(x+1) end
+local PURPLE,WHITE,GRAY=10,0,7
+-- AP engages 100 B before A: the route is 300 B long and progress starts at 0.
+s.autopilot.distance=100;assert(ui:draw(s))
+assert(hasText('0%') and not hasText('ROUTE PROGRESS'),'a white percentage left of the track, no label')
+assert(colour(34,178)==PURPLE and colour(120,178)==GRAY,'chevron tip at the start of the scale, track ahead gray')
+-- One scale from x 34 (start) to x 202 (destination centre): A at 1/3 is x 90, B at 2/3 is x 146.
+assert(colour(90,178)==WHITE and colour(90,176)==WHITE and colour(88,177)==WHITE,'waypoint A is a small filled circle')
+assert(colour(146,178)==WHITE and colour(146,175)~=WHITE,'waypoint B is a 5x5 circle, not a tick')
+assert(colour(202,178)==WHITE and colour(202,174)==WHITE and colour(198,178)==WHITE,'filled destination circle')
+-- Halfway to B: 150 B of 300 remain.
+s.autopilot.route.index=2;s.autopilot.distance=50;assert(ui:draw(s))
+assert(hasText('50%'))
+assert(colour(118,178)==PURPLE and colour(60,178)==PURPLE and colour(160,178)==GRAY,'chevron tip at x 118, track behind it purple')
+assert(colour(90,176)==PURPLE and colour(146,176)==WHITE,'A passed, B ahead')
+-- Arrived at C: the chevron reaches the circle and the circle turns purple.
+s.autopilot.route.index=3;s.autopilot.distance=0;assert(ui:draw(s))
+assert(hasText('100%') and colour(196,178)==PURPLE and colour(202,178)==PURPLE and colour(194,174)~=PURPLE,'on arrival the purple circle replaces the chevron')
+-- A new AP session measures its own route length again; seen first between A and B, the route
+-- counts from A (200 B of legs), so 20 B before B with 100 B after it is 40%.
+s.autopilot.active=false;assert(ui:draw(s));s.autopilot.active=true
+s.autopilot.route.index=2;s.autopilot.distance=20;assert(ui:draw(s))
+assert(hasText('40%'))
+-- No distance from core: no chevron and no percentage.
+s.autopilot.distance=nil;assert(ui:draw(s))
+assert(not hasText('0%') and colour(60,178)==GRAY and colour(110,178)==GRAY,'no purple track or chevron')
+""")
+
     def test_cruise_altitude_settings_and_abort(self):
         nav=(project.ROOT/'source/core/avionics/navigation_settings.lua').read_text(encoding='utf-8')
         lua=self.runtime()
@@ -1233,11 +1301,20 @@ end
 local function tap(r) return ui:touch(r.x+5,r.y+5,s) end
 -- General page: CRUISE ALTITUDE with ON / OFF, its Y and cruise acceleration.
 ui.settingsView='NAV AUTOPILOT';SELECTED={};assert(ui:draw(s))
-assert(hasText('CRUISE ALTITUDE') and hasText('Y 250.0') and hasText('Cruise acceleration b/s^2 0.500'))
-assert(SELECTED.ON.selected and not SELECTED.OFF.selected,'on by default')
+assert(hasText('Cruise altitude') and hasText('CRUISE Y 250.0') and hasText('Cruise acceleration b/s^2 0.500'))
+assert(not SELECTED.ON and not SELECTED.OFF,'cruise altitude is a checkbox')
+-- On by default: a white X in the box at the row's right end, and a tap sends 0.
+local function white(x,y) return ui.previous[y+1]:byte(x+1)==0 end
+local switch
+for _,e in ipairs(s.settings.entries) do if e.key=='nav_autopilot_cruise_altitude_enabled' then switch=e end end
+assert(white(324,55) and white(331,55) and white(328,59),'checked by default')
 local off=tap(region('key','nav_autopilot_cruise_altitude_enabled','value',0))
 assert(off.type=='setting_update' and off.value==0)
-assert(ui:draw(s))
+switch.value=0
+assert(ui:draw(s));assert(not white(328,59),'unchecked when off')
+local on=tap(region('key','nav_autopilot_cruise_altitude_enabled','value',1))
+assert(on.type=='setting_update' and on.value==1)
+switch.value=1;assert(ui:draw(s))
 local up=tap(region('key','nav_autopilot_cruise_altitude','value',255));assert(up and up.type=='setting_update','+ raises the cruise Y by its 5-block step')
 assert(not hasText('Alignment settling'),'the advanced settings are on their own pages')
 -- ADVANCED ROUTE SETTINGS: six groups; ALIGNMENT carries the depart margin.

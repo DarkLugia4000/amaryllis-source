@@ -5,6 +5,46 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Navigator AP route progress: waypoints are small filled circles (purple
+  once passed) in place of ticks. Waypoints, chevron and destination share one
+  scale from the route's start to the destination circle's centre, so each
+  waypoint sits at its share of the route's length and the chevron reaches a
+  waypoint as the ship does. On arrival the purple circle replaces the chevron.
+
+- Navigator AP route progress: the line sits centred between the section's
+  dividers, with the progress as a white percentage at its left in place of
+  the ROUTE PROGRESS label. The destination is a filled circle, the chevron is
+  slimmer and more pointed, and CANCEL AP is centred on the same line.
+
+- Navigator AP page: a ROUTE PROGRESS line replaces the route deviation line
+  and bar. A purple chevron moves along a track towards a circle for the final
+  destination, with ticks for the waypoints on the way (purple once passed)
+  and the percentage in the label. Progress counts from where AP engaged:
+  the route's length is the largest remaining distance seen since then, at
+  least the sum of its legs. The circle turns purple on arrival.
+
+- Navigator AP page: the cross-track line reads ROUTE DEVIATION (for example
+  ROUTE DEVIATION 1.2 B RIGHT).
+
+- Navigator AP page: ETA in purple under DIST B on the first data page, the remaining
+  distance over the destination's cruise speed as on the ROUTE page (M:SS, or
+  HhMM from 100 minutes).
+
+- Navigator AP page: the flight data row has two pages,
+  turned by < and > at the right of the label row. Page 1 shows DIST B and
+  POSITION X, Z (the ship's position as "x, z", with the destination's
+  under it in purple); page 2 shows SPD B/S, HDG DEG and ALT Y with core's targets. Each AP
+  session starts on page 1.
+
+- Navigator NAV AUTOPILOT settings: the cruise altitude Y row reads CRUISE Y
+  in place of Y.
+
+- Navigator NAV AUTOPILOT settings: Cruise altitude is a checkbox in place of
+  the ON / OFF buttons, drawn by the shared checkbox (white X in a box at the
+  row's right end). A tap sends nav_autopilot_cruise_altitude_enabled 0 when
+  checked and 1 when unchecked. The Y, cruise acceleration and ADVANCED ROUTE
+  SETTINGS rows move up to follow it.
+
 - Release workflow: publishing waits for the source and runtime checks. After
   a push to main, release.yml runs when tests.yml finishes and publishes only
   if check and the vessel, ui, install and build areas all passed. It builds

@@ -458,8 +458,16 @@ local function altitudeMessage(change)
     if change.phase=='ABORTED' then return (change.direction=='CLIMB' and 'CLIMB' or 'DESCENT')..' ABORTED: CRUISE Y '..y end
     return (change.direction=='CLIMB' and 'CLIMBING' or 'DESCENDING')..' TO Y '..y
 end
+-- Summary: Format a remaining time in seconds as M:SS, or HhMM from 100 minutes.
+local function remainingTime(seconds)
+    if not finite(seconds) or seconds<0 then return '--' end
+    local minutes=math.floor(seconds/60)
+    if minutes<100 then return string.format('%d:%02d',minutes,math.floor(seconds%60)) end
+    return string.format('%dH%02d',math.floor(minutes/60),minutes%60)
+end
 -- Summary: Show dedicated AP progress in place of Navigation setup while active.
--- Reads active route progress, paints phase chevrons and current and next destination data with cancellation.
+-- Reads active route progress, paints phase chevrons and current and next destination data with cancellation,
+-- and the flight data row as two pages (apDataPage 1: distance, ETA and X, Z position; 2: speed, heading, altitude).
 function UI:autopilot(f,s)
     local ap=s.autopilot or {};local route=ap.route or {};local entries=route.entries or {};local index=route.index or 1
     local current=entries[index] or ap.destination or {};local nextEntry=entries[index+1]
@@ -501,25 +509,82 @@ function UI:autopilot(f,s)
     end
     if waypoints and nextEntry then f:text(5,98,'NEXT '..tostring(nextEntry.name or '--')..' X '..number(nextEntry.x,0)..' Z '..number(nextEntry.z,0),'white',1,330) end
     f:line(3,111,338,111)
-    for i,data in ipairs({{'DIST B',ap.distance,nil},{'SPD B/S',vessel(s,'forwardSpeed'),ap.requestedSpeed},
-        {'HDG DEG',vessel(s,'heading'),ap.requestedHeading},{'ALT Y',vessel(s,'altitude'),(s.targets or {}).altitude}}) do
-        local x=({5,94,180,266})[i]
-        f:text(x,119,data[1],'cyan');f:text(x,133,number(data[2],1))
-        if data[3] then f:text(x,147,'TARGET '..number(data[3],1),'purple',1,76) end
+    -- Flight data in two pages, turned by < and > at the right of the label row:
+    -- page 1 distance with the ETA to the current destination under it (distance over
+    -- its cruise speed, as on the ROUTE page), and the ship's X, Z position (under it
+    -- in purple: the destination's X, Z),
+    -- page 2 speed, heading and altitude with core's targets.
+    local page=self.apDataPage==2 and 2 or 1
+    local v=s.vessel or {}
+    local here=live(s) and v.valid~=false and not v.positionUnavailable and type(v.position)=='table' and v.position or {}
+    local function point(x,z) return number(x,1)..', '..number(z,1) end
+    -- A target line only where core reports one, as before the pages.
+    local function target(v) return v~=nil and number(v,1) or nil end
+    local eta=finite(ap.distance) and ap.distance/math.max(.1,current.cruiseSpeed or ap.cruiseSpeed or 1) or nil
+    local columns=page==1 and {{'DIST B',number(ap.distance,1),remainingTime(eta),'ETA '},{'POSITION X, Z',point(here.x,here.z),point(current.x,current.z),''}}
+        or {{'SPD B/S',number(vessel(s,'forwardSpeed'),1),target(ap.requestedSpeed)},
+            {'HDG DEG',number(vessel(s,'heading'),1),target(ap.requestedHeading)},
+            {'ALT Y',number(vessel(s,'altitude'),1),target((s.targets or {}).altitude)}}
+    for i,data in ipairs(columns) do
+        -- Position spans the second and third columns; the label row ends at the arrows.
+        local x=({5,115,225})[i];local width=(page==1 and i==2 or i==3) and 338-x or 104
+        f:text(x,119,data[1],'cyan',1,math.min(width,297-x));f:text(x,133,data[2],'white',1,width)
+        if data[3] then f:text(x,147,(data[4] or 'TARGET ')..data[3],data[5] or 'purple',1,width) end
     end
+    f:button(302,116,16,15,'<',localAction('ap_data_page',{page=1}),page==2)
+    f:button(322,116,16,15,'>',localAction('ap_data_page',{page=2}),page==1)
     f:line(3,160,338,160)
-    f:text(5,168,'CROSS-TRACK '..number(ap.crossTrack and math.abs(ap.crossTrack),1)..' B '..(finite(ap.crossTrack) and ap.crossTrack<0 and 'LEFT' or 'RIGHT'),'cyan',1,330)
-    f:line(5,187,204,187)
-    for x=5,205,20 do f:line(x,184,x,190) end
-    if finite(ap.crossTrack) then f:rect(104+math.max(-99,math.min(99,ap.crossTrack*2)),181,3,11,'purple') end
-    if ap.active then self:button(f,227,174,108,15,'CANCEL AP',{type='ap_disengage'},s) end
+    self:routeProgress(f,ap,entries,index,current)
+    if ap.active then self:button(f,227,171,108,15,'CANCEL AP',{type='ap_disengage'},s) end
 end
--- Summary: Format a remaining time in seconds as M:SS, or HhMM from 100 minutes.
-local function remainingTime(seconds)
-    if not finite(seconds) or seconds<0 then return '--' end
-    local minutes=math.floor(seconds/60)
-    if minutes<100 then return string.format('%d:%02d',minutes,math.floor(seconds%60)) end
-    return string.format('%dH%02d',math.floor(minutes/60),minutes%60)
+-- Summary: Paint the AP page's route progress line: a purple chevron moving along a track towards the destination circle.
+-- Remaining route distance is core's distance to the current destination plus the waypoint legs after it. The route's
+-- full length is the largest remaining distance seen for this route since AP engaged (at least the sum of its legs),
+-- so progress counts from where AP started. Intermediate waypoints are ticks, purple once passed; the final
+-- destination is the circle at the right end.
+function UI:routeProgress(f,ap,entries,index,current)
+    local count=#entries
+    local after={}
+    after[count>0 and count or 1]=0
+    for i=count-1,1,-1 do
+        local a,b=entries[i],entries[i+1]
+        local leg=(finite(a.x) and finite(a.z) and finite(b.x) and finite(b.z)) and math.sqrt((b.x-a.x)^2+(b.z-a.z)^2) or 0
+        after[i]=after[i+1]+leg
+    end
+    local last=entries[count] or current
+    local key=count..':'..tostring(current.x)..','..tostring(current.z)..':'..tostring(last.x)..','..tostring(last.z)
+    if count>0 then key=count..':'..tostring(entries[1].x)..','..tostring(entries[1].z)..':'..tostring(last.x)..','..tostring(last.z) end
+    local remaining=finite(ap.distance) and ap.distance+(after[index] or 0) or nil
+    local memory=self.apProgress
+    if not memory or memory.key~=key then memory={key=key,total=0};self.apProgress=memory end
+    if remaining then memory.total=math.max(memory.total,remaining,after[1] or 0) end
+    local total=memory.total
+    local progress=remaining and total>0 and math.max(0,math.min(1,1-remaining/total)) or nil
+    -- Centred in the section between the dividers at y 160 and 195 (track at y 178): the white
+    -- percentage at x 5, then one scale from the route's start at x 34 to the centre of the filled
+    -- destination circle at x 202. Waypoints sit on it at their share of the route's length, and the
+    -- slim purple chevron's tip marks the current progress on the same scale.
+    f:text(5,175,progress and string.format('%d%%',math.floor(progress*100+.5)) or '--','white',1,28)
+    local left,finish,y=34,202,178
+    local function at(share) return math.floor(left+share*(finish-left)+.5) end
+    local tip=progress and at(progress)
+    f:line(left,y,finish,y,'gray')
+    if tip then f:line(left,y,tip-1,y,'purple') end
+    -- Waypoints: filled 5x5 circles, purple once passed.
+    for i=1,count-1 do
+        if total>0 then
+            local x=at(math.max(0,1-after[i]/total))
+            for row,half in ipairs({1,2,2,2,1}) do f:line(x-half,y-3+row,x+half,y-3+row,i<index and 'purple' or 'white') end
+        end
+    end
+    if tip and progress<1 then
+        -- The chevron gives way to the purple destination circle on arrival.
+        -- Each arm is two one-pixel lines side by side, so the shallow 2:1 slope draws without gaps.
+        for k=0,1 do f:line(tip-8-k,y-4,tip-k,y,'purple');f:line(tip-k,y,tip-8-k,y+4,'purple') end
+    end
+    -- Destination: a filled 9x9 circle centred on the end of the scale; purple on arrival.
+    local dot=progress and progress>=1 and 'purple' or 'white'
+    for row,half in ipairs({2,3,4,4,4,4,4,3,2}) do f:line(finish-half,y-5+row,finish+half,y-5+row,dot) end
 end
 -- Summary: Paint a waypoint's stop mark in one 5x7 character cell at x, y.
 -- Reads stop: true paints pause (two bars 2 pixels wide, 1 apart) for stop and
@@ -778,7 +843,7 @@ end
 -- Reads draft, library and playlist data into independent local lists and binds validated editing actions.
 function UI:navigation(f,s)
     local ap=s.autopilot or {}
-    if not ap.active then self.apView=nil end
+    if not ap.active then self.apView=nil;self.apDataPage=nil;self.apProgress=nil end
     -- After final arrival the AP page stays while the anchor holds her and the
     -- altitude change finishes, so ABORT stays at hand; it returns once she is there.
     if ap.active or type(ap.altitudeChange)=='table' then self:autopilot(f,s);return end
@@ -951,22 +1016,22 @@ local function settingRow(self,f,s,y,e,label)
     self:button(f,312,y,24,15,'+',{type=kind,key=e.key,value=valid and math.min(e.max,e.value+e.step)},s,valid)
 end
 -- Summary: Paint the general NAV AUTOPILOT settings page.
--- Reads the nav_autopilot_ entries from core's settings: CRUISE ALTITUDE with ON
--- and OFF (cruise_altitude_enabled 1 / 0, the active one filled), its Y, cruise
--- acceleration (speed_ramp), then ADVANCED ROUTE SETTINGS for the grouped rest.
+-- Reads the nav_autopilot_ entries from core's settings: a Cruise altitude
+-- checkbox (cruise_altitude_enabled 1 / 0; a tap sends the other value), its Y,
+-- cruise acceleration (speed_ramp), then ADVANCED ROUTE SETTINGS for the grouped rest.
 function UI:autopilotSettings(f,s)
     local byKey={}
     for _,e in ipairs((s.settings or {}).entries or {}) do byKey[e.key]=e end
     local switch=byKey.nav_autopilot_cruise_altitude_enabled
-    local on=switch~=nil and finite(switch.value) and switch.value>=.5
-    f:text(5,50,'CRUISE ALTITUDE','cyan')
-    self:button(f,5,60,159,17,'ON',{type='setting_update',key='nav_autopilot_cruise_altitude_enabled',value=1},s,switch~=nil,on)
-    self:button(f,178,60,157,17,'OFF',{type='setting_update',key='nav_autopilot_cruise_altitude_enabled',value=0},s,switch~=nil,switch~=nil and not on)
+    local valid=switch~=nil and finite(switch.value)
+    local on=valid and switch.value>=.5
+    self:checkbox(f,5,52,331,'Cruise altitude',on,
+        {type='setting_update',key='nav_autopilot_cruise_altitude_enabled',value=on and 0 or 1},s,valid)
     local y=byKey.nav_autopilot_cruise_altitude
-    settingRow(self,f,s,82,y,y and 'Y '..number(y.value,1))
-    settingRow(self,f,s,101,byKey.nav_autopilot_speed_ramp)
-    f:line(3,124,338,124)
-    f:button(5,131,330,20,'ADVANCED ROUTE SETTINGS',localAction('settings',{view='NAV AUTOPILOT ADVANCED'}),true)
+    settingRow(self,f,s,72,y,y and 'CRUISE Y '..number(y.value,1))
+    settingRow(self,f,s,91,byKey.nav_autopilot_speed_ramp)
+    f:line(3,114,338,114)
+    f:button(5,121,330,20,'ADVANCED ROUTE SETTINGS',localAction('settings',{view='NAV AUTOPILOT ADVANCED'}),true)
 end
 -- Summary: Paint the approved builder plate and owner credits with core's reported build identity.
 -- Reads coreVersion, coreBuild and local scroll position. Clips content between the fixed
@@ -1261,6 +1326,7 @@ function UI:activate(a,s)
     elseif kind=='ap_view' then
         -- Opening the ROUTE page starts with no selection, scrolled to the current waypoint.
         self.apView=a.view;self.routeSelected=nil;self.routeOffset=nil;self.routeDetails=nil
+    elseif kind=='ap_data_page' then self.apDataPage=a.page
     elseif kind=='route_select' then self.routeSelected=a.index
     elseif kind=='route_details' then self.routeDetails=a.index
     elseif kind=='route_scroll' then self.routeOffset=(self.routeOffset or 0)+a.delta
