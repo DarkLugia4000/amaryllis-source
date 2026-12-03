@@ -1,13 +1,19 @@
-# Builds the Amaryllis installer media from this repository's source on every
-# push to main and publishes it on the `release` branch, where the Pastebin
-# loader finds it:
+# Builds the Amaryllis installer media from this repository's source and
+# publishes it on the `release` branch, where the Pastebin loader finds it:
 #   https://raw.githubusercontent.com/<owner>/<repo>/<release commit>/media/
+# Runs after "Source and runtime checks" (tests.yml) finishes for a push to
+# main, and publishes only when every job of that run passed: check and the
+# vessel, ui, install and build regression areas. It builds the commit those
+# checks tested. A manual run (workflow_dispatch) publishes the chosen branch
+# without waiting for the checks.
 # Package objects are named by their SHA-256 and are kept across releases, so
 # a core installed from an earlier release can still serve its packages.
 name: Release media
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Source and runtime checks"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -20,22 +26,49 @@ concurrency:
 
 jobs:
   build:
+    # Checks that ran for a pull request, or that did not all pass, publish nothing.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
+    env:
+      # The commit the checks tested; a manual run uses the commit it started on.
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
 
+      - name: Skip commits older than the published release
+        # Check runs for two quick pushes can finish in either order. When the
+        # release branch already holds media built from this commit or a later
+        # one, publishing this commit would replace newer media with older.
+        if: github.event_name == 'workflow_run'
+        run: |
+          if git ls-remote --exit-code --heads origin release >/dev/null; then
+            published="$(git log -1 --format=%s origin/release | sed -n 's/^Release .* from \([0-9a-f]\{12\}\)$/\1/p')"
+            if [ -n "$published" ] && published="$(git rev-parse --verify --quiet "$published^{commit}")" \
+               && git merge-base --is-ancestor "$SOURCE_SHA" "$published"; then
+              echo "The release branch already holds ${published::12}, which includes ${SOURCE_SHA::12}."
+              echo "SKIP=1" >> "$GITHUB_ENV"
+            fi
+          fi
+
       - name: Set up Python
+        if: env.SKIP != '1'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Build installer media
+        if: env.SKIP != '1'
         run: python project.py build --output "$RUNNER_TEMP/build"
 
       - name: Fill in the loader's repository
+        if: env.SKIP != '1'
         run: |
           media="$(ls -d "$RUNNER_TEMP"/build/Amaryllis-*/media | head -n 1)"
           test -f "$media/release.json"
@@ -44,6 +77,7 @@ jobs:
           echo "RELEASE_ID=$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['releaseId'])" "$media/release.json")" >> "$GITHUB_ENV"
 
       - name: Publish to the release branch
+        if: env.SKIP != '1'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -68,5 +102,5 @@ jobs:
           cd "$RUNNER_TEMP/release"
           git add media
           if git diff --cached --quiet; then echo "No media changes"; exit 0; fi
-          git commit -m "Release ${RELEASE_ID} from ${GITHUB_SHA::12}"
+          git commit -m "Release ${RELEASE_ID} from ${SOURCE_SHA::12}"
           git push origin release
