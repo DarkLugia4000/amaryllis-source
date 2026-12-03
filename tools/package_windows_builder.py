@@ -20,6 +20,7 @@ names += ['assets/'+name for name in hashes]
 contents = {'Amaryllis Disk Builder/'+name: (UTILITY/name).read_bytes() for name in names}
 # Include a release snapshot so the standalone utility can build without a save or Git.
 snapshot = builder.ProjectSnapshot(HERE)
+contents['Amaryllis Disk Builder/VERSION'] = snapshot.files[HERE/'VERSION']
 revision = builder.project_revision(HERE, builder.sha(builder.encode(snapshot.inputs)))
 for path, data in snapshot.files.items():
     if path.is_relative_to(HERE/'source'):

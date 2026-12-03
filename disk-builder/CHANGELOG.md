@@ -5,6 +5,30 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- SEL HEADING: new Round held scroll to whole deg setting (ON/OFF, on by default,
+  cockpit.heading_hold_rounding 1/0). With it on, a held heading input rounds
+  the selected heading to the nearest whole degree and advances through whole
+  degrees at the configured hold rate; the first tap keeps its exact step. The
+  navigator shows toggle settings as the label with a checkbox at the row's
+  right edge (white X when on); tapping either flips the setting. The
+  checkbox is one shared function (Pixel checkbox / UI:checkbox) for every
+  on/off setting.
+
+- Release versioning: move the software release number into the root VERSION
+  file. Builds read the selected project's value, include it in source stability
+  checks, and retain it in standalone builder source snapshots.
+
+- Credits: show the installed release version and build fingerprint together as
+  AMARYLLIS CORE SYS v4.0.0 | BUILD XXXXXXXX. Embed the release version in the
+  core bundle so both local and web installations report their running build.
+
+- Propulsion after a core restart: clear previous-session braking write history
+  on drive controllers and discard invalid optional write traces on core without
+  losing validated controller status. Command acknowledgements remain strict.
+  Navigator chamber THR readiness now also requires core-accepted controller
+  status, propulsion lock reasons appear on the flight and propulsion pages,
+  and a new systems run supersedes the old STOP SYSTEMS cancellation notice.
+
 - Selected strafe: add a configurable 1 b/s long-distance cruise, taper to the
   slow approach, and forecast stopping distance with deceleration and response
   delay. Increase bounded steady-speed correction, predict cruise-speed response

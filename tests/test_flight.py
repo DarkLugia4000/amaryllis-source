@@ -295,6 +295,15 @@ for _,mode in ipairs({'SEL','MANUAL','DIRECT'}) do
     assert(thrust.request.primaryIdle and thrust.speedControl.state=='IDLE')
 end
 """,
+'heading_hold_rounding_configuration_validation': r"""
+local storage=require('avionics.storage');local config=clone(CONFIG)
+config.cockpit.heading_hold_rounding=nil;assert(storage.validateConfig(config))
+assert(config.cockpit.heading_hold_rounding==1,'rounding defaults to on')
+config.cockpit.heading_hold_rounding=0;assert(storage.validateConfig(config))
+for _,value in ipairs({.5,2,-1,'on',true,0/0}) do
+ config.cockpit.heading_hold_rounding=value;assert(not storage.validateConfig(config),tostring(value))
+end
+""",
 'sel_overspeed_release_configuration_validation': r"""
 local storage=require('avionics.storage');local config=clone(CONFIG)
 assert(storage.validateConfig(config))
@@ -2362,6 +2371,34 @@ assert(f.controls.targets.heading==120,'interrupted hold starts a new interval')
 update(14.4,true);assert(f.controls.targets.heading==45)
 """)
 
+    def test_held_heading_rounds_to_whole_degrees_when_enabled(self):
+        lua=self.runtime()
+        lua.execute(modes.fixture_source()+r"""
+local function hold(rounding)
+ local io,f,p,clock=setup();selected(io,f,p,clock)
+ io.config.cockpit.heading_hold_rounding=rounding
+ f.controls.targets.heading=120.3
+ local seen={}
+ for tick=1,21 do
+  sample(io,clock,10+tick*.1);io.inputs.raw.right_press=15;io.inputs.raw.left_press=0
+  f.controls:update(io,10+tick*.1);seen[#seen+1]=f.controls.targets.heading
+ end
+ return seen
+end
+local function whole(v) return math.abs(v-math.floor(v+.5))<1e-9 end
+local on=hold(1)
+-- The tap keeps its exact step; the held advance rounds and steps through whole degrees.
+assert(math.abs(on[1]-121.3)<1e-9,on[1])
+assert(on[#on]>125 and whole(on[#on]),on[#on])
+for i=2,#on do assert(on[i]>=on[i-1]-1e-9,'held rounding only advances') end
+for i=2,#on do if math.abs(on[i]-121.3)>1e-9 then assert(whole(on[i]),on[i]) end end
+local off=hold(0)
+assert(math.abs(off[1]-121.3)<1e-9)
+for i=1,#off do assert(math.abs((off[i]-.3)-math.floor(off[i]-.3+.5))<1e-9,off[i]) end
+-- The same rate either way: rounding shows the nearest whole degree of the exact heading.
+assert(math.abs(on[#on]-off[#off])<=.5,on[#on]..' '..off[#off])
+""")
+
     def test_pressure_selection_finite_hold_and_session_preference(self):
         source=(project.ROOT/'source/core/avionics/vessel_sources.lua').read_text()
         start=source.index('    local sablePressure=')
@@ -3451,6 +3488,53 @@ class PropulsionRejectionTests(unittest.TestCase):
         snapshot = self.lua.eval('t:unitSnapshot("primary-right", 10)')
         self.assertEqual(snapshot.lastRejected.reason, "STALE CORE SESSION")
         self.assertEqual(snapshot.lastRejected.kind, "status")
+
+    def test_retained_rundown_trace_does_not_block_status_after_core_restart(self):
+        """Use a real endpoint packet with braking history retained by older builds."""
+        self.lua.globals().ENDPOINT_SOURCE = (COMMON / "thrust-controller.lua").read_text(encoding="utf-8")
+        preload_endpoint_modules(self.lua)
+        self.lua.execute(r"""
+package.preload.hardware=function() return {thrust={expectedShift=function(value,minimum,maximum)
+ return math.floor(minimum+value*(maximum-minimum)+0.5)
+end}} end
+local env=setmetatable({__THRUST_TEST=true},{__index=_G})
+local Endpoint=assert(load(ENDPOINT_SOURCE,'@controller','t',env))()
+local config={app_core_id=0,readbackStaleSeconds=1,drives={}}
+for _,drive in ipairs(Endpoint.ROLE_DRIVES['thrust-ls']) do config.drives[drive]={maxLevel=256} end
+local state=Endpoint.newState(config,'thrust-ls','drive-boot')
+state.coreId=0;state.session='old-core';state.lastSessionAt=9
+local retained={attempts=4,completed=4,failed=0,result='APPLIED',seq=800,level=0,at=9000}
+state.primaryRundownWrite=retained
+assert(Endpoint.processPacket(state,0,{v=1,kind='thrust_session',role=state.role,
+ nodeBoot=state.nodeBoot,session=io.session},CONFIG.protocol,10))
+assert(state.primaryRundownWrite==nil,'new session clears old command write history')
+state.ready=true;state.enabled=true;state.configValid=true;state.bindingReady=true;state.writerEnabled=true
+state.direction=1;state.directionVerified=true;state.directionPhase='READY';state.directionSignal=0
+local raw={};for _,drive in ipairs(state.drives) do raw[drive]={level=0,mode='incremental'} end
+Endpoint.updateReadbacks(state,raw,10)
+state.readbackSampleAt=10
+t:setRegistry({['thrust-ls']=10},io)
+assert(t:acceptHello(io,10,{v=1,kind='thrust_hello',role=state.role,endpointKind='controller',
+ nodeBoot=state.nodeBoot,drives=state.drives},10))
+-- Old installed endpoints still send the previous session's trace after a core-only update.
+local packet=Endpoint.statusPacket(state,10);packet.primaryRundownWrite=retained
+local accepted,reason=t:acceptStatus(io,10,packet,10)
+assert(accepted,reason)
+assert(t:controllerReady('thrust-ls',10),'validated zero readbacks remain usable')
+assert(t.controllers['thrust-ls'].status.primaryRundownWrite==nil,'old trace is not current telemetry')
+assert(t.controllers['thrust-ls'].status.primaryRundownWriteIssue)
+packet.seq=packet.seq+1;packet.primaryRundownWrite={result='INCOMPLETE'}
+assert(t:acceptStatus(io,10,packet,10),'malformed optional trace cannot suppress hardware status')
+assert(t.controllers['thrust-ls'].status.primaryRundownWrite==nil)
+packet.seq=packet.seq+1;packet.primaryRundownWrite={attempts=1,completed=1,failed=0,
+ result='APPLIED',seq=-1,level=0}
+assert(t:acceptStatus(io,10,packet,10))
+assert(t.controllers['thrust-ls'].status.primaryRundownWrite.result=='APPLIED')
+assert(t.controllers['thrust-ls'].status.primaryRundownWriteIssue==nil)
+-- The command acknowledgement remains strict despite optional trace isolation.
+packet.seq=packet.seq+1;packet.ackSeq=800
+assert(not t:acceptStatus(io,10,packet,10),'future acknowledgement is still refused')
+""")
 
 
 # ======================================================================

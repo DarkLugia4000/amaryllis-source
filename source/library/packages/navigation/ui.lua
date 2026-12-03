@@ -70,14 +70,23 @@ local function issue(r,s)
         os.clock()-request.answeredAt<UI.REJECTED_NOTICE_SECONDS then
         return request.reason or 'REQUEST REJECTED','yellow'
     end
-    if (s.autopilot or {}).reason then return s.autopilot.reason,'yellow' end
-    if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     local systems=s.systemsStartup or {}
+    local ap=s.autopilot or {}
+    -- An accepted systems run supersedes the earlier shutdown cancellation.
+    -- Keep other AP failure reasons visible, including while AP is inactive.
+    local oldStop=systems.active==true and ap.active~=true and
+        (ap.reason=='STOP SYSTEMS' or ap.reason=='SYSTEMS STOPPED')
+    if ap.reason and not oldStop then return ap.reason,'yellow' end
+    if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
     if systems.active~=true then return '','green',true end
     local step=launchStep(systems)
     if step then return 'LAUNCH PHASE: '..step,'yellow',true end
     if systems.phase=='RESTARTING' then return 'SYSTEMS RESTARTING','yellow',true end
+    local thrust=(s.settings or {}).thrust or {}
+    if thrust.enabled==false and thrust.enableAvailable==false and thrust.enableReason then
+        return 'PROPULSION: '..thrust.enableReason,'yellow'
+    end
     return 'SYSTEMS NORMAL','green',true
 end
 -- Summary: Gate outgoing actions against current receipt, assembly and emergency locks.
@@ -127,6 +136,13 @@ end
 function UI:button(f,x,y,w,h,label,action,s,enabled,selected,danger)
     local active=enabled~=false and (action.localAction or allowed(s,action))
     f:button(x,y,w,h,label,action,active,selected,danger)
+end
+-- Summary: Paint a labelled checkbox row (Pixel checkbox), enabled when core allows its action.
+-- Every on/off setting uses this: the label on the left, the box at the row's right
+-- edge with an X while checked, and one touch area over the row.
+function UI:checkbox(f,x,y,w,label,checked,action,s,enabled)
+    local active=enabled~=false and (action.localAction or allowed(s,action))
+    f:checkbox(x,y,w,label,checked,action,active)
 end
 -- Summary: Build a local navigation action that never leaves the renderer.
 local function localAction(kind,fields)
@@ -199,9 +215,16 @@ local function chamber(s,id)
     -- Balloon inventory is a single representative reading, independent of provider flow in m3/tick.
     local gasAmount=current and balloon.hasBalloonValid==true and balloon.hasBalloon==true and
         balloon.gasMixValid==true and finite(balloon.gasMixAmount) and balloon.gasMixAmount>=0 and balloon.gasMixAmount or nil
+    -- Local chamber readiness alone does not prove that core accepted the
+    -- relayed controller status. Both links must agree before showing RDY.
+    local role='thrust-'..roles[id]
+    local controller=((s.thrust or {}).roles or {})[role] or {}
+    local thrustState=chamberControl(status,node,'thrustControlState',current)
+    if controller.available~=true or controller.thrustControlState=='FAULT' then thrustState='FAULT'
+    elseif controller.thrustControlState=='CMD' and thrustState=='RDY' then thrustState='CMD' end
     return {online=current,gasAmount=gasAmount,target=current and validTarget and count>0 and target or nil,
         lift=current and balloon.liftValid==true and balloon.lift or nil,
-        thrustState=chamberControl(status,node,'thrustControlState',current),
+        thrustState=thrustState,
         liftState=chamberControl(status,node,'liftControlState',current)}
 end
 -- Summary: Read retained chamber ceilings during disassembly without claiming live lift.
@@ -910,11 +933,19 @@ local autopilotSettingGroups={
         'final_hold_speed','final_lateral_seconds','final_lateral_speed'},
     ['RECOVERY / DRIFT']={'resume_seconds','lateral_trim_gain'},
 }
--- Summary: Paint one numeric setting row: -, the label and value (opens the editor), +.
+-- Summary: Paint one setting row: -, the label and value (opens the editor), +.
+-- A toggle entry (e.toggle, value 1 on / 0 off) paints its label with a checkbox at
+-- the row's right edge, marked with an X while on; the label and the box form one
+-- touch area that flips the setting.
 local function settingRow(self,f,s,y,e,label)
     if not e then return end
     local valid=finite(e.value)
     local kind=e.localSetting and 'display_setting' or 'setting_update'
+    if e.toggle then
+        local on=valid and e.value>=.5
+        self:checkbox(f,5,y,331,label or e.label or e.key,on,{type=kind,key=e.key,value=on and 0 or 1},s,valid)
+        return
+    end
     self:button(f,5,y,24,15,'-',{type=kind,key=e.key,value=valid and math.max(e.min,e.value-e.step)},s,valid)
     f:button(35,y,270,15,label or ((e.label or e.key)..' '..number(e.value,3)),localAction('setting_edit',{entry=e}),live(s) and valid)
     self:button(f,312,y,24,15,'+',{type=kind,key=e.key,value=valid and math.min(e.max,e.value+e.step)},s,valid)
@@ -938,7 +969,7 @@ function UI:autopilotSettings(f,s)
     f:button(5,131,330,20,'ADVANCED ROUTE SETTINGS',localAction('settings',{view='NAV AUTOPILOT ADVANCED'}),true)
 end
 -- Summary: Paint the approved builder plate and owner credits with core's reported build identity.
--- Reads coreVersion and local scroll position. Clips content between the fixed
+-- Reads coreVersion, coreBuild and local scroll position. Clips content between the fixed
 -- page header and main navigation; Back and endpoint-gated scroll controls stay visible.
 function UI:credits(f,s)
     local offset=math.max(0,math.min(UI.CREDITS_SCROLL_MAX,self.creditsOffset or 0))
@@ -953,7 +984,8 @@ function UI:credits(f,s)
     content:center(0,174-offset,342,'PRINCIPAL DESIGN & CONSTRUCTION','purple')
     content:center(0,185-offset,342,'DarkLugia4000','white')
     local version=type(s.coreVersion)=='string' and s.coreVersion or '--'
-    content:center(0,206-offset,342,'AMARYLLIS CORE SYS v'..version,'purple')
+    local build=type(s.coreBuild)=='string' and s.coreBuild or '--'
+    content:center(0,206-offset,342,'AMARYLLIS CORE SYS v'..version..' | BUILD '..build,'purple')
     content:center(0,217-offset,342,'DarkLugia4000','white')
     content:center(0,234-offset,342,'FLIGHT TESTING AND TUNING','purple')
     content:center(0,245-offset,342,'DarkLugia4000','white')
@@ -1063,6 +1095,9 @@ function UI:settings(f,s)
             self:button(f,5,48,330,17,t.enabled and 'DISABLE PROPULSION' or 'ENABLE PROPULSION',{type=t.enabled and 'propulsion_disable' or 'propulsion_enable'},s,t.enabled or t.enableAvailable)
             f:button(5,69,159,17,'PID GAINS',localAction('settings',{view='PROP PID'}),true)
             f:button(178,69,157,17,'LIMITS',localAction('settings',{view='PROP LIMITS'}),true)
+            if not t.enabled and not t.enableAvailable then
+                f:text(5,158,'PROPULSION: '..tostring(t.enableReason or 'UNAVAILABLE'),'yellow',1,330)
+            end
         end
         local top=sub=='PROPULSION' and 93 or 51
         local offset=self:settingsPager(f,#entries,math.min(6,math.floor((168-top)/19)))

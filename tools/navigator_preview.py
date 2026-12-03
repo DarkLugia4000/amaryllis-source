@@ -28,6 +28,10 @@ for _,q in ipairs({'FL','FR','BL','BR'}) do
 end
 s.thrust={requested={['primary-left']=.42,['primary-right']=.42},headingControl={state='HOLDING'},units={
  ['primary-left']={online=true,statusFresh=true,readings={{speedRaw=128,validity={speedRaw=true}}}},['primary-right']={online=true,statusFresh=true,readings={{speedRaw=128,validity={speedRaw=true}}}}}}
+s.thrust.roles={}
+for _,role in ipairs({'thrust-lb','thrust-rb','thrust-ls','thrust-rs'}) do
+ s.thrust.roles[role]={available=true,online=true,statusFresh=true,thrustControlState='RDY'}
+end
 s.trimControl={manualTrimAvailable=true,manualForeAftBias=.2,manualTargetForeAftHeightDifferenceBlocks=.2,
  foreAftHeightDifferenceBlocks=.18,coarseSteamTrimRoll=.01,coarseSteamTrimPitch=.02}
 """)

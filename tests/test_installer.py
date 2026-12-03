@@ -730,6 +730,7 @@ BASE2 = "https://raw.githubusercontent.com/ama/release/89abcdef0123456789abcdef0
 _SOURCE2 = Path(_TEMP.name) / "newer"
 import shutil as _shutil
 _shutil.copytree(ROOT / "source", _SOURCE2 / "source")
+_shutil.copy2(ROOT / "VERSION", _SOURCE2 / "VERSION")
 for _name in ("mathx.lua", "state_update.lua"):
     _path = _SOURCE2 / "source/core/avionics" / _name
     _path.write_bytes(_path.read_bytes() + b"-- newer release\n")
@@ -963,7 +964,7 @@ class WebSetupTests(unittest.TestCase):
     def test_core_installs_from_the_web_and_opens_registration(self):
         _, core = self.core()
         release = core.json("/installer/web/release.json")
-        self.assertEqual(release["version"], project.builder_module().RELEASE_VERSION)
+        self.assertEqual(release["version"], (ROOT / "VERSION").read_text().strip())
         self.assertIn("Amaryllis v" + release["version"], core.text())
         journal = core.json("/amaryllis-install.json")
         self.assertEqual((journal["role"], journal["id"], journal["pending"]), ("core", 0, False))
@@ -1004,7 +1005,7 @@ term.write=function(...) DRAWS.write=DRAWS.write+1;return write(...) end
         node.key("two")
         settle(network)
         self.assertIn("REGISTER #5 WITH CORE #0", node.text())
-        self.assertIn("Amaryllis v" + project.builder_module().RELEASE_VERSION, node.text())
+        self.assertIn("Amaryllis v" + (ROOT / "VERSION").read_text().strip(), node.text())
         node.key("enter", "y")  # first role in the list
         first = json.loads((WEB_MEDIA / "release.json").read_text())["roleOrder"][0]
         self.assertIn("Registered as " + first, node.text())

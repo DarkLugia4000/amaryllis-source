@@ -279,6 +279,8 @@ end''')
         lua, files, setup, release, _, _ = self.install_fixture()
         setup.installCore("/disk", release, 90)
         self.assertIn("/avionics/main.lua", files)
+        core_index, _ = bundle.unpack(files["/avionics/main.lua"].encode(), LOADER)
+        self.assertEqual(core_index["releaseVersion"], release.version)
         self.assertNotIn("/avionics/flight.lua", files)
         setup_files = {p: s for p, s in files.items() if p.startswith("/disk/")}
         lua, files, setup, release, _, _ = self.install_fixture()
@@ -650,6 +652,7 @@ class WindowsBuilderTests(unittest.TestCase):
         self.case = Path(tempfile.mkdtemp(prefix="case-", dir=self.base_path))
         self.project = self.case / "project"
         shutil.copytree(HERE / "source", self.project / "source")
+        shutil.copy2(HERE / "VERSION", self.project / "VERSION")
         self.core = self.project / "source/core"
         self.library = self.project / "source/library"
         self.calibration = self.project / "source/calibration"
@@ -669,6 +672,34 @@ class WindowsBuilderTests(unittest.TestCase):
     def test_missing_source_rejected_without_output(self):
         with self.assertRaises(windows_builder.BuildError):
             windows_builder.build(self.case / "missing", self.output)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_selected_project_version_reaches_manifest_bundle_and_source_fingerprint(self):
+        """Use the selected checkout's version, and detect edits after capture."""
+        before = windows_builder.collect_project(self.project)
+        (self.project / "VERSION").write_bytes(b"9.8.7\n")
+        with self.assertRaisesRegex(windows_builder.BuildError, "Source changed while reading: VERSION"):
+            before["snapshot"].check_unchanged()
+        destination, report = _build(self.project, self.output, installer_package=False)
+        manifest = self.read_json(destination / "media/release.json")
+        self.assertEqual(manifest["version"], "9.8.7")
+        self.assertEqual(report["version"], "9.8.7")
+        self.assertNotEqual(report["source"]["sourceTreeSHA256"], before["provenance"]["sourceTreeSHA256"])
+        self.assertEqual(report["sourceFiles"]["VERSION"], windows_builder.sha(b"9.8.7\n"))
+        entry = next(item for item in manifest["core"] if item["path"] == "/avionics/main.lua")
+        data = (destination / "media/objects" / entry["object"]).read_bytes()
+        loader = (windows_builder.HOME / "assets/runtime-loader.lua").read_bytes()
+        index, _ = windows_builder.bundling.unpack(data, loader)
+        self.assertEqual(index["releaseVersion"], "9.8.7")
+
+    def test_invalid_or_missing_release_version_is_rejected(self):
+        """Fail before publishing instead of using a fallback release number."""
+        for value in (b"", b"v4.0.0", b"4.0", b"4.0.0\n4.0.1", b"\xff", b"4.0.0" + b"x" * 128):
+            with self.subTest(value=value), self.assertRaisesRegex(windows_builder.BuildError, "VERSION"):
+                windows_builder.release_version(value)
+        (self.project / "VERSION").unlink()
+        with self.assertRaisesRegex(windows_builder.BuildError, "VERSION"):
+            windows_builder.build(self.project, self.output)
         self.assertEqual(list(self.output.iterdir()), [])
 
     def test_incomplete_or_malformed_packages(self):

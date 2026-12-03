@@ -61,6 +61,7 @@
     "altitude_rate_slow": 1,
     "coarse_heading_degrees": 1,
     "fine_heading_degrees": 1,
+    "heading_hold_rounding": 1,
     "heading_repeat_seconds": 0.25,
     "heading_selection_acceleration": 0,
     "heading_selection_max_rate": 45,

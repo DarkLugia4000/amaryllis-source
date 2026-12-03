@@ -353,10 +353,24 @@ function Controls:update(io,now)
         if self.headingKind~=kind then self.holds.heading=nil; self.headingKind=kind end
         local step=coarse and self.config.coarse_heading_degrees or self.config.fine_heading_degrees
         local scale=step/self.config.coarse_heading_degrees
+        local previousHold=self.holds.heading
         local change=self:rampedSelection("heading",direction,input.at,dt,self.config.repeat_delay_seconds,
             self.config.heading_selection_rate*scale,self.config.heading_selection_acceleration*scale,
             self.config.heading_selection_max_rate*scale,step)
-        if finite(self.targets.heading) then self.targets.heading=(self.targets.heading+change)%360 end
+        -- A change from a hold that was already running is the held advance;
+        -- the first press of a hold is the tap step.
+        local hold=self.holds.heading
+        local advancing=hold~=nil and hold==previousHold and change~=0
+        if finite(self.targets.heading) and advancing and self.config.heading_hold_rounding~=0 then
+            -- Hold rounding: the hold keeps the exact heading it has reached
+            -- (starting from the selected heading) and the selected heading
+            -- shows it rounded to the nearest whole degree, so a held input
+            -- steps through whole degrees at its configured rate.
+            hold.exact=(hold.exact or self.targets.heading)+change
+            self.targets.heading=math.floor(hold.exact+.5)%360
+        elseif finite(self.targets.heading) then
+            self.targets.heading=(self.targets.heading+change)%360
+        end
     else
         self.holds.heading=nil
         self.yaw=direction*(coarse and 1 or self.config.fine_heading_degrees/self.config.coarse_heading_degrees)*

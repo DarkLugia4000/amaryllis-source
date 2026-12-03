@@ -21,7 +21,6 @@ import zipfile
 import zlib
 
 VERSION = "3.0.0"
-RELEASE_VERSION = "4.0.0"
 HOME = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = HOME / "Installers"
 _bundle_spec = importlib.util.spec_from_file_location("amaryllis_bundling", HOME / "bundling.py")
@@ -107,6 +106,23 @@ class Snapshot:
 
 
 # Project source inputs and release provenance.
+def release_version(data):
+    """Parse the selected project's VERSION bytes; reject missing or malformed names.
+
+    Called with captured source bytes, keeping the release manifest and core
+    bundle tied to the same snapshot. Accepts at most 128 ASCII bytes with one
+    major.minor.patch name and an optional prerelease or build suffix.
+    """
+    require(len(data) <= 128, "VERSION must contain one release version, such as 4.0.0.")
+    try:
+        version = data.decode("ascii").strip()
+    except UnicodeError as error:
+        raise BuildError("VERSION must contain an ASCII release version, such as 4.0.0.") from error
+    require(re.fullmatch(bundling.RELEASE_VERSION_PATTERN, version),
+            "VERSION must contain one release version, such as 4.0.0.")
+    return version
+
+
 def project_inputs(root):
     """List maintained source and builder inputs that determine a project release."""
     root = Path(root).expanduser().absolute()
@@ -114,7 +130,7 @@ def project_inputs(root):
     # Collect paths under the same canonical root that Snapshot uses, including
     # when Windows supplies a short name for a parent of the checkout.
     root = root.resolve()
-    paths = {"source/baseline.json": root / "source/baseline.json"}
+    paths = {"VERSION": root / "VERSION", "source/baseline.json": root / "source/baseline.json"}
     for group in ("core", "library", "calibration"):
         directory = root / "source" / group
         require(directory.is_dir() and not linked(directory), "Missing project source folder: " + group)
@@ -184,6 +200,7 @@ def collect_project(selection, include_learning=True, log=lambda message: None):
     """Collect checkout software through a disposable adapter to the validated packager."""
     snapshot = ProjectSnapshot(selection)
     root = snapshot.root
+    version = release_version(snapshot.files[root / "VERSION"])
     metadata = decode(snapshot.files[root / "source/baseline.json"], "source metadata")
     roles = metadata.get("roles", {})
     require(set(roles) == set(ROLES + ["core"]), "Project source must define all 16 computer roles.")
@@ -231,7 +248,8 @@ def collect_project(selection, include_learning=True, log=lambda message: None):
         require(generated == files.get("avionics/common/console.lua"),
                 "source/core/avionics/common/console.lua differs from the console generated from "
                 "source/library/packages/common/console.lua. Edit the package console, then regenerate the core copy.")
-    source.update(core=root, computers=root, snapshot=snapshot, packageSource={"kind": "project-source"})
+    source.update(core=root, computers=root, snapshot=snapshot, packageSource={"kind": "project-source"},
+                  releaseVersion=version)
     source["provenance"] = project_revision(root, sha(encode(snapshot.inputs)))
     source["notes"].append("Programs and defaults were read from the maintained project source.")
     log("Project source: " + str(root))
@@ -616,7 +634,7 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
                 digest = sha(data);((folder or objects) / digest).write_bytes(data)
                 out.append({"path": path, "object": digest, "bytes": len(data), "adler32": f"{zlib.adler32(data):08X}"})
             return out
-        manifest = {"schemaVersion": 1, "version": RELEASE_VERSION,
+        manifest = {"schemaVersion": 1, "version": source["releaseVersion"],
                     "roles": source["roles"], "roleOrder": ROLES,
                     "core": entries(source["payload"]), "state": entries(source["state"]),
                     "library": entries(source["library"]), "libraryId": source["catalog"]["libraryId"],

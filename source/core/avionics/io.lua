@@ -7,9 +7,11 @@ local function steamCount(node) return node and node.steamCount or 8 end
 -- Hardware and network boundary for the running core.
 -- Startup reads sensors and status only. Bench lift writes require several explicit gates.
 local IO = { PROTOCOL = "amaryllis.v1" }
--- Summary: Read a compact installed-core build identity from the bundle's source index.
--- Reads the bounded index once at startup, hashes its source fingerprints for display,
--- and returns nil when unpacked or unavailable. This identifier is presentation metadata.
+-- Summary: Read the installed release version and build fingerprint from the bundle index.
+-- Reads at most 66000 bytes once at startup. Returns the embedded release name
+-- and the eight-digit Adler-32 index fingerprint as separate display values.
+-- Older bundles without a release name still return their build fingerprint;
+-- unpacked, unavailable or invalid bundle metadata returns nil for both values.
 function IO.readCoreVersion(fsApi,jsonApi)
     if not fsApi or not jsonApi then return nil end
     local opened,handle=pcall(fsApi.open,'/avionics/main.lua','r')
@@ -27,7 +29,10 @@ function IO.readCoreVersion(fsApi,jsonApi)
         a=(a+index:byte(i))%65521
         b=(b+a)%65521
     end
-    return string.format('%08X',b*65536+a)
+    local version=metadata.releaseVersion
+    if type(version)~='string' or #version>64 or
+        not version:match('^%d+%.%d+%.%d+[%w%.%+%-]*$') then version=nil end
+    return version,string.format('%08X',b*65536+a)
 end
 local Thrust = require("avionics.thrust")
 local Fleet = require("avionics.fleet")
@@ -223,7 +228,7 @@ function IO.new(config, dependencies)
     if not dependencies.fs and parent and type(parent.__index)=='table' and parent.__index.fs then
         versionFs=parent.__index.fs
     end
-    self.coreVersion=IO.readCoreVersion(versionFs,self.json)
+    self.coreVersion,self.coreBuild=IO.readCoreVersion(versionFs,self.json)
     self.vectorApi = dependencies.vector or rawget(_G,"vector")
     self.parallel = dependencies.parallel or parallel
     self.now = dependencies.now or function() return nowSeconds(self.os) end
@@ -2359,6 +2364,7 @@ function IO:buildSnapshot(now, page)
     end
     local state = {
         coreVersion=self.coreVersion,
+        coreBuild=self.coreBuild,
         seq = self.statusSeq, updatedAt = now, page = page or "FLIGHT", nodes = nodes,
         readers=readers,
         fleetRegistry={schemaVersion=1,computers=Fleet.clone(self.computers or {}),

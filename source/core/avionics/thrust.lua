@@ -414,6 +414,31 @@ function Thrust:acceptHello(io,sender,message,now)
 end
 
 -- Section: Readbacks | Timestamped physical observations and status.
+-- Summary: Validate optional braking write history without granting command authority.
+-- Returns a bounded trace or a diagnostic issue. Older endpoints retain this
+-- history across core sessions, so it must not invalidate fresh drive readbacks.
+-- Command acknowledgements are validated separately against this core's sequence.
+local function rundownWriteTrace(trace,receivedSeq,maxSeq)
+    if trace==nil then return nil end
+    local invalid="INVALID RUNDOWN WRITE TRACE"
+    if type(trace)~="table" or not bounded(trace.result,160) then return nil,invalid end
+    for _,key in ipairs({"attempts","completed","failed"}) do
+        if not integer(trace[key],0,maxSeq) then return nil,invalid end
+    end
+    if trace.completed+trace.failed>trace.attempts or not integer(trace.seq,-1,maxSeq) or
+        not integer(trace.level,0,256) then return nil,invalid end
+    for _,key in ipairs({"at","profileEpoch","confirmedAt"}) do
+        if trace[key]~=nil and (not finite(trace[key]) or trace[key]<0 or trace[key]>1e15) then
+            return nil,invalid
+        end
+    end
+    if trace.confirmedLevel~=nil and not integer(trace.confirmedLevel,0,256) then return nil,invalid end
+    if trace.seq>(receivedSeq or -1) then return nil,"RUNDOWN WRITE TRACE OUTSIDE CURRENT SESSION" end
+    return {attempts=trace.attempts,completed=trace.completed,failed=trace.failed,
+        result=trace.result,seq=trace.seq,level=trace.level,at=trace.at,
+        profileEpoch=trace.profileEpoch,confirmedAt=trace.confirmedAt,confirmedLevel=trace.confirmedLevel}
+end
+
 -- Summary: Validate and cache a propulsion endpoint's status and readbacks.
 function Thrust:acceptStatus(io,sender,message,now)
     local role=type(message)=="table" and message.role or nil; local kind=endpoint(role)
@@ -469,23 +494,7 @@ function Thrust:acceptStatus(io,sender,message,now)
         if message.directionPhase~=nil and not bounded(message.directionPhase,32) then return self:rejected(io,"status",role,sender,"CONTROLLER STATUS FAILED VALIDATION") end
         if message.directionSignal~=nil and not integer(message.directionSignal,0,15) then return self:rejected(io,"status",role,sender,"CONTROLLER STATUS FAILED VALIDATION") end
         if message.primaryRundownVersion~=nil and message.primaryRundownVersion~=1 and message.primaryRundownVersion~=2 and message.primaryRundownVersion~=3 then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN DIAGNOSTICS") end
-        local writeTrace=message.primaryRundownWrite
-        if writeTrace~=nil then
-            if type(writeTrace)~="table" or not bounded(writeTrace.result,160) then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN WRITE TRACE") end
-            for _,key in ipairs({"attempts","completed","failed"}) do
-                if not integer(writeTrace[key],0,maxSeq) then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN WRITE TRACE") end
-            end
-            if writeTrace.completed+writeTrace.failed>writeTrace.attempts or
-                not integer(writeTrace.seq,-1,maxSeq) or writeTrace.seq>(message.lastReceivedSeq or -1) or
-                not integer(writeTrace.level,0,256) then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN WRITE TRACE") end
-            for _,key in ipairs({"at","profileEpoch","confirmedAt"}) do
-                if writeTrace[key]~=nil and (not finite(writeTrace[key]) or writeTrace[key]<0 or writeTrace[key]>1e15) then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN WRITE TRACE") end
-            end
-            if writeTrace.confirmedLevel~=nil and not integer(writeTrace.confirmedLevel,0,256) then return self:rejected(io,"status",role,sender,"INVALID RUNDOWN WRITE TRACE") end
-            writeTrace={attempts=writeTrace.attempts,completed=writeTrace.completed,failed=writeTrace.failed,
-                result=writeTrace.result,seq=writeTrace.seq,level=writeTrace.level,at=writeTrace.at,
-                profileEpoch=writeTrace.profileEpoch,confirmedAt=writeTrace.confirmedAt,confirmedLevel=writeTrace.confirmedLevel}
-        end
+        local writeTrace,writeIssue=rundownWriteTrace(message.primaryRundownWrite,message.lastReceivedSeq,maxSeq)
         if message.primaryRundownEvaluationSeq~=nil and
             (not integer(message.primaryRundownEvaluationSeq,-1,maxSeq) or
             message.primaryRundownEvaluationSeq>(message.lastReceivedSeq or -1)) then
@@ -515,7 +524,9 @@ function Thrust:acceptStatus(io,sender,message,now)
             primaryRundownVersion=message.primaryRundownVersion,primaryRundownReason=message.primaryRundownReason,
             primaryRundownAt=message.primaryRundownAt,primaryRundownTarget=message.primaryRundownTarget,
             primaryRundownEnvelope=message.primaryRundownEnvelope,primaryRundownProfileEpoch=message.primaryRundownProfileEpoch,
-            primaryRundownEvaluationSeq=message.primaryRundownEvaluationSeq,primaryRundownWrite=writeTrace}
+            primaryRundownEvaluationSeq=message.primaryRundownEvaluationSeq,primaryRundownWrite=writeTrace,
+            primaryRundownWriteIssue=writeIssue}
+        if type(io.logState)=="function" then io:logState("propulsion rundown trace "..role,writeIssue) end
     end
     node.statusSeq,node.statusAt,node.lastSeen=message.seq,now,now
     node.statusReason=nil
@@ -2449,6 +2460,7 @@ function Thrust:controllerSnapshot(role,now)
         out.faults=statusFaults; out.fault=out.fault or out.reason or statusReason or out.faults[1]
         out.lastReceivedSeq=status.lastReceivedSeq; out.lastAppliedSeq=status.lastAppliedSeq
         out.ackSeq=status.ackSeq; out.ackAccepted=status.ackAccepted; out.statusSeq=status.seq
+        out.primaryRundownWriteIssue=status.primaryRundownWriteIssue
         out.lastIssuedSeq=node.lastIssuedSeq or 0
         out.commandPending=(out.lastIssuedSeq>0 and (status.ackSeq or -1)<out.lastIssuedSeq) or false
         out.commandAcknowledged=(out.lastIssuedSeq>0 and status.ackSeq==out.lastIssuedSeq and status.ackAccepted==true) or false

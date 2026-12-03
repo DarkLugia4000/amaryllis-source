@@ -137,6 +137,23 @@ function P:button(x,y,w,h,label,action,enabled,selected,danger)
  self:center(x,y+math.floor((h-7)/2),w,label,(enabled==false or selected) and 'gray' or 'white')
  if action then self.regions[#self.regions+1]={x=x,y=y,w=w,h=h,action=action,enabled=enabled~=false} end
 end
+-- Summary: Draw a labelled checkbox row and retain the whole row as one hit rectangle.
+-- The label starts 3 pixels in from x; the 15-pixel box ends at the row's right
+-- edge (x+w-1) and holds a two-pixel X while checked. White when enabled, gray
+-- when disabled. A tap anywhere on the row sends the action.
+function P:checkbox(x,y,w,label,checked,action,enabled)
+ local color=enabled==false and 'gray' or 'white'
+ local box=x+w-15
+ self:rect(box,y,15,15,color,true)
+ if checked then
+  for k=0,1 do
+   self:line(box+3+k,y+3,box+10+k,y+11,color)
+   self:line(box+10+k,y+3,box+3+k,y+11,color)
+  end
+ end
+ self:text(x+3,y+4,label,color,1,w-21)
+ if action then self.regions[#self.regions+1]={x=x,y=y,w=w,h=15,action=action,enabled=enabled~=false} end
+end
 -- Summary: Paint the vessel's six-petal purple emblem on the disassembled page.
 -- Reads the top-left origin and plots a 48-pixel flower with palette highlights and a yellow centre.
 function P:flower(x,y)

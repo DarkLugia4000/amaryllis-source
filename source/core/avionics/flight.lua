@@ -846,6 +846,7 @@ field("PROPULSION","primary_max_rpm","Maximum primary RPM",{"thrust","primary_ma
 field("GENERAL","restart_y","Restart lock CoM Y",{"maintenance","restart_altitude_limit"},-2048,2048,1)
 for _,f in ipairs(InputTuning.fields) do
  field(f.group,f.key,f.label,{"cockpit",f.key},f.min,f.max,f.step)
+ FIELDS[#FIELDS].toggle=f.toggle
 end
 field("SEL HEADING","coarse_heading_degrees","Heading tap degrees",{"cockpit","coarse_heading_degrees"},1,90,1)
 field("SEL HEADING","fine_heading_degrees","Fine heading tap degrees",{"cockpit","fine_heading_degrees"},.1,10,.1)

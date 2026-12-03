@@ -1290,6 +1290,34 @@ assert(ui:draw(s));assert(hasText('LOW HARBOUR') and region('type','ap_altitude_
 s.autopilot.altitudeChange=nil;assert(ui:draw(s));assert(hasText('ENGAGE AP') and not region('type','ap_altitude_abort'))
 """)
 
+    def test_toggle_setting_rows_are_checkboxes(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+s.settings={entries={
+ {key='heading_selection_rate',label='Heading start deg/s',value=40,min=.1,max=900,step=1,group='SEL HEADING'},
+ {key='heading_hold_rounding',label='Round held scroll to whole deg',value=1,min=0,max=1,step=1,group='SEL HEADING',toggle=true}}}
+local function row()
+ for _,r in ipairs(ui.regions) do if r.action.key=='heading_hold_rounding' then return r end end
+end
+local function px(x,y) return ui.previous[y+1]:byte(x+1) end
+ui.settingsView='SEL HEADING';assert(ui:draw(s))
+assert(hasText('Round held scroll to whole deg') and not hasText('Round held scroll to whole deg 1.000'))
+local r=row()
+-- One touch area over the label and the box at the right edge; a white X while on.
+assert(r.x==5 and r.w>=300 and r.enabled)
+assert(px(321,r.y)==0 and px(335,r.y+14)==0,'box outline at the right edge')
+assert(px(324,r.y+3)==0 and px(331,r.y+3)==0 and px(328,r.y+7)==0,'white X')
+local sent=ui:touch(60,r.y+5,s)
+assert(sent.type=='setting_update' and sent.key=='heading_hold_rounding' and sent.value==0,'tapping the label turns it off')
+s.settings.entries[2].value=0;assert(ui:draw(s))
+r=row();assert(px(328,r.y+7)~=0,'empty box while off')
+sent=ui:touch(328,r.y+5,s);assert(sent.value==1,'tapping the box turns it on')
+-- The shared Pixel checkbox: gray and unclickable while disabled.
+local frame=UI.Pixel.new()
+frame:checkbox(10,20,100,'Test',true,{type='setting_update',key='x',value=0},false)
+assert(frame.regions[1].x==10 and frame.regions[1].w==100 and frame.regions[1].h==15 and not frame.regions[1].enabled)
+""")
+
     def test_ap_handover_strip(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'FLIGHT')
@@ -1709,7 +1737,7 @@ assert(not hasText('DIGITAL ANCHOR'),'the anchor control lives on the navigation
 
     def test_settings_arrows_clamp_pages_and_credits_return(self):
         self.runtime().execute("""
-local ui,s=navFixture(342,216,'SETTINGS');s.coreVersion='1234ABCD'
+local ui,s=navFixture(342,216,'SETTINGS');s.coreVersion='4.0.0';s.coreBuild='1234ABCD'
 assert(ui:draw(s));assert(not hasText('CREDITS'))
 for _,region in ipairs(ui.regions) do
  assert(not (region.action.localAction=='settings' and region.action.view=='SYSTEMS'))
@@ -1721,13 +1749,14 @@ ui:touch(320,160,s);assert(ui.settingsOffset==8)
 assert(ui:draw(s));assert(hasText('CREDITS'))
 assert(ui:touch(320,160,s)==nil,'last page disables next')
 ui:touch(80,38,s);assert(ui.settingsView=='CREDITS')
-assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v1234ABCD'))
+assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v4.0.0 | BUILD 1234ABCD'))
 assert(hasText('PRINCIPAL DESIGN & CONSTRUCTION'))
 assert(hasText('FLIGHT TESTING AND TUNING'))
 assert(hasText('Crashed endearingly, many, many times.'))
 local names=0;for _,text in ipairs(TEXTS) do if text=='DarkLugia4000' then names=names+1 end end
 assert(names==3)
-s.coreVersion=nil;assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v--'))
+s.coreVersion=nil;assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v-- | BUILD 1234ABCD'))
+s.coreBuild=nil;assert(ui:draw(s));assert(hasText('AMARYLLIS CORE SYS v-- | BUILD --'))
 ui:touch(30,30,s);assert(ui.settingsView=='GENERAL')
 assert(ui:draw(s));assert(ui.settingsOffset==0)
 ui.systemsMenu=true;assert(ui:draw(s));assert(hasText('START SYSTEMS') or hasText('STOP SYSTEMS'))
@@ -1744,10 +1773,18 @@ local fs={open=function(path,mode)
  assert(path=='/avionics/main.lua' and mode=='r')
  return {read=function(limit)assert(limit==66000);return raw end,close=function()closes=closes+1 end}
 end}
-local json={unserializeJSON=function()return {schemaVersion=1,role='core',files={{}}}end}
-local first=IO.readCoreVersion(fs,json);assert(first and #first==8 and closes==1)
-assert(IO.readCoreVersion(fs,json)==first)
-raw=raw:gsub('INDEX_A','INDEX_B');assert(IO.readCoreVersion(fs,json)~=first)
+local metadata={schemaVersion=1,role='core',files={{}},releaseVersion='4.0.0'}
+local json={unserializeJSON=function()return metadata end}
+local version,first=IO.readCoreVersion(fs,json)
+assert(version=='4.0.0' and first and #first==8 and closes==1)
+local sameVersion,sameBuild=IO.readCoreVersion(fs,json)
+assert(sameVersion==version and sameBuild==first)
+raw=raw:gsub('INDEX_A','INDEX_B')
+local nextVersion,nextBuild=IO.readCoreVersion(fs,json);assert(nextVersion==version and nextBuild~=first)
+metadata.releaseVersion=nil
+local oldVersion,oldBuild=IO.readCoreVersion(fs,json);assert(oldVersion==nil and oldBuild==nextBuild)
+metadata.releaseVersion='not a release'
+local invalidVersion,validBuild=IO.readCoreVersion(fs,json);assert(invalidVersion==nil and validBuild==nextBuild)
 raw='local unpacked=true';assert(IO.readCoreVersion(fs,json)==nil)
 raw='-- Amaryllis runtime bundle v1\\n-- index:BROKEN\\n'
 json.unserializeJSON=function()error('bad json')end
@@ -1835,11 +1872,36 @@ s.thrust.units['primary-left'].statusFresh=false;NOW=3;assert(ui:draw(s));assert
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'FLIGHT')
 s.nodes={FL={online=true,ready=true,thrustControlState='RDY',liftControlState='CMD',faults={}}}
+s.thrust={roles={['thrust-lb']={available=true,thrustControlState='RDY'}}}
 assert(ui:draw(s));assert(hasText('ONLINE') and hasText('THR RDY') and hasText('LIFT CMD'))
 assert(hasText('GAS '))
 s.nodes.FL.liftControlState='FAULT';s.nodes.FL.ready=false
 assert(ui:draw(s));assert(hasText('LIFT FAULT'))
 s.displayStale=true;assert(ui:draw(s));assert(hasText('OFFLINE') and hasText('THR FAULT') and not hasText('THR RDY'))
+""")
+
+    def test_chamber_ready_requires_core_controller_status_and_old_stop_notice_clears(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.nodes={BL={online=true,ready=true,thrustControlState='RDY',liftControlState='RDY'}}
+s.thrust={roles={['thrust-ls']={available=false,reason='NO CONTROLLER STATUS'}}}
+s.autopilot={active=false,state='OFF',reason='STOP SYSTEMS'}
+assert(ui:draw(s));assert(hasText('THR FAULT') and not hasText('THR RDY'))
+assert(hasText('SYSTEMS NORMAL') and not hasText('STOP SYSTEMS'),'new run supersedes old stop notice')
+s.thrust.roles['thrust-ls']={available=true,thrustControlState='RDY'}
+assert(ui:draw(s));assert(hasText('THR RDY'))
+s.thrust.roles['thrust-ls'].thrustControlState='CMD'
+assert(ui:draw(s));assert(hasText('THR CMD') and not hasText('THR RDY'))
+s.thrust.roles['thrust-ls'].available=false
+assert(ui:draw(s));assert(not hasText('THR RDY') and not hasText('THR CMD'))
+-- Other autopilot faults still surface; the systems-stop exception is narrow.
+s.autopilot.reason='ABSOLUTE POSITION UNAVAILABLE'
+assert(ui:draw(s));assert(hasText('ABSOLUTE POSITION UNAVAILABLE'))
+s.page='SETTINGS';ui.settingsView='PROPULSION';s.autopilot.reason=nil
+s.settings=s.settings or {};s.settings.thrust={enabled=false,enableAvailable=false,
+ enableReason='thrust-ls: NO CONTROLLER STATUS'}
+assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
+s.page='FLIGHT';assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
 """)
 
     def test_flight_gas_uses_balloon_inventory_instead_of_provider_flow(self):

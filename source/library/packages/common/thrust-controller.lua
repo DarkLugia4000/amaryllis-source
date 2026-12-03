@@ -168,6 +168,10 @@ function Thrust.processPacket(state, sender, message, protocol, now)
             invalidate(state, "NEW CORE SESSION", nil, false)
             state.lastReceivedSeq, state.lastAppliedSeq = -1, -1
             state.ackSeq, state.ackAccepted, state.pendingAppliedSeq = -1, false, nil
+            -- Write diagnostics refer to command numbers in this core session.
+            -- Keeping a previous session's trace makes a fresh idle report look
+            -- as though it acknowledges a command the new core never issued.
+            state.primaryRundownWrite = nil
             state.pendingSystemRestart = nil
             state.pendingSystemRestartAck = nil
             state.systemRestartRetryAt = nil

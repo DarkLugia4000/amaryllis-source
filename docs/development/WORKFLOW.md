@@ -24,6 +24,13 @@ Five shared installer and console modules have one editing location in the build
 and `remote-panel.lua`. Their installed paths are mapped by `source/baseline.json`.
 The migration fingerprints in that file are historical reference values.
 
+The root `VERSION` file owns the software release number.
+Change that file when naming a new release. The builder reads it from the selected
+project and embeds the value in both `media/release.json` and the core bundle;
+Navigator's credits report that installed version alongside its build fingerprint.
+`VERSION` is included in source fingerprints and standalone builder snapshots.
+The Disk Builder utility's own version remains separate in `disk-builder/builder.py`.
+
 Shared auxiliary computer implementations live in `source/library/packages/common/`.
 The `sharedModules` mapping in `source/baseline.json` expands each implementation
 to its role destinations during collection. Edit the canonical file once; the

@@ -6,6 +6,7 @@ import re
 
 HEADER = b"-- Amaryllis runtime bundle v1\n"
 MAGIC = "__amaryllis_bundle_entry_v1"
+RELEASE_VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?"
 PATHS = ["/avionics/main.lua", "/avionics/config.json", "/avionics/common/console.lua"]
 
 
@@ -108,13 +109,19 @@ def source_unquote(data, encoding):
     return source.replace(b"\n", b"\r\n") if encoding == "long-crlf" else source
 
 # Build a deterministic readable module bundle and its verified source index.
-def pack(files, loader, *, role, entry, bundle_path="/avionics/main.lua", original_manifest=None, recovery_packages=None, source_format="readable-v1"):
+def pack(files, loader, *, role, entry, bundle_path="/avionics/main.lua", original_manifest=None, recovery_packages=None, source_format="readable-v1", release_version=None):
     if not files or len(files) > 128 or not all(safe_path(p) and isinstance(d, bytes) for p, d in files.items()):
         raise ValueError("Unsupported bundled source paths")
     if entry not in files or not safe_path(bundle_path):
         raise ValueError("Invalid bundle entry")
     index = {"schemaVersion": 1, "role": role, "entry": entry, "bundlePath": bundle_path,
              "loaderSHA256": digest(loader), "files": []}
+    # Keep the release name with the executable, so local and web updates
+    # display the installed version even if an older installer manifest remains.
+    if release_version is not None:
+        if not isinstance(release_version, str) or not re.fullmatch(RELEASE_VERSION_PATTERN, release_version):
+            raise ValueError("Invalid bundle release version")
+        index["releaseVersion"] = release_version
     if source_format not in ("escaped-v1", "readable-v1"):
         raise ValueError("Unsupported bundle source format")
     if source_format == "readable-v1":
@@ -175,7 +182,8 @@ def unpack(data, loader):
         offset += encoded_size + 2
     expected = pack(result, loader, role=index.get("role"), entry=index.get("entry"), bundle_path=index.get("bundlePath"),
                     original_manifest=index.get("originalManifest"),
-                    recovery_packages=index.get("recoveryPackages"), source_format=source_format)
+                    recovery_packages=index.get("recoveryPackages"), source_format=source_format,
+                    release_version=index.get("releaseVersion"))
     if expected != data:
         raise ValueError("Bundle framing or loader verification failed")
     return index, result
@@ -295,7 +303,8 @@ def prepare(source, folders):
             transfer["max_file_bytes"] = 524288
             transfer["max_total_bytes"] = max(1048576, transfer["max_total_bytes"])
             result["/installer/config.json"] = encoded(transfer)
-        result["/avionics/main.lua"] = pack(files, loader, role=role, entry=entry)
+        result["/avionics/main.lua"] = pack(files, loader, role=role, entry=entry,
+                                           release_version=source.get("releaseVersion") if role == "core" else None)
         result["/startup.lua"] = alias("/avionics/main.lua", "/startup.lua")
         counts[role].update(after=len(result), luaAfter=2)
         source[key] = result

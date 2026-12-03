@@ -92,6 +92,7 @@ class ProjectReleaseTests(unittest.TestCase):
         """Copy only maintained source into a disposable editable project."""
         root = self.work / name
         shutil.copytree(ROOT / "source", root / "source")
+        shutil.copy2(ROOT / "VERSION", root / "VERSION")
         return root
 
     # Appended to pid.lua by edited_release(); every role that bundles core avionics
@@ -110,6 +111,7 @@ class ProjectReleaseTests(unittest.TestCase):
         if cls._edited_release is None:
             root = cls.work / "edited"
             shutil.copytree(ROOT / "source", root / "source")
+            shutil.copy2(ROOT / "VERSION", root / "VERSION")
             path = root / "source/core/avionics/pid.lua"
             path.write_bytes(path.read_bytes() + cls.EDITED_MARKER)
             cls._edited_release = b.build(root, cls.output)
@@ -1154,6 +1156,7 @@ class SourceIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "checkout"
             shutil.copytree(project.ROOT / "source", root / "source")
+            shutil.copy2(project.ROOT / "VERSION", root / "VERSION")
             path = root / "source/core/avionics/common/console.lua"
             path.write_bytes(path.read_bytes() + b"\n-- direct core edit\n")
             with self.assertRaisesRegex(Exception, "differs from the console generated"):
