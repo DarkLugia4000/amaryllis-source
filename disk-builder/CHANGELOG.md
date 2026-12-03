@@ -5,6 +5,12 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Tests: the tests package creates the checkout's .cache folder when it loads,
+  so an area run in a fresh checkout has it. The vessel and build areas failed
+  on CI because RecordingTests, WindowsBuilderTests and ProjectReleaseTests put
+  temporary folders there and, in a full run, test_installer had created it
+  first.
+
 - Tests: project.py test AREA... runs only the named areas: vessel (flight,
   autopilot, route guidance, propulsion, flight-state persistence, settings
   validation, worker recovery), ui (navigator and heading displays), install
