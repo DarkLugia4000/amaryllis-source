@@ -2153,6 +2153,38 @@ local replacement={cockpit={input_stale_seconds=3}}
 assert(Settings.entries(replacement,second,config)~=second)
 ''')
 
+    def test_repeated_settings_publication_stays_within_navigator_budget(self):
+        lua, _ = support.native_runtime()
+        lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
+        navigator = project.ROOT / "source/library/packages/navigation/main.lua"
+        receiver, _, _ = navigator.read_text(encoding="utf-8").partition("-- Restart requests are authority-bearing messages.")
+        lua.globals().Receiver = lua.execute(receiver + "\nreturn Receiver")
+        lua.execute(r'''
+local Flight=require("avionics.flight")
+local Settings=require("avionics.flight.settings")
+local Thrust=require("avionics.thrust")
+local flight=Flight.new(CONFIG)
+local thrust=Thrust.new(CONFIG)
+local receiver=Receiver.new(0,2)
+flight.settingsEntries=Settings.entries(CONFIG)
+local baseCount=#flight.settingsEntries
+local first,last
+for seq=1,1500 do
+    local now=seq/2
+    local snapshot=flight:decorate({updatedAt=now},nil,now)
+    thrust:decorate(snapshot,now)
+    if seq==1 then first=snapshot end
+    last=snapshot
+end
+local ok,why=receiver:accept(0,{v=1,kind="display_status",session="core",seq=1500,state=last},"amaryllis.v1",750)
+assert(ok,why)
+assert(#flight.settingsEntries==baseCount,"cached flight entries remain unchanged")
+assert(#first.settings.entries==baseCount+4 and #last.settings.entries==baseCount+4,
+    "each published list contains exactly four live propulsion settings")
+assert(last.settings.entries[baseCount+4].key=="propulsion_direct_rpm_max","live settings remain available")
+''')
+
     def test_vessel_readings_and_call_order_are_preserved(self):
         expected=json.loads((project.ROOT/'tests/fixtures/control-stage-baseline.json').read_bytes())['ioCases']
         self.assertEqual(expected,io_traces())

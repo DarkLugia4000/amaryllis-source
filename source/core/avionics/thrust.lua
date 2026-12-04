@@ -2604,8 +2604,12 @@ function Thrust:decorate(snapshot,now,io,controls)
         snapshot.settings.thrust.enableAvailable=ready
         snapshot.settings.thrust.enableReason=why
     end
-    local entries=snapshot.settings.entries
-    if type(entries)=="table" then
+    local flightEntries=snapshot.settings.entries
+    if type(flightEntries)=="table" then
+        -- Flight reuses this list while settings stay the same. Add live
+        -- propulsion rows to a separate list owned by this publication.
+        local entries={}
+        for index,entry in ipairs(flightEntries) do entries[index]=entry end
         local values={
             {key="propulsion_manual_max_acceleration",label="Manual maximum acceleration",value=snapshot.settings.thrust.manualAccelerationVerified
                 and snapshot.settings.thrust.manualMaximumAccelerationBps2 or nil,unit="blocks_per_second_squared"},
@@ -2615,6 +2619,7 @@ function Thrust:decorate(snapshot,now,io,controls)
             {key="propulsion_direct_rpm_max",label="Direct maximum RPM",value=snapshot.settings.thrust.primaryRpmMaximum,unit="rpm"},
         }
         for _,entry in ipairs(values) do entry.group="PROPULSION"; entries[#entries+1]=entry end
+        snapshot.settings.entries=entries
     end
     local control=snapshot.cockpitControl or {}
     control.propulsionAvailable=snapshot.thrust.available
