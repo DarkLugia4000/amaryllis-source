@@ -11,6 +11,11 @@
       "path": "objects/0fa7a7300a34fb25b52bec8585f9ea9392a8d5e15cbf4562d2932d256fbfa146"
     },
     {
+      "adler32": "076B6970",
+      "bytes": 545506,
+      "path": "objects/10ff2fc14e01005bdd481a32d6e4a8462f5b00dad08b3c5c85a055557c398be6"
+    },
+    {
       "adler32": "2BDD3938",
       "bytes": 196,
       "path": "objects/13f82b10438202138f43294cd35ef9643b17d73a2db8ea0176d723043aab4c3b"
@@ -81,11 +86,6 @@
       "path": "objects/525e5622c8514f6a999ccb6f27b08995360c98e6d5aa50b74bc2f2042fef892d"
     },
     {
-      "adler32": "F2B7FE71",
-      "bytes": 544612,
-      "path": "objects/53ed03accf45cda4e05cfc2c629ad4a1d2e6f6a8b8d2240f560166d86509b7f2"
-    },
-    {
       "adler32": "DE60FBD4",
       "bytes": 63603,
       "path": "objects/6053e166090e9b125e6cf234d82c265e50cdb260ad61d1ac086c345ab7950100"
@@ -151,11 +151,6 @@
       "path": "objects/99615b92ccf9d2e4eb7d34c2aafd44e96d610dbb306380acacbe315d93cf3b2d"
     },
     {
-      "adler32": "4BB3E728",
-      "bytes": 1696328,
-      "path": "objects/99f96cf4ddee2e03715c80eabada32ebdd2a0282ba2f03e76f024414b48d1128"
-    },
-    {
       "adler32": "6176A2F0",
       "bytes": 544,
       "path": "objects/ad9c220c4dd3d9cd1f1bd447640e7e1ace92ebe624ea34e8cb4885f06bbd6583"
@@ -179,6 +174,11 @@
       "adler32": "11C588B6",
       "bytes": 472289,
       "path": "objects/c658b6925ce6add67d44a3d0cf7c8370ec64f9263c8dda3c0bbe484848a241eb"
+    },
+    {
+      "adler32": "3C49423C",
+      "bytes": 1672309,
+      "path": "objects/cf180c9b0e4509c447730b26d86adaa7be5524920bb28cd14981bddfac28db49"
     },
     {
       "adler32": "40CFE8D4",
@@ -246,12 +246,12 @@
       "path": "download.lua"
     },
     {
-      "adler32": "2E51576A",
-      "bytes": 49497,
+      "adler32": "C82CD4B7",
+      "bytes": 49887,
       "path": "web-setup.lua"
     },
     {
-      "adler32": "413522DF",
+      "adler32": "59A91F87",
       "bytes": 13103,
       "path": "release.json"
     },
@@ -261,12 +261,12 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-fe9c4191fdb8",
+  "releaseId": "amaryllis-c0c261c12617",
   "schemaVersion": 1,
   "web": [
     {
-      "adler32": "2B80782D",
-      "bytes": 54590,
+      "adler32": "0329E8EF",
+      "bytes": 54927,
       "path": "update-recovery.lua"
     },
     {

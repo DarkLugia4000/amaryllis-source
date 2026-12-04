@@ -20,7 +20,7 @@
     }
   ],
   "calibration": {
-    "capturedDate": "2026-12-03",
+    "capturedDate": "2026-12-04",
     "files": [
       {
         "adler32": "9BAC9612",
@@ -46,9 +46,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "4BB3E728",
-      "bytes": 1696328,
-      "object": "99f96cf4ddee2e03715c80eabada32ebdd2a0282ba2f03e76f024414b48d1128",
+      "adler32": "3C49423C",
+      "bytes": 1672309,
+      "object": "cf180c9b0e4509c447730b26d86adaa7be5524920bb28cd14981bddfac28db49",
       "path": "/avionics/main.lua"
     },
     {
@@ -336,7 +336,7 @@
   ],
   "libraryId": "09b445b2e97a4fd5bc2038a348bde19da28d44a15845c86d03dbcec4909e8123",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-fe9c4191fdb8",
+  "releaseId": "amaryllis-c0c261c12617",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -406,10 +406,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "15d42b2ca545d52f6fa975a4255e839a8330cd20",
+    "commit": "1e7e3e972bfec9743217406dc70ce29e3a53314e",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "0cbbf517cbb2f5fdde6aff7497fb9f0e04cb4aa8dac374f44a7bc477fc10788f"
+    "sourceTreeSHA256": "4fd9529630815e1eae62122cf8ba6f617abef19bbc69e77710d26a72db430581"
   },
   "state": [
     {
@@ -419,9 +419,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "F2B7FE71",
-      "bytes": 544612,
-      "object": "53ed03accf45cda4e05cfc2c629ad4a1d2e6f6a8b8d2240f560166d86509b7f2",
+      "adler32": "076B6970",
+      "bytes": 545506,
+      "object": "10ff2fc14e01005bdd481a32d6e4a8462f5b00dad08b3c5c85a055557c398be6",
       "path": "/avionics/main.lua"
     },
     {
