@@ -7,6 +7,7 @@
 -- while the output is held at a limit in the error's direction.
 -- Computes only from its arguments and its own state: gains g, integral i,
 -- filtered derivative d and the previous measurement.
+local finite = require("avionics.mathx").finite
 local PID = {}
 
 -- Summary: Create a controller with the given gains and zeroed integral and derivative.
@@ -83,6 +84,25 @@ function PID:step(target, measurement, dt, minimum, maximum)
     local clamped = math.max(minimum, math.min(maximum, output))
     local limited = output < minimum or output > maximum
     return clamped, limited
+end
+
+-- Summary: Refresh measurement history after an acknowledged sample without integrating error.
+-- Re-anchor the derivative after a gap longer than maxGapSeconds.
+function PID.observe(pid,measurement,elapsed,maxGapSeconds)
+    if not pid or not finite(measurement) then return end
+    local gains=pid.g
+    if finite(elapsed) and elapsed>0 and elapsed<=maxGapSeconds and
+        gains and finite(gains.derivative_filter_seconds) and gains.derivative_filter_seconds>=0 and
+        finite(pid.previous) and finite(pid.d) then
+        local alpha=elapsed/(gains.derivative_filter_seconds+elapsed)
+        local rawDerivative=-(measurement-pid.previous)/elapsed
+        pid.d=pid.d+alpha*(rawDerivative-pid.d)
+    else
+        -- Long ACK waits are deliberately not fed to the next PID sample as a
+        -- single derivative or integral interval. Re-anchor to current data.
+        pid.d=0
+    end
+    pid.previous=measurement
 end
 
 return PID

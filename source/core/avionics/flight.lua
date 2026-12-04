@@ -2174,23 +2174,6 @@ local function ceilingRiseRates(config)
     local fast=math.max(normal,startupSetting(config,"ceiling_fast_rate",SYSTEMS_FAST_RAMP_FRACTION_PER_SECOND,0.02,0.25))
     return soft,normal,fast
 end
--- Summary: Refresh PID measurement history using the observed elapsed sample time.
-local function observePidMeasurement(pid,measurement,elapsed)
-    if not pid or not finite(measurement) then return end
-    local gains=pid.g
-    if finite(elapsed) and elapsed>0 and elapsed<=SYSTEMS_SAMPLE_GAP_SECONDS and
-        gains and finite(gains.derivative_filter_seconds) and gains.derivative_filter_seconds>=0 and
-        finite(pid.previous) and finite(pid.d) then
-        local alpha=elapsed/(gains.derivative_filter_seconds+elapsed)
-        local rawDerivative=-(measurement-pid.previous)/elapsed
-        pid.d=pid.d+alpha*(rawDerivative-pid.d)
-    else
-        -- Long ACK waits are deliberately not fed to the next PID sample as a
-        -- single derivative or integral interval. Re-anchor to current data.
-        pid.d=0
-    end
-    pid.previous=measurement
-end
 local function systemsStartupControlHorizon(config,onset,sampleSeconds)
     local sample=finite(sampleSeconds) and math.max(0,sampleSeconds) or 0
     return math.max(startupLookaheadSeconds(config),
@@ -4652,6 +4635,38 @@ function Flight:systemsAirborneAtStart(io)
     local ratio=sum*pressure/v.mass
     return ratio>=0.9,ratio
 end
+-- Summary: Initialize shared systems-run identity, command clocks and trim maps at admission.
+local function newSystemsRun(prepared,altitude,now)
+    return {
+        providerRoles=prepared.roles,
+        providerLimits=prepared.limits,
+        boots=prepared.boots,
+        bindingFingerprints=prepared.bindingFingerprints,
+        bindingGenerations=prepared.bindingGenerations,
+        acceptedBootGenerations=prepared.acceptedBootGenerations,
+        nodeIDs=prepared.nodeIDs,
+        coreID=prepared.coreID,
+        coreSession=prepared.coreSession,
+        uuid=prepared.uuid,
+        fingerprint=prepared.fingerprint,
+        target=prepared.target,
+        targetReason=prepared.targetReason,
+        index=1,
+        startAltitude=altitude,
+        startedAt=now,
+        phaseStartedAt=now,
+        lastSystemsUpdateAt=now,
+        lastControlAt=now,
+        lastPidAt=now,
+        lastTargetCommandAt=now,
+        lastTargetAppliedAt=now,
+        lastLiftProgressAt=now,
+        lastAckWaitSeconds=0,
+        coarseTrimApplied={},
+        batchCoarseTrimApplied={},
+    }
+end
+
 -- Airborne START SYSTEMS adopts the exact ceilings the chambers hold now,
 -- like a core restart restore: probe, re-arm control at those same maps,
 -- then normal READY/HOLD control toward the selected altitude. No takeoff
@@ -4673,17 +4688,17 @@ function Flight:startSystemsAirborne(io,now,prepared)
             maps[q][name]=amount
         end
     end
-    local s={phase="READY",providerRoles=prepared.roles,providerLimits=prepared.limits,boots=prepared.boots,
-        bindingFingerprints=prepared.bindingFingerprints,bindingGenerations=prepared.bindingGenerations,
-        acceptedBootGenerations=prepared.acceptedBootGenerations,nodeIDs=prepared.nodeIDs,
-        coreID=prepared.coreID,coreSession=prepared.coreSession,uuid=prepared.uuid,fingerprint=prepared.fingerprint,
-        target=prepared.target,targetReason=prepared.targetReason,
-        currentTargets=copyMaps(maps),baseline=copyMaps(maps),appliedMaps=copyMaps(maps),
-        coarseTrimApplied={},batchCoarseTrimApplied={},startAltitude=v.altitude,index=1,
-        startedAt=now,phaseStartedAt=now,lastSystemsUpdateAt=now,lastControlAt=now,lastPidAt=now,
-        lastTargetCommandAt=now,lastTargetAppliedAt=now,lastLiftProgressAt=now,lastAckWaitSeconds=0,
-        acquisitionTimeout=86400,launchComplete=true,launchDurationSeconds=0,acquisitionPidActive=false,
-        airborne=true,airborneStart=true}
+    local s=newSystemsRun(prepared,v.altitude,now)
+    s.phase="READY"
+    s.currentTargets=copyMaps(maps)
+    s.baseline=copyMaps(maps)
+    s.appliedMaps=copyMaps(maps)
+    s.acquisitionTimeout=86400
+    s.launchComplete=true
+    s.launchDurationSeconds=0
+    s.acquisitionPidActive=false
+    s.airborne=true
+    s.airborneStart=true
     TelemetryRecovery.suspend(self,s,now,"AIRBORNE START: ADOPTING CURRENT LIFT")
     s.telemetryRecovery.targetMaps=copyMaps(maps)
     s.telemetryRecovery.coarseTrimApplied={}
@@ -4724,22 +4739,18 @@ function Flight:startSystems(io,now,prepared)
         limited=false,seeded=false,status=initialGasRequested>0 and "WAITING_FOR_VERIFIED_CAPACITY" or "DISABLED"}
     self.initialAcquisitionEnded=false
     self.initialAcquisitionTarget=prepared.target
-    self.systemsRun={phase="PROBING",launchDurationSeconds=self.config.launch_settle_seconds,
-        probeTargets=prepared.probeTargets,controlStartTargets=prepared.controlTargets,
-        retainedBulk=prepared.retainedBulk or {},airborneStart=false,
-        initialGasTarget=initialGasTarget,seedBatchPendingAck=false,
-        providerRoles=prepared.roles,
-        providerLimits=prepared.limits,boots=prepared.boots,
-        bindingFingerprints=prepared.bindingFingerprints,bindingGenerations=prepared.bindingGenerations,
-        acceptedBootGenerations=prepared.acceptedBootGenerations,nodeIDs=prepared.nodeIDs,
-        coreSession=prepared.coreSession,coreID=prepared.coreID,
-        uuid=prepared.uuid,fingerprint=prepared.fingerprint,target=prepared.target,targetReason=prepared.targetReason,
-        startedAt=now,phaseStartedAt=now,index=1,hoverSince=nil,lastControlAt=now,lastPidAt=now,
-        coarseTrimApplied={},batchCoarseTrimApplied={},
-        lastSystemsUpdateAt=now,lastTargetCommandAt=now,lastTargetAppliedAt=now,lastAckWaitSeconds=0,lastLiftRatio=nil,
-        lastLiftProgressAt=now,startAltitude=io.vessel.altitude,
-        acquisitionTimeout=math.min(86400,math.max(900,
-            math.abs(prepared.target-io.vessel.altitude)/math.max(self.config.max_vertical_speed or 1,0.01)*4+300))}
+    local s=newSystemsRun(prepared,io.vessel.altitude,now)
+    s.phase="PROBING"
+    s.launchDurationSeconds=self.config.launch_settle_seconds
+    s.probeTargets=prepared.probeTargets
+    s.controlStartTargets=prepared.controlTargets
+    s.retainedBulk=prepared.retainedBulk or {}
+    s.airborneStart=false
+    s.initialGasTarget=initialGasTarget
+    s.seedBatchPendingAck=false
+    s.acquisitionTimeout=math.min(86400,math.max(900,
+        math.abs(prepared.target-io.vessel.altitude)/math.max(self.config.max_vertical_speed or 1,0.01)*4+300))
+    self.systemsRun=s
     self.systemsLastOutcome=nil;self.enabled=true;self.available=false;self.hoverSince=nil
     self.target=prepared.target
     if self.controls then self.controls.targets.altitude=prepared.target end
@@ -4859,12 +4870,12 @@ end
 -- Summary: Update altitude and attitude PID measurements after target acknowledgement.
 function Flight:observeSystemsPidAfterAck(io,s,now)
     local elapsed=now-(s.lastPidAt or now)
-    observePidMeasurement(self.outer,io.vessel.altitude,elapsed)
-    observePidMeasurement(self.inner,io.vessel.verticalSpeed,elapsed)
+    PID.observe(self.outer,io.vessel.altitude,elapsed,SYSTEMS_SAMPLE_GAP_SECONDS)
+    PID.observe(self.inner,io.vessel.verticalSpeed,elapsed,SYSTEMS_SAMPLE_GAP_SECONDS)
     local axes=measureTrimAxes(io,self.config)
     if not axes then s.lastPidAt=now;return end
-    observePidMeasurement(self.rollTrim,axes.rollInput,elapsed)
-    observePidMeasurement(self.pitchTrim,axes.pitchInput,elapsed)
+    PID.observe(self.rollTrim,axes.rollInput,elapsed,SYSTEMS_SAMPLE_GAP_SECONDS)
+    PID.observe(self.pitchTrim,axes.pitchInput,elapsed,SYSTEMS_SAMPLE_GAP_SECONDS)
     s.lastPidAt=now
 end
 -- Section: Recovery | Physical target reconciliation and retained-run resumption.

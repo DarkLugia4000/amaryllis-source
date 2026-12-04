@@ -1468,6 +1468,7 @@ SUMMARIES.update({
     '/avionics/flight.lua#systemsAcknowledgeBatch': 'Verify pending command results and transfer acknowledged startup or control maps.',
     '/avionics/flight.lua#systemsVerifyStartup': 'Wait for boiler readiness, verify the startup envelope and send the initial control map.',
     '/avionics/flight.lua#Flight:systemsBoilersReady': "Check every steam vent's boiler reading against full startup efficiency.",
+    '/avionics/flight.lua#newSystemsRun': 'Initialize run identity, command clocks and independent trim maps.',
     '/avionics/flight.lua#systemsLaunchSettling': 'Maintain leveling and retained targets through the configured startup settling interval.',
     '/avionics/flight.lua#systemsActiveControl': 'Advance altitude guidance on fresh control intervals, cap provider targets and issue the next batch.',
 })
