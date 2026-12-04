@@ -544,26 +544,7 @@ function Storage.loadConfig(path, dependencies)
     if not config then return nil,reason end
     local ok, invalid = Storage.validateConfig(config)
     if not ok then return nil, "invalid core configuration: " .. tostring(invalid) end
-    Registry.normalizePrimaryLimit(config.thrust, 64)
-    local control=config.altitude_control
-    if control then
-        if control.startup_max_vertical_speed==nil then
-            control.startup_max_vertical_speed=control.max_vertical_speed
-        end
-        if control.startup_vertical_speed_limit==nil then
-            control.startup_vertical_speed_limit=control.max_vertical_speed+1
-        end
-        if control.startup_gas_target_m3_per_chamber==nil then
-            control.startup_gas_target_m3_per_chamber=0
-        end
-        if control.launch_settle_seconds==nil then control.launch_settle_seconds=10 end
-        local shapingDefaults={startup_acceleration_seconds=60,startup_braking_lookahead_seconds=30,
-            ceiling_soft_start_rate=0.002,ceiling_rise_rate=0.02,ceiling_fast_rate=0.08,climb_trim_boost=1,level_damping_gain=1,level_lead_seconds=0,
-            level_boost_start_blocks=0.5,level_boost_max=10}
-        for name,value in pairs(shapingDefaults) do
-            if control[name]==nil then control[name]=value end
-        end
-    end
+    Registry.normalizeLoadedConfig(config)
     return config
 end
 

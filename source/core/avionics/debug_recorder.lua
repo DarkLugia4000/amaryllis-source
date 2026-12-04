@@ -272,22 +272,26 @@ function Debug:capture(snapshot,io,now,flight)
   le[1],le[2],le[3],le[4],le[5],re[1],re[2],re[3],re[4],re[5],
   timing("snapshot"),timing("propulsion"),timing("receive"),timing("lift_control"),timing("display_send")}
  flight=flight or {}
- local run=flight.systemsRun or {};local dynamics=run.dynamics or {};local trim=flight.trimStatus or {}
- local rates=flight.levelRates or {};local coarse=flight.coarseSteamTrim or {};local coarseI=flight.coarseSteamTrimIntegral or {}
+ local verticalTarget,effort,outerIntegral,innerIntegral
+ if flight.vertical then verticalTarget,effort,outerIntegral,innerIntegral=flight.vertical:diagnostics() end
+ local run=(flight.activeSystemsRun and flight:activeSystemsRun()) or {};local dynamics=run.dynamics or {}
+ local trim,rates,coarse,coarseI
+ if flight.leveling then trim,rates,coarse,coarseI=flight.leveling:diagnostics() end
+ trim,rates,coarse,coarseI=trim or {},rates or {},coarse or {},coarseI or {}
  local recovery=run.telemetryRecovery or {};local feed=run.hoverFeedForward or {}
  local motion=snapshot.motionWarnings or {};local motionData=motion.measurements or {};local motionEvent=motion.event or {}
  local extra={core_clock_s=now,systems_active=systems.active,systems_target_altitude=run.target or systems.target,
-  vertical_speed_target=flight.verticalTarget or systems.verticalSpeedTarget,build_limiter=run.speedLimiter or systems.speedLimiter,
+  vertical_speed_target=verticalTarget or systems.verticalSpeedTarget,build_limiter=run.speedLimiter or systems.speedLimiter,
   systems_warning=systems.warning,desired_support_ratio=run.lastDesiredRatio,actual_support_ratio=dynamics.actualRatio,
-  hover_support_ratio=feed.targetSupportRatio,feed_effort=flight.effort,requested_vertical_acceleration=run.lastRequestedAcceleration,
+  hover_support_ratio=feed.targetSupportRatio,feed_effort=effort,requested_vertical_acceleration=run.lastRequestedAcceleration,
   measured_vertical_acceleration=dynamics.verticalAccelerationRaw,climb_stall_boost=run.climbStallBoost,
   acquisition_stall_recovery=run.acquisitionStallRecovery,response_lag_s=run.responseLagSeconds,
   fill_response_lag_s=run.fillResponseLagSeconds,lift_response_lag_s=run.liftResponseLagSeconds,
   command_ack_wait_s=run.lastAckWaitSeconds,last_lift_calculation_core_s=run.lastLiftCalculationAt,
   last_command_core_s=run.lastTargetCommandAt,last_applied_core_s=run.lastTargetAppliedAt,
   supply_stable=dynamics.supplyStable,supply_step=dynamics.supplyStep,efficiencies_valid=dynamics.efficienciesValid,
-  outputs_valid=dynamics.outputsValid,pid_active=run.acquisitionPidActive,outer_integral=(flight.outer or {}).i,
-  inner_integral=(flight.inner or {}).i,vessel_pitch_deg=v.pitch,vessel_roll_deg=v.roll,
+  outputs_valid=dynamics.outputsValid,pid_active=run.acquisitionPidActive,outer_integral=outerIntegral,
+  inner_integral=innerIntegral,vessel_pitch_deg=v.pitch,vessel_roll_deg=v.roll,
   roll_error_blocks=trim.rollHeightError,pitch_error_blocks=trim.pitchHeightError,roll_rate_blocks_s=rates.roll,
   pitch_rate_blocks_s=rates.pitch,coarse_roll_correction=coarse.roll,coarse_pitch_correction=coarse.pitch,
   coarse_roll_integral=coarseI.roll,coarse_pitch_integral=coarseI.pitch,trim_authority_limited=trim.authorityLimited,

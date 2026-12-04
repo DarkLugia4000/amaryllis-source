@@ -117,9 +117,10 @@ function Ops:execute(item,now)
         self.owner=nil;return true,"AP DISENGAGED"
     end
     if ap.active then return false,"AUTOPILOT ALREADY ACTIVE; ROUTE REPLACEMENT REFUSED" end
-    if f.emergencyLiftLatched or f.shutdownJob or f.stopReview or f.tuningRun or f.maintenanceJob or
+    if (f.isLiftKillLatched and f:isLiftKillLatched()) or f.shutdownJob or f.stopReview or (f.isTuning and f:isTuning()) or (f.hasMaintenance and f:hasMaintenance()) or
         (f.restart and (f.restart.job or f.restart.saved)) then return false,"SYSTEMS STOP / KILL / OPERATION IN PROGRESS" end
-    if not f.enabled or (f.systemsRun and f.systemsRun.phase~="READY") then return false,"ESTABLISH ALTITUDE HOLD ONBOARD FIRST" end
+    local run=f.activeSystemsRun and f:activeSystemsRun()
+    if not f.enabled or (run and run.phase~="READY") then return false,"ESTABLISH ALTITUDE HOLD ONBOARD FIRST" end
     local neutral,why=self:neutral(now);if not neutral then return false,why end
     if io.identityReady~=true then return false,"CORE IDENTITY UNVERIFIED" end
     if type(io.assemblyGate)=="function" then local ok,reason=io:assemblyGate(now);if not ok then return false,reason end end

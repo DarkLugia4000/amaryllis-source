@@ -646,7 +646,7 @@ local function runtime()
     -- waits on a peripheral are processed afterwards instead of being lost.
     local RadioInbox=require("avionics.radio_inbox")
     local inbox=RadioInbox.new(config.protocol,128,function(sender,message)
-        return RadioInbox.corePriority(io,flight.systemsRun,sender,message)
+        return RadioInbox.corePriority(io,(flight.activeSystemsRun and flight:activeSystemsRun()),sender,message)
     end)
     -- Summary: Receive network traffic and enqueue validated work for the runtime supervisor.
     local function receiver()

@@ -56,15 +56,16 @@ local function f(v,d) return finite(v) and string.format("%."..(d or 3).."f",v) 
 function Watchdog:update(io,flight,now)
     local v=io.vessel or {}
     -- Altitude: READY hold away from its target.
-    local s=flight and flight.systemsRun
+    local vertical=flight and flight.vertical
+    local s=flight and (flight.activeSystemsRun and flight:activeSystemsRun())
     if s and s.phase=="READY" and finite(s.target) and finite(v.altitude) and not s.telemetryRecovery then
         local d=s.dynamics or {}
         self:observe("altitude",s.target-v.altitude,now,
-            "VS "..f(v.verticalSpeed,2).."/"..f(flight.verticalTarget,2).." SUPPORT "..f(s.lastDesiredRatio).."/"..
-            f(d.actualRatio).." INNER I "..f(flight.inner and flight.inner.i,2).." LAG "..f(s.responseLagSeconds,1)..
+            "VS "..f(v.verticalSpeed,2).."/"..f(vertical.verticalTarget,2).." SUPPORT "..f(s.lastDesiredRatio).."/"..
+            f(d.actualRatio).." INNER I "..f(vertical.inner and vertical.inner.i,2).." LAG "..f(s.responseLagSeconds,1)..
             (s.speedLimiter and (" LIMIT "..tostring(s.speedLimiter)) or ""))
     else self:observe("altitude",nil,now) end
-    if flight then flight.altitudeProgressStalled=self.stalls.altitude~=nil end
+    if vertical then vertical.altitudeProgressStalled=self.stalls.altitude~=nil end
     local thrust=io.thrust
     local speed=thrust and thrust.speedControl
     if speed and speed.available==true and finite(speed.targetSpeed) and speed.targetSpeed~=0 and finite(speed.measuredSpeed) then

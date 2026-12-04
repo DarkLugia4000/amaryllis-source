@@ -80,7 +80,7 @@ function Presets:update(io,flight,now)
    (reread and "MODES RESTORED; TARGETS REREAD FOR NEW VESSEL ID" or "PRESETS RESTORED")
  end
  if self.awaitResume then
-  local ready=flight.enabled==true and (not flight.systemsRun or flight.systemsRun.phase=="READY")
+  local ready=flight.enabled==true and (not (flight.activeSystemsRun and flight:activeSystemsRun()) or (flight.activeSystemsRun and flight:activeSystemsRun()).phase=="READY")
   if not ready then
    controls.holdPropulsion=true;controls.holdReason="PRESETS HELD UNTIL START SYSTEMS READY"
    controls.request=0;controls.yaw=0

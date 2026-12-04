@@ -18,7 +18,7 @@ end
 -- Section: Physics observations | Consistency of measured acceleration, lift and pressure.
 -- Summary: Compare measured motion and lift with the current gravity/pressure model.
 function Monitor:update(io,flight,now)
-    local s=flight and flight.systemsRun
+    local s=flight and (flight.activeSystemsRun and flight:activeSystemsRun())
     local v=io.vessel or {}
     local env=v.environment or {}
     local d=s and s.dynamics or {}

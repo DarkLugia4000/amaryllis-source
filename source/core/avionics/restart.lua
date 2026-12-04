@@ -51,14 +51,14 @@ function Restart:cancel(reason)
 end
 -- Summary: Capture current systems, selections and navigation state for restart.
 function Restart:capture(flight,io,now)
-    if flight.emergencyLiftLatched then
+    if (flight.isLiftKillLatched and flight:isLiftKillLatched()) then
         local saved,reason=flight:persistEmergencyLock(true)
         if not saved then return nil,"KILL LATCH COULD NOT BE SAVED: "..tostring(reason) end
         -- This reload has no resumable flight checkpoint. Core reloads its
         -- independent durable kill marker; chambers retain their own markers.
         return {schemaVersion=1,pending=false,killLatched=true}
     end
-    if flight.shutdownJob or flight.tuningRun or flight.maintenanceJob or flight.startupPending then
+    if flight.shutdownJob or (flight.isTuning and flight:isTuning()) or (flight.hasMaintenance and flight:hasMaintenance()) or flight.startupPending then
         return nil,"SYSTEMS OPERATION IN PROGRESS"
     end
     local controls=flight.controls
@@ -67,7 +67,7 @@ function Restart:capture(flight,io,now)
     if not finite(selected) or selected<flight.config.minimum_world_y or selected>flight.config.altitude_ceiling then
         return nil,"SELECTED ALTITUDE UNAVAILABLE / OUT OF LIMITS"
     end
-    local run=flight.systemsRun or flight.systemsRetainedRun
+    local run=flight.systems.run or flight.systems.retainedRun
     if not run then
         local prepared,reason=flight:systemsPreflight(io,now)
         if not prepared then return nil,reason end
@@ -103,11 +103,8 @@ function Restart:capture(flight,io,now)
     state.run.baseline=copy(run.baseline or flight.baseline or retained)
     state.run.coarseTrimApplied=copy(run.telemetryRecovery and run.telemetryRecovery.coarseTrimApplied or
         (run.batchTargets and run.batchCoarseTrimApplied) or run.coarseTrimApplied or {})
-    state.trim=copy(flight.trim);state.coarseSteamTrim=copy(flight.coarseSteamTrim)
-    state.coarseSteamTrimIntegral=copy(flight.coarseSteamTrimIntegral)
-    state.coarseSteamTrimEngaged=copy(flight.coarseSteamTrimEngaged)
-    state.integrals={outer=flight.outer.i,inner=flight.inner.i,
-        roll=flight.rollTrim and flight.rollTrim.i,pitch=flight.pitchTrim and flight.pitchTrim.i}
+    state.integrals={outer=flight.vertical.outer.i,inner=flight.vertical.inner.i}
+    flight.leveling:checkpoint(state,copy)
     state.anchor=io.positionAnchor and io.positionAnchor:checkpoint() or nil
     state.autopilot=io.autopilot and io.autopilot:checkpoint() or nil
     return state
@@ -142,8 +139,8 @@ end
 -- Summary: Advance restart handshakes and reboot core after their guards succeed.
 function Restart:tick(flight,io,now,reboot)
     local job=self.job;if not job then return end
-    if (flight.emergencyLiftLatched and not job.killLatched) or
-        (job.killLatched and not flight.emergencyLiftLatched) or flight.shutdownJob then
+    if ((flight.isLiftKillLatched and flight:isLiftKillLatched()) and not job.killLatched) or
+        (job.killLatched and not (flight.isLiftKillLatched and flight:isLiftKillLatched())) or flight.shutdownJob then
         self:cancel("RESTART CANCELLED BY STOP");return
     end
     -- STOP stays available while restarting. Keep the current core alive
@@ -167,7 +164,7 @@ function Restart:tick(flight,io,now,reboot)
             if self.logged~=self.reason then log(self.reason);self.logged=self.reason end
             return
         end
-        if self.job~=job or (job.killLatched and not flight.emergencyLiftLatched) then return end
+        if self.job~=job or (job.killLatched and not (flight.isLiftKillLatched and flight:isLiftKillLatched())) then return end
         self.reason=job.killLatched and "REBOOTING CORE; LIFT KILL REMAINS ARMED" or "REBOOTING CORE; CHAMBERS HOLD EXISTING GAS";log(self.reason)
         reboot();return
     end
@@ -193,7 +190,7 @@ function Restart:restore(flight,io,now)
         if self.logged~=self.reason then log(self.reason);self.logged=self.reason end
         return false
     end
-    if flight.emergencyLiftLatched then
+    if (flight.isLiftKillLatched and flight:isLiftKillLatched()) then
         self:write({schemaVersion=1,pending=false});self.saved=nil
         self.reason="RESTART BLOCKED BY EMERGENCY LIFT KILL";log(self.reason);return false
     end
@@ -291,18 +288,14 @@ function Restart:restore(flight,io,now)
     controls.linkBinding=io.inventory and io.inventory.linkBridge
     controls.lastSample=nil;controls.holds={}
     if type(controls.noteHandover)=="function" then controls:noteHandover() end
-    flight.systemsRun=s;flight.enabled=true;flight.target=s.target;flight.baseline=copy(s.baseline)
-    flight:resetTrim()
-    flight.trim=copy(state.trim or flight.trim)
-    flight.coarseSteamTrim=copy(state.coarseSteamTrim or flight.coarseSteamTrim)
-    flight.coarseSteamTrimIntegral=copy(state.coarseSteamTrimIntegral or flight.coarseSteamTrimIntegral)
-    flight.coarseSteamTrimEngaged=copy(state.coarseSteamTrimEngaged or flight.coarseSteamTrimEngaged)
+    flight.systems.run=s;flight.enabled=true;flight.target=s.target;flight.baseline=copy(s.baseline)
+    flight.leveling:restore(state,copy)
     local integral=state.integrals or {}
-    for name,pid in pairs({outer=flight.outer,inner=flight.inner,roll=flight.rollTrim,pitch=flight.pitchTrim}) do
+    for name,pid in pairs({outer=flight.vertical.outer,inner=flight.vertical.inner}) do
         if finite(integral[name]) then pid.i=math.max(-pid.g.integral_limit,math.min(pid.g.integral_limit,integral[name])) end
     end
-    flight.outer.previous=vessel.altitude;flight.outer.d=0
-    flight.inner.previous=vessel.verticalSpeed;flight.inner.d=0
+    flight.vertical.outer.previous=vessel.altitude;flight.vertical.outer.d=0
+    flight.vertical.inner.previous=vessel.verticalSpeed;flight.vertical.inner.d=0
     self.saved=nil;self.reason="CORE RESTORED; RESLAVING CHAMBERS WITHOUT STARTUP BOOST";log(self.reason)
     return true
 end

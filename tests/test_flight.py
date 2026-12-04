@@ -635,7 +635,7 @@ for _,h in ipairs({'MANUAL','SEL'}) do
  for _,t in ipairs({'MANUAL','SEL','DIRECT'}) do
   local io,f,p,clock=setup()
   f.controls.modes.heading=h;f.controls.modes.throttle=t
-  f.systemsRun={phase='READY',target=160};f.systemsSnapshot={phase='READY',active=true}
+  f.systems.run={phase='READY',target=160};f.systemsSnapshot={phase='READY',active=true}
   local ap=f:ensureAutopilot(io)
   ap.active=true;ap.state='ALIGN';ap.primaryIdle=true;ap.speedTarget=0;ap.headingTarget=90
   local function snapshot()
@@ -1384,7 +1384,7 @@ function controller(y,vs,raw,applied,p,mass,at,target,lag)
     gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
  end
  local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
- assert(ratio,why);return ratio,RUN.phase,F.verticalTarget
+ assert(ratio,why);return ratio,RUN.phase,F.vertical.verticalTarget
 end
 """)
             p=Plant(altitude=start,gas_lag=lag)
@@ -1527,7 +1527,7 @@ F=Flight.new(CONFIG)
 RUN={phase='READY',target=250,responseLagSeconds=1.75,lastAckWaitSeconds=.7,dynamics={sampleSeconds=.5,verticalAcceleration=0}}
 IO={nodes={},nodeFresh=function() return true end,vessel={environment={gravity={y=-11}}}}
 local gas,strength=next(F.config.verified_gas_lift_strengths)
-F.hoverOffsetSeeded=.006;F.inner.i=.006/F.inner.g.ki
+F.vertical.hoverOffsetSeeded=.006;F.vertical.inner.i=.006/F.vertical.inner.g.ki
 function controller(y,vs,acc,raw,applied,p,mass,at)
  RUN.dynamics.verticalAcceleration=acc
  IO.vessel.altitude=y;IO.vessel.verticalSpeed=vs;IO.vessel.mass=mass
@@ -1538,7 +1538,7 @@ function controller(y,vs,acc,raw,applied,p,mass,at)
     gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
  end
  local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
- assert(ratio,why);return ratio,F.inner.i
+ assert(ratio,why);return ratio,F.vertical.inner.i
 end
 """)
         plant=Plant(altitude=250,gas_lag=2.0,gas_delay=.7)
@@ -1628,7 +1628,7 @@ function controller(y,vs,raw,applied,p,mass,at)
     gasOutput=applied/(4*strength),targetAmount=applied/(4*strength)}}}
  end
  local ratio,why=F:systemsAcquisitionControl(IO,RUN,.5,raw*p/mass,at,.5)
- assert(ratio,why);return ratio,F.verticalTarget,F.outer.i,RUN.speedLimiter
+ assert(ratio,why);return ratio,F.vertical.verticalTarget,F.vertical.outer.i,RUN.speedLimiter
 end
 """)
         p=Plant(altitude=250,gas_lag=2);applied=p.raw_lift;g=lua.globals()
@@ -1644,7 +1644,7 @@ end
         fly(40,0)
         self.assertGreater(p.vertical_speed,0.3,'climbing towards 275 before the handover')
         flagged_at=p.altitude
-        before=lua.eval('F.outer.i')
+        before=lua.eval('F.vertical.outer.i')
         g.F.controls.altitudeHandover=True
         ratio,vertical,integral,limiter=fly(1,40)
         self.assertEqual((vertical,limiter),(0,'HANDOVER'))
@@ -1712,7 +1712,7 @@ function replay(row,dt)
     gasOutput=row.appliedRawLift/(4*strength),targetAmount=row.appliedRawLift/(4*strength)}}}
  end
  local out,why=f:systemsAcquisitionControl(io,run,dt,row.rawLift*row.pressure/row.mass,row.at,dt)
- assert(out,why);return out,f.outer.i,f.inner.i,f.verticalTarget
+ assert(out,why);return out,f.vertical.outer.i,f.vertical.inner.i,f.vertical.verticalTarget
 end
 """)
         previous=None;trace=[]
@@ -1939,7 +1939,7 @@ for _,case in ipairs({
  {phase='MAIN_LIFT',actual=.99,desired=1.02,lag=5,vs=.2,supplyStep=true},
  {phase='MAIN_LIFT',actual=.99,desired=1.02,lag=5,vs=.2,full=true}
 }) do
- local f=Flight.new(CONFIG);f.trim={FL=1,FR=-1,BL=2,BR=0};f.verticalTarget=1
+ local f=Flight.new(CONFIG);f.leveling.trim={FL=1,FR=-1,BL=2,BR=0};f.vertical.verticalTarget=1
  local s={phase=case.phase,target=case.vs>0.4 and 251 or 280,responseLagSeconds=case.lag,lastAckWaitSeconds=case.ack or .5,
   lastTargetAppliedAt=99,currentTargets={},baseline={},coarseTrimApplied={},acquisitionMotionSamples=4,acquisitionMotionReadyAt=50,
   dynamics={sampleSeconds=.5,liftRate=case.liftRate or 0,verticalAccelerationRaw=0,verticalAcceleration=0,
@@ -1989,13 +1989,13 @@ for _,case in ipairs({
  {mode='expired',phase='READY',expireControl=true}, {mode='control',phase='READY',assemblyUnknown=true}
 }) do
  local sent,stopped={},{};local seq=0;local now=100;local didFail=false;local expired=false
- local f=Flight.new(CONFIG);f.trim={FL=0,FR=0,BL=0,BR=0}
+ local f=Flight.new(CONFIG);f.leveling.trim={FL=0,FR=0,BL=0,BR=0}
  local s={phase=case.phase,target=260,startedAt=80,phaseStartedAt=85,currentTargets={},providerRoles={},boots={},
   coarseTrimApplied={},telemetryRecovery={since=90,resumePhase=case.phase}}
- f.systemsRun=s;f.enabled=true
+ f.systems.run=s;f.enabled=true
  f.systemsGuard=function()return true end
  f.systemsEnvelopeReady=function()return true end
- f.stopSystems=function(self,io,reason,at) stopped[#stopped+1]={reason=reason,at=at};self.systemsRun=nil;self.reason=reason end
+ f.stopSystems=function(self,io,reason,at) stopped[#stopped+1]={reason=reason,at=at};self.systems.run=nil;self.reason=reason end
  local io={nodes={},vessel={altitude=250,verticalSpeed=.1},commandWasApplied=function()return true end}
  io.assemblyGate=function()if case.assemblyUnknown then return false,'ASSEMBLY STATE UNKNOWN',{state='UNKNOWN'} end;return true end
  for _,q in ipairs({'FL','FR','BL','BR'}) do
@@ -2019,7 +2019,7 @@ for _,case in ipairs({
  end
  for _,at in ipairs({100,100.5,101,103,110,130}) do
   now=at
-  if f.systemsRun and s.telemetryRecovery then
+  if f.systems.run and s.telemetryRecovery then
    local result=f:updateSystemsRecovery(io,now,s)
    TRACES[#TRACES+1]=clone({case=case,at=now,result=result,phase=s.phase,enabled=f.enabled,reason=f.reason,
     currentTargets=s.currentTargets,pending=s.pending,recovery=s.telemetryRecovery,snapshot=f.systemsSnapshot,
@@ -2056,7 +2056,7 @@ for _,case in ipairs({
  {phase='MAIN_LIFT'},{phase='MAIN_LIFT',capture=true},{phase='INVALID'}
 }) do
  local calls,sent,stopped={},{},{};local now=100;local seq=10
- local f=Flight.new(CONFIG);f.trim={FL=0,FR=0,BL=0,BR=0};f.verticalTarget=.3
+ local f=Flight.new(CONFIG);f.leveling.trim={FL=0,FR=0,BL=0,BR=0};f.vertical.verticalTarget=.3
  local s={phase=case.phase,target=260,phaseStartedAt=90,startedAt=80,renewAt=case.renew and 99 or 110,
   lastSystemsUpdateAt=case.gap and 90 or (case.backward and 101 or 99.5),
   lastControlAt=case.controlGap and 90 or 99.5,lastPidAt=case.pidGap and 90 or 99.5,
@@ -2064,11 +2064,11 @@ for _,case in ipairs({
   coarseTrimApplied={},providerRoles={},boots={},appliedMaps={},dynamics={actualRatio=1,verticalAcceleration=0,
    verticalAccelerationRaw=0,sampleSeconds=.5,complete=true,outputsValid=true,efficienciesValid=true}}
  if case.launch or case.launchDone then s.launchStartedAt=case.launchDone and 90 or 99;s.launchDurationSeconds=5 end
- f.systemsRun=case.phase~='IDLE' and s or nil;f.enabled=f.systemsRun~=nil
+ f.systems.run=case.phase~='IDLE' and s or nil;f.enabled=f.systems.run~=nil
  f.controls.targets.altitude=case.selection or 260
  f.systemsPreflight=function()calls[#calls+1]='preflight';if case.available then return {} end;return nil,'configuration unavailable' end
  f.systemsGuard=function()calls[#calls+1]='guard';return not case.guardFault,'CONFIGURATION INVALID' end
- f.stopSystems=function(self,io,reason,at)stopped[#stopped+1]={reason=reason,at=at};self.systemsRun=nil;self.reason=reason end
+ f.stopSystems=function(self,io,reason,at)stopped[#stopped+1]={reason=reason,at=at};self.systems.run=nil;self.reason=reason end
  f.updateSystemsRecovery=function()calls[#calls+1]='recovery' end
  f.observeSystemsDynamics=function()calls[#calls+1]='dynamics' end
  f.observeSystemsPidAfterAck=function()calls[#calls+1]='ack-feedback' end
@@ -2084,9 +2084,9 @@ for _,case in ipairs({
  f.systemsStartupGasSeedTargets=function(self,io,maps)calls[#calls+1]='seed';return maps,{requestedM3PerChamber=0} end
  f.systemsCaptureReady=function()return case.capture==true end
  f.captureSystemsBaseline=function(self,io,run)calls[#calls+1]='capture';run.phase='READY';run.baseline=clone(run.currentTargets) end
- f.updateTrim=function(self)calls[#calls+1]='trim';self.trimStatus={levelIndicated=true};return true end
+ f.updateTrim=function(self)calls[#calls+1]='trim';self.leveling.trimStatus={levelIndicated=true};return true end
  f.applyCoarseSteamTrim=function(self,io,maps)calls[#calls+1]='coarse-trim';return maps end
- f.systemsAcquisitionControl=function(self,io,run)calls[#calls+1]='acquisition';run.acquisitionPidActive=true;self.verticalTarget=.25;run.lastDesiredRatio=1.01;return 1.01 end
+ f.systemsAcquisitionControl=function(self,io,run)calls[#calls+1]='acquisition';run.acquisitionPidActive=true;self.vertical.verticalTarget=.25;run.lastDesiredRatio=1.01;return 1.01 end
  f.systemsControlTargets=function(self,io,run)
   calls[#calls+1]='allocation';local maps=clone(run.currentTargets)
   for _,q in ipairs({'FL','FR','BL','BR'})do maps[q].bulk=maps[q].bulk+1 end
@@ -2117,7 +2117,7 @@ for _,case in ipairs({
  f:updateSystems(io,now)
  TRACES[#TRACES+1]=clone({case=case,calls=calls,sent=sent,stopped=stopped,reason=f.reason,phase=s.phase,
   target=s.target,currentTargets=s.currentTargets,pending=s.pending,recovery=s.telemetryRecovery,snapshot=f.systemsSnapshot,
-  outerI=f.outer.i,innerI=f.inner.i,lastPidAt=s.lastPidAt,lastControlAt=s.lastControlAt,
+  outerI=f.vertical.outer.i,innerI=f.vertical.inner.i,lastPidAt=s.lastPidAt,lastControlAt=s.lastControlAt,
   lastTargetAppliedAt=s.lastTargetAppliedAt,baseline=s.baseline})
 end
 """)
@@ -2125,6 +2125,34 @@ end
 
 
 class ControlStageTests(unittest.TestCase):
+    def test_pid_observation_reanchors_after_a_gap_without_integrating(self):
+        lua, _ = support.native_runtime()
+        lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        lua.execute(r'''
+local PID=require("avionics.pid")
+local controller=PID.new({derivative_filter_seconds=2})
+controller.i=4; controller.previous=10
+PID.observe(controller,13,1,3)
+assert(controller.i==4 and controller.d==-1 and controller.previous==13)
+PID.observe(controller,19,4,3)
+assert(controller.i==4 and controller.d==0 and controller.previous==19)
+''')
+
+    def test_settings_publication_observes_runtime_edits_and_replacement(self):
+        lua, _ = support.native_runtime()
+        lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        lua.execute(r'''
+local Settings=require("avionics.flight_settings")
+local config={cockpit={input_stale_seconds=2}}
+local first=Settings.entries(config)
+assert(Settings.entries(config,first,config)==first)
+config.cockpit.input_stale_seconds=3
+local second=Settings.entries(config,first,config)
+assert(second~=first and second[1].value==3 and first[1].value==2)
+local replacement={cockpit={input_stale_seconds=3}}
+assert(Settings.entries(replacement,second,config)~=second)
+''')
+
     def test_vessel_readings_and_call_order_are_preserved(self):
         expected=json.loads((project.ROOT/'tests/fixtures/control-stage-baseline.json').read_bytes())['ioCases']
         self.assertEqual(expected,io_traces())
@@ -2191,7 +2219,7 @@ end
 function leveled(seconds,roll,boostMax)
  local io,f=setup()
  f.config.level_boost_max=boostMax
- f.systemsRun={phase="READY",airborne=true}
+ f.systems.run={phase="READY",airborne=true}
  io.nodes=nodes({FL=160+roll,BL=160+roll,FR=160-roll,BR=160-roll})
  io.nodeFresh=function() return true end
  local baseline={FL={probe=100},FR={probe=100},BL={probe=100},BR={probe=100}}
@@ -2221,37 +2249,37 @@ class LevelingBoostTests(unittest.TestCase):
         self.run_case(r"""
 local _,plain=leveled(60,2,1)
 local _,boosted=leveled(60,2,10)
-local a,b=math.abs(plain.coarseSteamTrim.roll),math.abs(boosted.coarseSteamTrim.roll)
+local a,b=math.abs(plain.leveling.coarseSteamTrim.roll),math.abs(boosted.leveling.coarseSteamTrim.roll)
 assert(a>0 and b>3*a,"boosted "..b.." against plain "..a)
-assert(boosted.trimStatus.rollBoost==4,"2 blocks over a 0.5-block start gives 4x: "..tostring(boosted.trimStatus.rollBoost))
-assert(boosted.trimStatus.pitchBoost==1,"pitch stays level")
+assert(boosted.leveling.trimStatus.rollBoost==4,"2 blocks over a 0.5-block start gives 4x: "..tostring(boosted.leveling.trimStatus.rollBoost))
+assert(boosted.leveling.trimStatus.pitchBoost==1,"pitch stays level")
 local _,small=leveled(60,0.3,10)
-assert(small.trimStatus.rollBoost==1,"tilt inside the start keeps the base rate")
+assert(small.leveling.trimStatus.rollBoost==1,"tilt inside the start keeps the base rate")
 """)
 
     def test_tilt_warning_after_two_minutes(self):
         self.run_case(r"""
 local _,f=leveled(110,2,10)
-assert(f.trimStatus.levelingWarning==nil)
+assert(f.leveling.trimStatus.levelingWarning==nil)
 _,f=leveled(125,2,10)
-assert(f.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING",tostring(f.trimStatus.levelingWarning))
+assert(f.leveling.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING",tostring(f.leveling.trimStatus.levelingWarning))
 """)
 
     def test_reset_leveling_returns_to_saved_bias(self):
         self.run_case(r"""
 local io,f,now=leveled(60,2,10)
-assert(math.abs(f.coarseSteamTrimIntegral.roll)>1)
-f.levelBias={roll=5,pitch=-2}
+assert(math.abs(f.leveling.coarseSteamTrimIntegral.roll)>1)
+f.learning.levelBias={roll=5,pitch=-2}
 local ok,why=f:resetLeveling(io,now)
 assert(ok and why=="LEVELING RESET TO SAVED BIAS",tostring(why))
-assert(f.coarseSteamTrimIntegral.roll==5 and f.coarseSteamTrimIntegral.pitch==-2)
-assert(f.rollTrim.i==0 and f.pitchTrim.i==0)
-local applied=f.coarseSteamTrim.roll
+assert(f.leveling.coarseSteamTrimIntegral.roll==5 and f.leveling.coarseSteamTrimIntegral.pitch==-2)
+assert(f.leveling.rollTrim.i==0 and f.leveling.pitchTrim.i==0)
+local applied=f.leveling.coarseSteamTrim.roll
 assert(applied~=5,"the applied split moves at the slew rate")
-f.levelBias=nil
+f.learning.levelBias=nil
 ok,why=f:resetLeveling(io,now)
-assert(ok and why=="LEVELING RESET TO ZERO" and f.coarseSteamTrimIntegral.roll==0)
-f.systemsRun.phase="MAIN_LIFT"
+assert(ok and why=="LEVELING RESET TO ZERO" and f.leveling.coarseSteamTrimIntegral.roll==0)
+f.systems.run.phase="MAIN_LIFT"
 ok,why=f:resetLeveling(io,now)
 assert(not ok and why=="RESET LEVELING NEEDS START SYSTEMS READY")
 """)
@@ -2317,10 +2345,10 @@ for _,bias in ipairs({-.6,0,.6}) do
   baseline[q]={probe=100}
  end
  assert(f:updateTrim(io,baseline,.5,.5,10))
- local roll,pitch=f.rollTrim.previous,f.pitchTrim.previous
+ local roll,pitch=f.leveling.rollTrim.previous,f.leveling.pitchTrim.previous
  assert(roll==0 and math.abs(pitch-bias/2)<1e-9)
  f:observeSystemsPidAfterAck(io,{lastPidAt=10},10.5)
- assert(f.rollTrim.previous==roll and f.pitchTrim.previous==pitch)
+ assert(f.leveling.rollTrim.previous==roll and f.leveling.pitchTrim.previous==pitch)
 end
 """)
 
@@ -2423,10 +2451,11 @@ io={};env=choose(io,{airPressure=0/0},nil,10,250);assert(env.airPressure==nil)
 local monitor=require('avionics.physics_monitor').new()
 local io={vessel={environment={airPressure=.2,airPressureSource='SABLE AERO',airPressureSensor=1,
  airPressureSable=.2,gravity={y=-11}}}}
-local f={systemsRun={phase='READY',dynamics={actualRatio=.2,verticalAcceleration=0}}}
+local run={phase='READY',dynamics={actualRatio=.2,verticalAcceleration=0}}
+local f={activeSystemsRun=function() return run end}
 monitor:update(io,f,10);monitor:update(io,f,14.9);assert(not io.pressurePreference)
 monitor:update(io,f,15);assert(io.pressurePreference=='ALTITUDE SENSOR')
-io.pressurePreference=nil;f.systemsRun.dynamics.actualRatio=0/0
+io.pressurePreference=nil;run.dynamics.actualRatio=0/0
 monitor:update(io,f,16);assert(not monitor.badSince and not io.pressurePreference)
 """)
 
@@ -2540,7 +2569,7 @@ local envelopes=0
 f.systemsAirborneAtStart=function()return false end
 f.beginSystemsBatch=function(self,io,stage,maps,at)
  assert(stage=='probe');writes=writes+1
- self.systemsRun.phase='VERIFYING';self.systemsRun.pending=nil;self.systemsRun.renewAt=at+10
+ self.systems.run.phase='VERIFYING';self.systems.run.pending=nil;self.systems.run.renewAt=at+10
 end
 f.systemsGuard=function()return true end
 f.observeSystemsDynamics=function()end
@@ -2548,17 +2577,17 @@ f.balancedLiftModel=function()return {phase='AVAILABLE'} end
 f.systemsEnvelopeReady=function()envelopes=envelopes+1;return false,'ENVELOPE WAIT' end
 io.nodes.FL.providers.vent.boilerEfficiency=.5
 assert(f:startSystems(io,100))
-local run=f.systemsRun
+local run=f.systems.run
 -- The boiler wait is bounded at 120 s; stay inside that window.
 for at=100,219 do
  f:updateSystems(io,at)
- assert(f.systemsRun==run and run.phase=='VERIFYING' and run.boilerWaiting)
+ assert(f.systems.run==run and run.phase=='VERIFYING' and run.boilerWaiting)
  assert(f.systemsSnapshot.warning:find('LOW BOILER EFFICIENCY',1,true))
 end
 assert(envelopes==0 and io.nodes.FL.providers.vent.targetAmount==50000)
 io.nodes.FL.providers.vent.boilerEfficiency=1
 f:updateSystems(io,220)
-assert(f.systemsRun==run and not run.boilerWaiting and envelopes==1)
+assert(f.systems.run==run and not run.boilerWaiting and envelopes==1)
 assert(run.reason=='ENVELOPE WAIT')
 """)
 
@@ -2584,7 +2613,7 @@ local function scenario(setup)
  end
  f.systemsAirborneAtStart=function()return false end
  f.beginSystemsBatch=function(self,io,stage,maps,at)
-  self.systemsRun.phase='VERIFYING';self.systemsRun.pending=nil;self.systemsRun.renewAt=at+10
+  self.systems.run.phase='VERIFYING';self.systems.run.pending=nil;self.systems.run.renewAt=at+10
  end
  f.systemsGuard=function()return true end
  f.observeSystemsDynamics=function()end
@@ -2599,13 +2628,13 @@ local function vent(io,q)return io.nodes[q].providers.vent end
 -- A boiler at 50% is waited on for the whole window, then the start continues with a warning.
 do
  local f,io,state=scenario(function(io)vent(io,'FL').boilerEfficiency=.5 end)
- local run=f.systemsRun
+ local run=f.systems.run
  for at=100,219 do
   f:updateSystems(io,at)
-  assert(f.systemsRun==run and run.boilerWaiting and state.envelopes==0,at)
+  assert(f.systems.run==run and run.boilerWaiting and state.envelopes==0,at)
  end
  f:updateSystems(io,220)
- assert(f.systemsRun==run and not run.boilerWaiting and state.envelopes==1)
+ assert(f.systems.run==run and not run.boilerWaiting and state.envelopes==1)
  assert(run.warning:find('BOILER BELOW 100% AFTER 120 S',1,true) and run.warning:find('FL/vent',1,true),run.warning)
  assert(run.reason=='ENVELOPE WAIT')
 end
@@ -2614,7 +2643,7 @@ end
 do
  local f,io,state=scenario(function(io)vent(io,'BR').boilerEfficiency=.10 end)
  for at=100,220 do f:updateSystems(io,at) end
- assert(f.systemsRun and state.envelopes==1)
+ assert(f.systems.run and state.envelopes==1)
 end
 do
  local f,io,state=scenario(function(io)
@@ -2622,23 +2651,23 @@ do
  end)
  for at=100,219 do
   f:updateSystems(io,at)
-  assert(f.systemsRun and f.systemsRun.boilerWaiting,at)
+  assert(f.systems.run and f.systems.run.boilerWaiting,at)
  end
  f:updateSystems(io,220)
- assert(f.systemsRun==nil and state.envelopes==0)
+ assert(f.systems.run==nil and state.envelopes==0)
  assert(f.systemsSnapshot.phase=='ABORTED')
  assert(f.systemsSnapshot.reason=='START REFUSED: FR/vent BOILER 1.6% (MINIMUM 10%)',f.systemsSnapshot.reason)
- assert(f.systemsLastOutcome.reason==f.systemsSnapshot.reason)
- assert(f.systemsLastOutcome.abortDetails.boiler=='FR/vent BOILER 1.6% (MINIMUM 10%)')
- assert(f.systemsLastOutcome.abortDetails.boilerWaitedSeconds==120)
+ assert(f.systems.lastOutcome.reason==f.systemsSnapshot.reason)
+ assert(f.systems.lastOutcome.abortDetails.boiler=='FR/vent BOILER 1.6% (MINIMUM 10%)')
+ assert(f.systems.lastOutcome.abortDetails.boilerWaitedSeconds==120)
 end
 
 -- An unreadable boiler cannot be verified, so the start is refused after the wait.
 do
  local f,io=scenario(function(io)vent(io,'BL').boilerEfficiencyValid=false end)
- for at=100,219 do f:updateSystems(io,at);assert(f.systemsRun,at) end
+ for at=100,219 do f:updateSystems(io,at);assert(f.systems.run,at) end
  f:updateSystems(io,220)
- assert(f.systemsRun==nil and f.systemsSnapshot.reason=='START REFUSED: BL/vent BOILER EFFICIENCY UNAVAILABLE',f.systemsSnapshot.reason)
+ assert(f.systems.run==nil and f.systemsSnapshot.reason=='START REFUSED: BL/vent BOILER EFFICIENCY UNAVAILABLE',f.systemsSnapshot.reason)
 end
 
 -- Reaching 100% restarts the wait window for any later drop.
@@ -2647,11 +2676,11 @@ do
  for at=100,199 do f:updateSystems(io,at) end
  vent(io,'FL').boilerEfficiency=1
  f:updateSystems(io,200)
- assert(f.systemsRun and not f.systemsRun.boilerWaiting and state.envelopes==1)
+ assert(f.systems.run and not f.systems.run.boilerWaiting and state.envelopes==1)
  vent(io,'FL').boilerEfficiency=.02
- for at=201,319 do f:updateSystems(io,at);assert(f.systemsRun,at) end
+ for at=201,319 do f:updateSystems(io,at);assert(f.systems.run,at) end
  f:updateSystems(io,321)
- assert(f.systemsRun==nil and f.systemsSnapshot.phase=='ABORTED')
+ assert(f.systems.run==nil and f.systemsSnapshot.phase=='ABORTED')
 end
 """)
 
@@ -2841,19 +2870,19 @@ io.config.node_ids={FL=14,FR=9,BL=13,BR=10}
 io.session="core-session"
 function io:nodeFresh() return true end
 function io:sendLiftMaintenance(q,operation) sent[#sent+1]=q..":"..operation;return true,#sent end
-f.enabled=true;f.startupPending=nil;f.systemsRun={phase="READY"};f.tuningRun=nil;f.maintenanceJob=nil
+f.enabled=true;f.startupPending=nil;f.systems.run={phase="READY"};f.tuning.run=nil;f.maintenance.job=nil
 local ok,why=f:maintenanceRequest(io,{type="maintenance_probe_cycle",scope="ALL"},10)
 check(ok,why);check(sent[1]=="FL:probe_cycle","first chamber asked to restart its probe")
-check(f.maintenanceStatus=="FL RESTARTING PROBE",f.maintenanceStatus)
+check(f.maintenance.status=="FL RESTARTING PROBE",f.maintenance.status)
 for i,q in ipairs({"FL","FR","BL","BR"}) do
-    local job=f.maintenanceJob
+    local job=f.maintenance.job
     check(f:maintenanceAck(io,io.config.node_ids[q],{v=1,kind="lift_maintenance_ack",session="core-session",seq=job.seq,
         operation="probe_cycle",quadrant=q,nodeBoot="boot-"..q,ok=true,detail="PROBE RESTARTED"},10+i),"ack "..q)
     f:updateMaintenance(io,10+i)
 end
 check(#sent==4 and sent[4]=="BR:probe_cycle","all four chambers in order")
-check(f.maintenanceStatus=="GAS MIX FIX COMPLETE",tostring(f.maintenanceStatus))
-check(f.maintenanceJob==nil,"job finished")
+check(f.maintenance.status=="GAS MIX FIX COMPLETE",tostring(f.maintenance.status))
+check(f.maintenance.job==nil,"job finished")
 return checks
 '''
 
@@ -2866,7 +2895,7 @@ io.config.node_ids={FL=14,FR=9,BL=13,BR=10}
 io.session="core-session"
 function io:nodeFresh() return true end
 function io:sendLiftMaintenance(q,operation) sent[#sent+1]=q..":"..operation;return true,#sent end
-f.enabled=false;f.startupPending=nil;f.systemsRun=nil;f.tuningRun=nil;f.maintenanceJob=nil
+f.enabled=false;f.startupPending=nil;f.systems.run=nil;f.tuning.run=nil;f.maintenance.job=nil
 -- Confirmed disassembly: the core holds the vessel reading invalid.
 local gate={false,"VESSEL DISASSEMBLED: PHYSICS ASSEMBLER REPORTS DISASSEMBLED",{state="DISASSEMBLED",assembled=false}}
 function io:assemblyGate() return gate[1],gate[2],gate[3] end
@@ -2874,37 +2903,37 @@ io.vessel={valid=false,at=10,reason="VESSEL DISASSEMBLED"}
 local state=f:maintenanceState(io,10)
 check(state.disassembled==true and state.locked==false,"disassembly lifts the restart altitude lock")
 check(f:maintenanceRequest(io,{type="maintenance_review",scope="FL"},10),"review")
-local ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},10)
+local ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenance.review.token},10)
 check(ok and why=="RESTART QUEUED",tostring(why))
 check(sent[1]=="FL:restart","FL asked to restart")
 -- The node comes back with a new boot and no balloon reading.
 io.nodes.FL.boot="boot-FL-2"
 f:updateMaintenance(io,12)
-check(f.maintenanceStatus=="FL RECONNECTED",tostring(f.maintenanceStatus))
+check(f.maintenance.status=="FL RECONNECTED",tostring(f.maintenance.status))
 f:updateMaintenance(io,13)
-check(f.maintenanceStatus=="RESTART COMPLETE" and f.maintenanceJob==nil,tostring(f.maintenanceStatus))
+check(f.maintenance.status=="RESTART COMPLETE" and f.maintenance.job==nil,tostring(f.maintenance.status))
 -- Uncertain assembly keeps the lock.
 gate={false,"ASSEMBLY STATE UNKNOWN",{state="ASSEMBLED",assembled=true,verified=false}}
 state=f:maintenanceState(io,20)
 check(state.disassembled==false and state.locked==true,"uncertain assembly stays locked")
 check(f:maintenanceRequest(io,{type="maintenance_review",scope="FR"},20),"review while uncertain")
-ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},20)
+ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenance.review.token},20)
 check(not ok and why=="FRESH CoM ALTITUDE REQUIRED",tostring(why))
 -- Reassembly part-way through an ALL restart, above the 165 limit, stops the rest.
 gate={false,"VESSEL DISASSEMBLED",{state="DISASSEMBLED",assembled=false}}
 sent={}
 for _,q in ipairs({"FL","FR","BL","BR"}) do io.nodes[q].boot="boot-"..q end
 check(f:maintenanceRequest(io,{type="maintenance_review",scope="ALL"},30),"review all")
-ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenanceReview.token},30)
+ok,why=f:maintenanceRequest(io,{type="maintenance_confirm",token=f.maintenance.review.token},30)
 check(ok and sent[1]=="FL:restart",tostring(why))
 io.nodes.FL.boot="boot-FL-3"
 gate={true,nil,{state="ASSEMBLED",assembled=true,verified=true}}
 io.vessel={valid=true,at=31,altitude=200}
 f:updateMaintenance(io,31)
-check(f.maintenanceStatus=="FL WAITING FOR RECONNECT","reassembled FL needs a full reconnect: "..tostring(f.maintenanceStatus))
+check(f.maintenance.status=="FL WAITING FOR RECONNECT","reassembled FL needs a full reconnect: "..tostring(f.maintenance.status))
 io.nodes.FL.startReady=true;io.nodes.FL.altitude={valid=true};io.nodes.FL.balloon={hasBalloonValid=true,hasBalloon=true}
 f:updateMaintenance(io,32);f:updateMaintenance(io,33)
-check(f.maintenanceStatus=="ALTITUDE LOCK CHANGED; REMAINING RESTARTS STOPPED",tostring(f.maintenanceStatus))
+check(f.maintenance.status=="ALTITUDE LOCK CHANGED; REMAINING RESTARTS STOPPED",tostring(f.maintenance.status))
 check(#sent==1,"FR, BL and BR stay running")
 return checks
 """
@@ -3276,7 +3305,7 @@ class StrafeBalanceTests(unittest.TestCase):
     def test_strafe_settings_live_under_cockpit_inputs(self):
         """Cockpit strafe inputs and motion tuning share one settings group."""
         import re
-        source = (project.ROOT / "source/core/avionics/flight.lua").read_text(encoding="utf-8")
+        source = (project.ROOT / "source/core/avionics/flight_settings.lua").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r'field\("STRAFE SETTINGS"', source)), 7)
         self.assertNotIn('field("LATERAL"', source)
         ui = (project.ROOT / "source/library/packages/navigation/ui.lua").read_text(encoding="utf-8")

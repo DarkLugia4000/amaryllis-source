@@ -15,12 +15,14 @@ function Worker.step(io,flight,now,heartbeat)
  local t=io.thrust
  if not t then return end
  -- Published for the propulsion enable check: enabling waits for START SYSTEMS READY.
- io.systemsReady=flight.systemsRun~=nil and flight.systemsRun.phase=="READY"
+ local run=flight.activeSystemsRun and flight:activeSystemsRun()
+ io.systemsReady=run~=nil and run.phase=="READY"
  if not heartbeat or now<heartbeat or now-heartbeat>=3 then
   t:stop(io,Worker.supervisionText(now,heartbeat));return
  end
- if flight.restart.saved or flight.emergencyLiftLatched then
-  t:stop(io,flight.emergencyLiftLatched and "EMERGENCY LIFT KILL" or "SYSTEMS RESTARTING");return
+ local killLatched=flight.isLiftKillLatched and flight:isLiftKillLatched()
+ if flight.restart.saved or killLatched then
+  t:stop(io,killLatched and "EMERGENCY LIFT KILL" or "SYSTEMS RESTARTING");return
  end
  local controls=flight.controls
  if not controls then return end
@@ -30,7 +32,8 @@ function Worker.step(io,flight,now,heartbeat)
   local usable,reason=controls:usable(io,now)
   if not usable then t:stop(io,reason or "COCKPIT CONTROLS UNAVAILABLE");return end
  end
- io.propulsionHoldSuppressed=flight.systemsRun and flight.systemsRun.phase~="READY" and "IDLE DURING START SYSTEMS" or nil
+ run=flight.activeSystemsRun and flight:activeSystemsRun()
+ io.propulsionHoldSuppressed=run and run.phase~="READY" and "IDLE DURING START SYSTEMS" or nil
  t:update(io,now,controls)
 end
 return Worker

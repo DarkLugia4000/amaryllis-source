@@ -152,17 +152,17 @@ check(not Storage.validateConfig(c),"duplicate pair")
 local io,f,p,clock=setup()
 f.uuid="vessel";f.controls.uuid="vessel";f.controls.targets={heading=123,speed=4,altitude=170}
 f.controls.modes={heading="SEL",throttle="SEL"}
-f.systemsRun={uuid="vessel",phase="READY",target=170,currentTargets={FL={vent=123}}}
-f.systemsRetainedRun=clone(f.systemsRun)
+f.systems.run={uuid="vessel",phase="READY",target=170,currentTargets={FL={vent=123}}}
+f.systems.retainedRun=clone(f.systems.run)
 io.autopilot={uuid="vessel",active=true};io.positionAnchor={uuid="vessel",active=false}
 io.vessel.uuid="new-vessel";io.vessel.valid=true;io.vessel.at=10
 io.primaryReadings={uuid={value="new-vessel",at=10}}
 io.assemblyTrack={error="unreadable"}
 f:adoptVesselIdentity(io,10)
-check(f.uuid=="new-vessel" and f.systemsRun.uuid=="new-vessel","run adoption")
+check(f.uuid=="new-vessel" and f.systems.run.uuid=="new-vessel","run adoption")
 check(f.controls.uuid=="new-vessel" and io.autopilot.uuid=="new-vessel","dependent association")
 check(f.controls.modes.heading=="SEL" and f.controls.targets.altitude==170,"pilot selections retained")
-check(f.systemsRun.currentTargets.FL.vent==123 and io.autopilot.active,"retained operation")
+check(f.systems.run.currentTargets.FL.vent==123 and io.autopilot.active,"retained operation")
 io.primaryReadings.uuid={value="old-packet",at=1};io.vessel.uuid="old-packet"
 f:adoptVesselIdentity(io,10);check(f.uuid=="new-vessel","stale identity rejected")
 ''')
@@ -190,25 +190,25 @@ check(f.systemsSnapshot.recovery.state=="RETRYING (7)" and not s.telemetryRecove
         lua=runtime()
         lua.execute(fixture_source()+'''
 local io,f,p,clock=setup()
-f.systemsRun={phase="VENT_IGNITION",target=160,currentTargets={}}
+f.systems.run={phase="VENT_IGNITION",target=160,currentTargets={}}
 f.systemsSnapshot={phase="VENT_IGNITION",active=true}
 f.initialAcquisitionTarget=160;f.controls.targets.altitude=160
 local function phase()
  local s={targets={},nodes={},updatedAt=10};f:decorate(s,io,10);return s.systemsStartup.displayPhase
 end
 check(phase()=="OPENING STEAM VENTS","opening label")
-f.systemsRun.phase="MAIN_LIFT";check(phase()=="STATIC INFLATION","initial fill")
-f.systemsRun.launchStartedAt=8;f.systemsRun.launchDurationSeconds=10
-f.systemsRun.launchMotionVerified=true
+f.systems.run.phase="MAIN_LIFT";check(phase()=="STATIC INFLATION","initial fill")
+f.systems.run.launchStartedAt=8;f.systems.run.launchDurationSeconds=10
+f.systems.run.launchMotionVerified=true
 check(phase()=="CAPTURING PITCH ZERO","settling wins over movement")
-f.systemsRun.launchComplete=true;check(phase()=="ACQUIRING SEL ALT","initial ascent")
+f.systems.run.launchComplete=true;check(phase()=="ACQUIRING SEL ALT","initial ascent")
 f.controls.targets.altitude=180;check(phase()=="READY","accepted target edit ends acquisition")
 f.controls.targets.altitude=160;check(phase()=="READY","returning target stays ready")
-f.initialAcquisitionEnded=false;f.systemsRun.airborneStart=true
+f.initialAcquisitionEnded=false;f.systems.run.airborneStart=true
 check(phase()=="READY","airborne adoption")
-f.initialAcquisitionEnded=true;f.systemsRun.phase="SUSPENDED"
+f.initialAcquisitionEnded=true;f.systems.run.phase="SUSPENDED"
 check(phase()=="SUSPENDED","recovery keeps its own phase")
-f.systemsRun.phase="PROBING";check(phase()=="PROBING","verification keeps its own phase")
+f.systems.run.phase="PROBING";check(phase()=="PROBING","verification keeps its own phase")
 ''')
 
     def test_source_ordering_and_assembler_freshness(self):

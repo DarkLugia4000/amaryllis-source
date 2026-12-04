@@ -489,7 +489,7 @@ local n=writes;p:update(io,f,10.1);check(writes==n,"unchanged state does not rew
 'core_reboot':r'''
 local io,f,p,clock=setup();selected(io,f,p,clock)
 local disk=clone(store)
-io,f,p,clock=setup(disk);f.enabled=false;f.systemsRun=nil
+io,f,p,clock=setup(disk);f.enabled=false;f.systems.run=nil
 sample(io,clock,11);p:update(io,f,11)
 check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","SEL restored after core reboot")
 check(f.controls.targets.heading==120 and f.controls.targets.speed==4,"both selected targets restored")
@@ -571,7 +571,7 @@ io,f,p,clock=setup(clone(disk))
 sample(io,clock,11,{"prop_forward",15});p:update(io,f,11)
 check(not p.pending and f.controls.modes.throttle=="SEL","restore applies with the lever held")
 io,f,p,clock=setup(clone(disk));io.vessel.uuid="different-vessel";io.vessel.heading=275;io.vessel.forwardSpeed=1.5;io.vessel.altitude=140
-f.enabled=false;f.systemsRun=nil
+f.enabled=false;f.systems.run=nil
 sample(io,clock,11);p:update(io,f,11)
 check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","a new vessel ID keeps both modes")
 check(f.controls.targets.heading==275 and f.controls.targets.speed==1.5,"a new vessel ID rereads SEL targets")
@@ -1257,7 +1257,7 @@ end
     def test_all_core_setting_groups_are_reachable(self):
         lua=self.runtime()
         core=''.join((project.ROOT/'source/core/avionics'/name).read_text(encoding='utf-8')
-                     for name in ('flight.lua','input_tuning.lua'))
+                     for name in ('flight_settings.lua','input_tuning.lua'))
         groups=set(re.findall(r'field\("([A-Z ]+)"',core)) | {'VS PID','PROP SPEED PID','PROP ACCEL PID','PROP YAW PID'}
         for group in groups:
             view='GENERAL LIMITS' if group=='GENERAL' else group

@@ -103,7 +103,7 @@ function Recovery.nodeBootState(io,s,q,now,flight)
     local node=io and io.nodes and io.nodes[q]
     if not node then return "wait","LIFT TELEMETRY UNAVAILABLE" end
     if node.boot==s.boots[q] then return "same" end
-    if flight and flight.emergencyLiftLatched then return "terminal","EMERGENCY LIFT STOP LATCHED" end
+    if flight and (flight.isLiftKillLatched and flight:isLiftKillLatched()) then return "terminal","EMERGENCY LIFT STOP LATCHED" end
     if not io or io.identityReady~=true or s.coreSession==nil or io.session~=s.coreSession or
         s.coreID==nil or io.localID~=s.coreID or not io.config or not io.config.node_ids or
         io.config.node_ids[q]~=node.id or not s.nodeIDs or s.nodeIDs[q]~=node.id then
@@ -341,8 +341,10 @@ function Recovery.complete(flight,io,s,now,actualMaps,actualCoarseTrimApplied)
         if finite(s.launchStartedAt) and not s.launchComplete then s.launchStartedAt=s.launchStartedAt+suspendedFor end
     end
     local vessel=io and io.vessel or {}
-    reanchor(flight.outer,vessel.altitude)
-    reanchor(flight.inner,vessel.verticalSpeed)
+    if flight.vertical then
+        reanchor(flight.vertical.outer,vessel.altitude)
+        reanchor(flight.vertical.inner,vessel.verticalSpeed)
+    end
     local heights={}
     for _,q in ipairs(QUADS) do
         local altitude=io.nodes and io.nodes[q] and io.nodes[q].altitude
@@ -364,11 +366,11 @@ function Recovery.complete(flight,io,s,now,actualMaps,actualCoarseTrimApplied)
         local pitchDeadband=deadband
         if manualBias~=0 then pitchDeadband=math.min(pitchDeadband,math.abs(pitchTarget)*0.5) end
         if math.abs(pitchTarget-measuredPitch)<pitchDeadband then pitchMeasurement=pitchTarget end
-        reanchor(flight.rollTrim,roll)
-        reanchor(flight.pitchTrim,pitchMeasurement)
+        reanchor(flight.leveling and flight.leveling.rollTrim,roll)
+        reanchor(flight.leveling and flight.leveling.pitchTrim,pitchMeasurement)
     else
-        reanchor(flight.rollTrim,flight.rollTrim and flight.rollTrim.previous)
-        reanchor(flight.pitchTrim,flight.pitchTrim and flight.pitchTrim.previous)
+        reanchor(flight.leveling and flight.leveling.rollTrim,flight.leveling and flight.leveling.rollTrim and flight.leveling and flight.leveling.rollTrim.previous)
+        reanchor(flight.leveling and flight.leveling.pitchTrim,flight.leveling and flight.leveling.pitchTrim and flight.leveling and flight.leveling.pitchTrim.previous)
     end
     s.currentTargets=copyMaps(actualMaps or s.currentTargets)
     s.appliedMaps=copyMaps(s.currentTargets)

@@ -196,4 +196,66 @@ function Registry.normalizePrimaryLimit(thrust, defaultRpm)
     thrust.direct_max_request = nil
 end
 
+-- Section: Installation defaults | In-place compatibility for schema-1 configuration.
+local COMMON_ALTITUDE_DEFAULTS={
+    startup_gas_target_m3_per_chamber=0,
+    launch_settle_seconds=10,
+    level_boost_start_blocks=0.5,
+    level_boost_max=10,
+}
+local LOADED_SHAPING_DEFAULTS={
+    startup_acceleration_seconds=60,
+    startup_braking_lookahead_seconds=30,
+    ceiling_soft_start_rate=0.002,
+    ceiling_rise_rate=0.02,
+    ceiling_fast_rate=0.08,
+    climb_trim_boost=1,
+    level_damping_gain=1,
+    level_lead_seconds=0,
+}
+
+-- Summary: Fill missing scalar fields in place so live controllers retain configuration references.
+local function fillMissing(node,defaults)
+    for name,value in pairs(defaults) do
+        if node[name]==nil then node[name]=value end
+    end
+end
+
+-- Summary: Supply constructor compatibility defaults and initialize trim gains only for an absent gain table.
+function Registry.normalizeFlightConfig(config)
+    Registry.normalizePrimaryLimit(config.thrust,64)
+    local control=config.altitude_control
+    if not control then return end
+    fillMissing(control,COMMON_ALTITUDE_DEFAULTS)
+    if control.manual_fore_aft_trim_blocks==nil then control.manual_fore_aft_trim_blocks=0 end
+    if not control.trim_pid then
+        control.trim_pid={ki=0.25,kd=1,integral_limit=100,derivative_filter_seconds=2}
+    end
+end
+
+-- Summary: Fill installed-config defaults after validation, including limits derived from cruise vertical speed.
+function Registry.normalizeLoadedConfig(config)
+    Registry.normalizePrimaryLimit(config.thrust,64)
+    local control=config.altitude_control
+    if not control then return end
+    if control.startup_max_vertical_speed==nil then
+        control.startup_max_vertical_speed=control.max_vertical_speed
+    end
+    if control.startup_vertical_speed_limit==nil then
+        control.startup_vertical_speed_limit=control.max_vertical_speed+1
+    end
+    fillMissing(control,COMMON_ALTITUDE_DEFAULTS)
+    fillMissing(control,LOADED_SHAPING_DEFAULTS)
+end
+
+-- Summary: Read a startup shaping setting or return its default when missing or outside its schema bounds.
+-- The caller can supply either the full configuration or its altitude-control section.
+function Registry.startupNumber(config,key)
+    local control=type(config)=="table" and
+        (type(config.altitude_control)=="table" and config.altitude_control or config) or nil
+    local value=control and control[key]
+    if Registry.check(Registry.entry("altitude_control."..key),value) then return value end
+    return LOADED_SHAPING_DEFAULTS[key]
+end
+
 return Registry

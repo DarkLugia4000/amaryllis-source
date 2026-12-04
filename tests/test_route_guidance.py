@@ -1014,15 +1014,15 @@ assert(F:request(SIM.io,{type='ap_waypoint_stop',index=1,stop=false},2) and ap.r
 assert(not F:request(SIM.io,{type='ap_waypoint_stop',stop=true},2),'no route-wide choice')
 assert(not F:request(SIM.io,{type='ap_waypoint_stop',stop='no'},2))
 assert(not F:request(SIM.io,{type='ap_waypoint_stop',index=2,stop=true},2),'the last waypoint cannot stop')
-F.emergencyLiftLatched=true
+F.emergency.latched=true
 assert(select(2,F:request(SIM.io,{type='ap_continue'},2))=='SYSTEMS OPERATION IN PROGRESS' and ap.route.waiting)
-F.emergencyLiftLatched=nil
+F.emergency.latched=nil
 local ok,why=F:request(SIM.io,{type='ap_continue'},2)
 assert(ok and why=='CONTINUING TO WP2' and ap.route.index==2)
 assert(select(2,F:request(SIM.io,{type='ap_continue'},2))=='NOT WAITING AT A WAYPOINT')
-F.emergencyLiftLatched=true
+F.emergency.latched=true
 assert(select(2,F:request(SIM.io,{type='ap_direct',index=1},2))=='SYSTEMS OPERATION IN PROGRESS' and ap.route.index==2)
-F.emergencyLiftLatched=nil
+F.emergency.latched=nil
 assert(F:request(SIM.io,{type='ap_direct',index=1},2) and ap.route.index==1)
 """)
 

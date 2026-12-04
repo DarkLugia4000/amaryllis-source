@@ -1445,18 +1445,18 @@ SUMMARIES.update({
 
 # Per-batch support demand is transient; provider allocation preserves the original equations.
 SUMMARIES.update({
-    '/avionics/flight.lua#systemsSupportDemand': 'Calculate projected support error, correction direction and control horizons.',
-    '/avionics/flight.lua#systemsBrakingBudgets': 'Calculate altitude, vertical-speed and lift headroom plus release urgency.',
-    '/avionics/flight.lua#systemsMotionProgress': 'Track demonstrated acquisition motion and its permitted acceleration progress.',
-    '/avionics/flight.lua#systemsProviderTargets': 'Allocate per-provider ceiling changes, trim and fractional correction remainders within current limits.',
+    '/avionics/vertical_control.lua#systemsSupportDemand': 'Calculate projected support error, correction direction and control horizons.',
+    '/avionics/vertical_control.lua#systemsBrakingBudgets': 'Calculate altitude, vertical-speed and lift headroom plus release urgency.',
+    '/avionics/vertical_control.lua#systemsMotionProgress': 'Track demonstrated acquisition motion and its permitted acceleration progress.',
+    '/avionics/vertical_control.lua#systemsProviderTargets': 'Allocate per-provider ceiling changes, trim and fractional correction remainders within current limits.',
 })
 
 # Acquisition PID and support stages preserve established calculation order.
 SUMMARIES.update({
-    '/avionics/flight.lua#acquisitionVerticalDemand': 'Shape altitude-loop demand using measured lag, approach braking and startup motion limits.',
-    '/avionics/flight.lua#acquisitionSpeedEffort': 'Calculate vertical-speed feedback and gate startup integration on supply observations.',
-    '/avionics/flight.lua#acquisitionSupportDemand': 'Combine hover feedforward and speed effort within the existing support and acceleration bounds.',
-    '/avionics/flight.lua#acquisitionStallCorrection': 'Apply measured acquisition shortfall and retained hover-drift corrections, then finalize anti-windup.',
+    '/avionics/vertical_control.lua#acquisitionVerticalDemand': 'Shape altitude-loop demand using measured lag, approach braking and startup motion limits.',
+    '/avionics/vertical_control.lua#acquisitionSpeedEffort': 'Calculate vertical-speed feedback and gate startup integration on supply observations.',
+    '/avionics/vertical_control.lua#acquisitionSupportDemand': 'Combine hover feedforward and speed effort within the existing support and acceleration bounds.',
+    '/avionics/vertical_control.lua#acquisitionStallCorrection': 'Apply measured acquisition shortfall and retained hover-drift corrections, then finalize anti-windup.',
 })
 
 SUMMARIES.update({
@@ -1468,7 +1468,31 @@ SUMMARIES.update({
     '/avionics/flight.lua#systemsAcknowledgeBatch': 'Verify pending command results and transfer acknowledged startup or control maps.',
     '/avionics/flight.lua#systemsVerifyStartup': 'Wait for boiler readiness, verify the startup envelope and send the initial control map.',
     '/avionics/flight.lua#Flight:systemsBoilersReady': "Check every steam vent's boiler reading against full startup efficiency.",
-    '/avionics/flight.lua#newSystemsRun': 'Initialize run identity, command clocks and independent trim maps.',
+    '/avionics/config_registry.lua#Registry.normalizeFlightConfig': 'Normalize constructor settings and fill missing trim gains in place.',
+    '/avionics/config_registry.lua#Registry.normalizeLoadedConfig': 'Supply missing installation defaults after configuration validation.',
+    '/avionics/flight_settings.lua#Settings.entries': 'Publish settings values and reuse the previous list when all readings match.',
+    '/avionics/lift_model.lua#LiftModel.providerStrength': 'Resolve the configured gas strength from verified type or inactive provider role.',
+    '/avionics/lift_model.lua#LiftModel.capacity': 'Calculate balanced lift bounds from verified chamber and provider capacity.',
+    '/avionics/lift_model.lua#LiftModel.capTargets': 'Clip requested target maps to the balanced provider bounds.',
+    '/avionics/lift_model.lua#LiftModel.capSeededSupport': 'Limit startup seed targets to the measured support envelope.',
+    '/avionics/lift_dynamics.lua#Dynamics.observe': 'Estimate lift response, vertical acceleration and drag from consecutive samples.',
+    '/avionics/flight_snapshot.lua#FlightSnapshot.decorateSystems': 'Publish systems phase, retained result and control telemetry.',
+    '/avionics/leveling.lua#Leveling.measureAxes': 'Measure chamber heights and prepare deadbanded trim inputs.',
+    '/avionics/leveling.lua#Leveling:updateTrim': 'Compute bounded roll and pitch trim from chamber heights and current run state.',
+    '/avionics/leveling.lua#Leveling:applyCoarseSteamTrim': 'Allocate paired integer steam offsets within verified provider limits.',
+    '/avionics/flight_maintenance.lua#Maintenance:maintenanceState': 'Read the chamber operation and current maintenance altitude lock.',
+    '/avionics/flight_maintenance.lua#Maintenance:maintenanceRequest': 'Review and admit a chamber maintenance operation.',
+    '/avionics/flight_maintenance.lua#Maintenance:updateMaintenance': 'Advance the maintenance operation through acknowledgement and reconnect.',
+    '/avionics/flight_maintenance.lua#Maintenance:maintenanceAck': 'Correlate a lift maintenance acknowledgement and update the active job.',
+    '/avionics/flight.lua#finished': 'Publish a completed tuning result and its log status.',
+    '/avionics/flight.lua#clearIssue': 'Clear the maintenance issue and optionally report recovery.',
+    '/avionics/flight.lua#publish': 'Publish emergency operation status and reconcile the associated log issue.',
+    '/avionics/flight_emergency.lua#Emergency:updateEmergencyLiftKill': 'Retry or verify shutdown at the four chamber endpoints.',
+    '/avionics/vertical_control.lua#Vertical:systemsHoverFeedForward': 'Compute mass and pressure support demand from verified gas composition.',
+    '/avionics/vertical_control.lua#outerIntegralForDemand': 'Calculate the integral that reproduces a bounded vertical-speed demand.',
+    '/avionics/flight_systems.lua#Systems:sendSystemsNext': 'Send staged commands in quadrant order and record pending acknowledgements.',
+    '/avionics/flight_systems.lua#Systems:stageBatch': 'Stage chamber targets and record excitation for response measurement.',
+    '/avionics/flight_systems.lua#Systems.newRun': 'Initialize run identity, command clocks and independent trim maps.',
     '/avionics/flight.lua#systemsLaunchSettling': 'Maintain leveling and retained targets through the configured startup settling interval.',
     '/avionics/flight.lua#systemsActiveControl': 'Advance altitude guidance on fresh control intervals, cap provider targets and issue the next batch.',
 })
