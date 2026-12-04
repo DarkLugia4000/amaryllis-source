@@ -602,6 +602,8 @@ end
 -- spec.startup: the new /startup.lua; spec.launcher: this file's bytes;
 -- spec.fromLabel, spec.toLabel: release labels for the screens;
 -- spec.view: the preparation screen (Recovery.preparation), steps 3-5.
+-- spec.admit: optional live authorization callback checked after staging and
+-- again immediately before installing the recovery startup.
 -- Steps: select the disk, check space on both drives, write the transaction
 -- file, stage and verify every new file, back up and verify every file it
 -- replaces or removes, install the launcher, record READY and point
@@ -694,6 +696,7 @@ function Recovery.prepare(spec)
         copySet(3,"new","data",spec.startup)
         -- Backups: every installed file the transaction replaces or removes.
         copySet(4,"old","old",previousStartup)
+        if spec.admit and not spec.admit() then error("STOP SYSTEMS before updating core",0) end
         -- The launcher and both startups stay on core for every later boot.
         view:step(5)
         writeVerified(LAUNCHER,spec.launcher)
@@ -701,6 +704,7 @@ function Recovery.prepare(spec)
         writeVerified(NEXT_STARTUP,spec.startup)
         record.phase="READY"
         saveRecord(record)
+        if spec.admit and not spec.admit() then error("STOP SYSTEMS before updating core",0) end
         writeStartup(STUB)
     end)
     if not ok then

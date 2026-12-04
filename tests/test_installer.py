@@ -1803,6 +1803,54 @@ return table.concat(printed,"|").."|waited:"..tostring(waited)""")
             self.assertIn("STOP SYSTEMS before updating core", held.text(), name)
             self.assertNotIn(UPDATE_RECORD, held.files, name)
 
+    def test_update_rechecks_the_systems_lock_while_it_can_still_cancel(self):
+        network, core, _, _ = self.imported()
+        files = dict(core.files)
+        files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
+
+        def prepare(computer):
+            attach([Drive()])(computer)
+            computer.lua.execute('''
+os.__amaryllisRuntime={running=true,publishedAt=os.clock(),snapshot={assembly={state="DISASSEMBLED"}}}
+function lockNow() os.__amaryllisRuntime.snapshot.assembly.state="ASSEMBLED" end
+''')
+
+        hooks = {
+            "confirmation": 'os.__amaryllisRuntime.publishedAt=os.clock()-3',
+            "download": '''
+local get=http.get
+http.get=function(request)
+    local response=get(request)
+    lockNow()
+    return response
+end
+''',
+            "staging": '''
+local open=fs.open
+fs.open=function(path,mode)
+    if mode:find("w",1,true) and path:find("/amaryllis-update/new/",1,true) then lockNow() end
+    return open(path,mode)
+end
+''',
+        }
+        for stage in (*hooks, "reboot"):
+            with self.subTest(stage=stage):
+                network.pop(0, None)
+                candidate = Computer(network, 0, dict(files), base=BASE2, command="update", prepare=prepare)
+                self.assertIn("(y/n)", candidate.text())
+                if stage in hooks:
+                    candidate.lua.execute(hooks[stage])
+                    candidate.key("y")
+                else:
+                    candidate.key("y")
+                    self.assertIn("CORE UPDATE READY", candidate.text())
+                    candidate.lua.execute("lockNow()")
+                    candidate.key("enter")
+                self.assertIn("STOP SYSTEMS before updating core", candidate.text())
+                self.assertFalse(candidate.lua.globals().REBOOTED)
+                self.assertNotIn(UPDATE_RECORD, candidate.files)
+                self.assertEqual(program_files(candidate.files), on_core(files))
+
     def test_no_update_is_offered_on_core_s_own_release(self):
         network, core, _, _ = self.imported()
         rerun = Computer(network, 0, dict(core.files))

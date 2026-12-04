@@ -289,9 +289,10 @@ end
 -- Core's programs stay unchanged until the restart. Returns nil and the
 -- reason when preparation fails; on success core restarts after a key.
 local function startCoreUpdate(id,release,latest)
+    if systemsLocked() then return nil,"STOP SYSTEMS before updating core" end
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(2,release.installedLabel.." -> "..latest.label,GRAY)
-    local ok,result=pcall(function()
+    local ok,recovery,record=pcall(function()
         local index,files=fetchRelease(latest.base,function(name,count,fileCount,done,total)
             line(4,"> Download release files  "..count.."/"..fileCount.."  "..string.format("%.2f MB",done/1e6),YELLOW)
         end)
@@ -348,13 +349,19 @@ local function startCoreUpdate(id,release,latest)
         for _,target in ipairs(targets) do
             if target.path:sub(1,1)~="/" then target.path="/"..target.path end
         end
-        return Recovery.prepare({id=id,base=latest.base,releaseId=nextRelease.releaseId,from=release.installedId,
+        if systemsLocked() then error("STOP SYSTEMS before updating core",0) end
+        local prepared=Recovery.prepare({id=id,base=latest.base,releaseId=nextRelease.releaseId,from=release.installedId,
             fromLabel=release.installedLabel,toLabel=releaseLabel(nextRelease),view=view,
             files=targets,replace={CORE_MEDIA},startup=assert(plan.startup,"Release lacks core's startup"),
-            launcher=files["update-recovery.lua"]})
+            launcher=files["update-recovery.lua"],admit=function() return not systemsLocked() end})
+        return Recovery,prepared
     end)
-    if not ok then return nil,result end
+    if not ok then return nil,recovery end
     os.pullEvent("key")
+    if systemsLocked() then
+        recovery.cancel(record)
+        return nil,"STOP SYSTEMS before updating core"
+    end
     os.reboot()
 end
 local function roleOrder(release)
