@@ -92,7 +92,12 @@ function Media:valid(generation)
 end
 -- Summary: Rediscover matching mounted media and refresh its availability.
 function Media:refresh()
-    if self.localBase then return self:valid(self.generation) end
+    if self.localBase then
+        if self:valid(self.generation) then return true end
+        if self.native.exists(self.localBase.."/catalog.json") then return false end
+        self.localBase=nil
+        self.generation=self.generation+1
+    end
     if self.webBase then return self.http~=nil end
     local candidates={}
     local ok,names=pcall(self.peripherals.getNames)

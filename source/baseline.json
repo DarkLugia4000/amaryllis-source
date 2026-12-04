@@ -4,7 +4,8 @@
     "avionics/panel_console.lua": "panel-console.lua",
     "avionics/remote_client.lua": "remote-panel.lua",
     "installer/media.lua": "core-media.lua",
-    "installer/progress.lua": "install-screen.lua"
+    "installer/progress.lua": "install-screen.lua",
+    "installer/web_setup.lua": "web-setup.lua"
   },
   "commentCorrections": [
     {

@@ -451,13 +451,30 @@ restoration resume at the first file not yet recorded. The update accepts only
 the disk it started with (its disk ID and transaction ID); **INSERT UPDATE DISK
 #N** names it, and inserting a disk retries. Settings, learned calibration,
 fleet assignments and vessel data stay through the update and through a
-restore. A package store (`/installer/local-library`) whose catalog differs from
-the new release's library is deleted once the update completes; core then
+restore. A web update removes an obsolete package store after the new core
+passes its package check. If the local store still matches the new catalog,
+the updater verifies all its objects on the web before removing it. Core
 serves packages from its pinned web release.
 
-Core retains package objects for its pinned release. Do not reset registrations
+The release repository retains package objects for core's pinned release. Do not reset registrations
 just to perform an ordinary supported update. Read displayed retry/failure
 messages and allow interrupted update recovery to finish.
+
+### Repair fleet
+
+On core, open **Tools > Repair fleet** to reinstall the registered wireless
+roles from the installed web release and request a wired state reader update.
+Stop systems or disassemble the vessel, then confirm. Core verifies the
+published package objects before removing its local store. Keep core and the
+auxiliary computers online, with HTTP enabled. The tool reports wireless
+roles that did not confirm and the state reader's response.
+
+Installing unpublished source from Windows keeps a local package store.
+To switch such an installation to web packages, use **Tools > Update core**
+and confirm the published build. The tool uses core's installed updater and
+downloads the published payload. It can return to the same web release core
+originally used, replacing the local programs and retaining settings and
+fleet assignments.
 
 ### Local source updates
 

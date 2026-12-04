@@ -26,6 +26,7 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 | `__amaryllisCoreWorkerTabs` | Console or `panel-console.lua` asset when worker tabs launch | none | `reconnect-diagnostics.lua` | Console session. Replaced on relaunch. |
 | `__amaryllisPagedConsole` | Console or `panel-console.lua` asset | none | `main.lua` | Computer boot. Set once, never cleared. |
 | `__amaryllisPanelOwner` | `panel-console.lua` asset | none | Console (focus an existing panel) | Panel session. Replaced. |
+| `__amaryllisFleetRepair` | `installer/fleet_repair.lua` | none | `installer/server.lua` (serve explicit role reinstalls) | Core runtime. Cleared when the repair ends. |
 | `__amaryllisPanelView` | `panel-console.lua` asset | none | none outside the panel | Panel session. Replaced. |
 | `__amaryllisInstallerProgress` | `install-screen.lua` asset | none | `panel-console.lua` asset | Installer run. Replaced. |
 | `__amaryllisInstallerProbe` | `installer/server.lua` | none | diagnostics | Installer session. Replaced. |

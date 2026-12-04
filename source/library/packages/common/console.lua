@@ -1049,14 +1049,13 @@ function Console.newestReleaseBase(httpApi)
     return "https://raw.githubusercontent.com/" .. repository .. "/" .. commit .. "/media/"
 end
 
--- Downloads web-setup.lua from the newest release (Console.newestReleaseBase)
--- and runs it with that address and "update" in the computer's own
+-- Runs the installed web setup against the newest release in the computer's own
 -- environment: its file writes reach core's drive, past this bundle's
 -- read-only view of its own files. Web setup compares the releases, asks
 -- before updating and shows the update screens. Web setup prints its own
 -- failures through printError and returns; this tool tab closes when it
 -- returns, so after any printed failure the tab waits for a key.
--- Summary: Run the newest release's web setup in update mode (panel Tools > Update core).
+-- Summary: Run core's installed web setup in update mode (panel Tools > Update core).
 local function runCoreUpdate()
     local meta = getmetatable(_ENV)
     local outer = type(meta) == "table" and type(meta.__index) == "table" and meta.__index or _ENV
@@ -1071,10 +1070,8 @@ local function runCoreUpdate()
         assert(http, "HTTP is disabled in the ComputerCraft config (http.enabled)")
         print("Looking up the newest release...")
         local base = Console.newestReleaseBase(http)
-        local response = assert(http.get({ url = base .. "web-setup.lua", binary = true }), "Cannot download web-setup.lua")
-        local source = response.readAll()
-        response.close()
-        assert(load(source, "=web-setup.lua", "t", env))(base, "update")
+        local setup = assert(loadfile("/installer/web_setup.lua", "t", env))
+        setup(base, "update")
     end)
     if not ok then printError("Core update: " .. safeText(issue)) end
     if failed or not ok then
@@ -1552,6 +1549,14 @@ function Console.start(arguments)
         return
     end
     if mode == "diagnostics" then runDiagnostics(); return end
+    if mode == "fleet-repair" then
+        if not Console.isCore() then return end
+        local ok,issue=pcall(function() require("installer.fleet_repair").run() end)
+        if not ok then printError(tostring(issue)) end
+        print("Press any key to return to Tools.")
+        os.pullEvent("key")
+        return
+    end
     if mode == "update" then
         if not Console.isCore() then print("Core updates run on core only.");return end
         runCoreUpdate()

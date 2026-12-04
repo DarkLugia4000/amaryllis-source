@@ -228,7 +228,7 @@ def summary_for(path, frame, text):
 SUMMARIES.update({
  'Requests:ack': "Record core's matching answer to a sent request: its status, reason and answer time.",
  'Console.newestReleaseBase': "Resolve the newest Amaryllis release's media address for this core's repository.",
- 'runCoreUpdate': "Run the newest release's web setup in update mode (panel Tools > Update core).",
+ 'runCoreUpdate': "Run core's installed web setup in update mode (panel Tools > Update core).",
  'AP:resetGuidance': 'Reset transient propulsion demands and begin a fresh course alignment.',
  'AP:reportedState': 'Report anchor-owned final approach separately from settled arrival at the destination.',
  'AP:displayState': 'State shown on every AP status display: FINAL in place of DECEL on final approach.',
@@ -1476,6 +1476,9 @@ SUMMARIES.update({
     '/avionics/flight/lift_model.lua#LiftModel.capTargets': 'Clip requested target maps to the balanced provider bounds.',
     '/avionics/flight/lift_model.lua#LiftModel.capSeededSupport': 'Limit startup seed targets to the measured support envelope.',
     '/avionics/flight/lift_dynamics.lua#Dynamics.observe': 'Estimate lift response, vertical acceleration and drag from consecutive samples.',
+    '/installer/fleet_repair.lua#admitted': 'Check fresh core identity and the lift lock before repairing the fleet.',
+    '/installer/fleet_repair.lua#verifyWebLibrary': 'Verify each unique auxiliary object from the web release.',
+    '/installer/fleet_repair.lua#prepare': 'Verify the pinned library and queue the registered wireless roles for reinstall.',
     '/avionics/flight.lua#readRetainedMaps': 'Verify the retained provider map and apply the configured readback retry policy.',
     '/avionics/flight.lua#probeEnvelopeReady': 'Verify the recovered probe envelope before restoring retained control targets.',
     '/avionics/flight/snapshot.lua#FlightSnapshot.activeRun': 'Publish the shared fields for an active systems run.',
@@ -1519,6 +1522,7 @@ SUMMARIES.update({
 
 # Web install (web-setup.lua, run by the Pastebin loader from the GitHub release).
 PURPOSES.update({"/disk/web-setup.lua": "Web setup | Core install and registration over rednet from a pinned web release."})
+PURPOSES["/installer/web_setup.lua"] = "Core web updater | Run the core's installed update logic against published release data."
 SUMMARIES.update({
     "/disk/web-setup.lua#adler": "Compute the Adler-32 checksum, yielding on large files.",
     "/disk/web-setup.lua#installCore": "Download the release into core, install core and open its registration screen.",

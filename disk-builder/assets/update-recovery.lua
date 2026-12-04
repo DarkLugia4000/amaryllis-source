@@ -878,38 +878,40 @@ local function fetch(url)
     return nil,last
 end
 
--- Summary: Read one auxiliary package from core's package source and verify it.
--- The source is the one core's installer service uses (installer/media.lua):
--- the internal store /installer/local-library when its catalog equals
--- /installer/library.json, otherwise the pinned web release in
--- /installer/web/source.json, then the release branch's newest release.
--- The smallest catalog object is checked against its size and Adler-32.
--- Returns the source name; raises an error naming the failure.
+-- Summary: Verify the new release's web source before completing a core update.
+-- Verify every distinct object before discarding a matching local store.
+-- With no matching store, the smallest object is the boot-time connectivity check.
 function Recovery.checkPackages()
     local raw=readFile("/installer/library.json")
     local catalog=raw and textutils.unserializeJSON(raw)
     assert(type(catalog)=="table" and type(catalog.files)=="table" and #catalog.files>0,"Package catalog unavailable")
-    local entry=catalog.files[1]
-    for _,candidate in ipairs(catalog.files) do
-        if candidate.bytes<entry.bytes then entry=candidate end
-    end
-    local data,source
-    if readFile("/installer/local-library/catalog.json")==raw then
-        data=readFile("/installer/local-library/objects/"..entry.object)
-        source="core's package store"
-    else
-        assert(http,"HTTP is disabled; core's packages come from its web release")
-        local web=readJSON("/installer/web/source.json")
-        assert(web and type(web.base)=="string","Core has no web release address")
-        local why
-        data,why=fetch(web.base.."objects/"..entry.object)
-        source="web release"
-        local head,tail=web.base:match("^(https://raw%.githubusercontent%.com/[^/]+/[^/]+/)%x+(/media/)$")
+    assert(http,"HTTP is disabled; core's packages come from its web release")
+    local web=readJSON("/installer/web/source.json")
+    assert(web and type(web.base)=="string","Core has no web release address")
+    local head,tail=web.base:match("^(https://raw%.githubusercontent%.com/[^/]+/[^/]+/)%x+(/media/)$")
+    local function verify(entry)
+        local data,why=fetch(web.base.."objects/"..entry.object)
         if not data and head then data=fetch(head.."release"..tail.."objects/"..entry.object) end
         assert(data,"Package download failed ("..tostring(why)..")")
+        assert(#data==entry.bytes and adler(data)==entry.adler32,"Package "..entry.path.." failed its check")
     end
-    assert(data and #data==entry.bytes and adler(data)==entry.adler32,"Package "..entry.path.." failed its check")
-    return source
+    local matchingStore=readFile("/installer/local-library/catalog.json")==raw
+    if matchingStore then
+        local seen={}
+        for _,entry in ipairs(catalog.files) do
+            if not seen[entry.object] then
+                verify(entry)
+                seen[entry.object]=true
+            end
+        end
+    else
+        local smallest=catalog.files[1]
+        for _,entry in ipairs(catalog.files) do
+            if entry.bytes<smallest.bytes then smallest=entry end
+        end
+        verify(smallest)
+    end
+    return "web release",matchingStore
 end
 
 -- Summary: True once core's runtime reports itself running as this core with a valid identity.
@@ -977,11 +979,12 @@ function Recovery.verifyBoot(record,...)
             checks[2].state="done"
             checks[3].state="active"
             bootScreen(record,checks,elapsed)
-            local ok,result=pcall(Recovery.checkPackages)
+            local ok,result,verifiedAll=pcall(Recovery.checkPackages)
             if ok then
                 checks[3].state="done"
                 checks[3].text="Package check: "..result
                 record.packageSource=result
+                record.webLibraryVerified=verifiedAll==true
                 break
             end
             checks[3].state="stopped"
@@ -1061,14 +1064,13 @@ local function folderBytes(path)
 end
 
 -- Summary: Close a confirmed update (COMPLETE) and return the lines for the completion screen.
--- Removes /installer/local-library when its catalog differs from the new
--- /installer/library.json (the installer service no longer reads it), asks
+-- Removes obsolete stores or stores fully verified against the web release, asks
 -- the state reader once, deletes the disk's update folder when the disk is
 -- present, puts the new startup in place and removes core's update folder.
 function Recovery.complete(record)
     local library=readFile("/installer/library.json")
     local store=readFile("/installer/local-library/catalog.json")
-    if store and store~=library then
+    if store and (store~=library or record.webLibraryVerified==true) then
         record.storeFreed=folderBytes("/installer/local-library")
         saveRecord(record)
         fs.delete("/installer/local-library")

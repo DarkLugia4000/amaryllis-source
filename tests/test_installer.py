@@ -848,6 +848,17 @@ end""")
                                     "/installer/web/web-setup.lua", "/amaryllis-web/web-setup.lua")
                         if p in startup and p in self.files)
             source = self.files[path]
+        elif command == "panel-update":
+            source = '''
+local computerID,decode=os.getComputerID,textutils.unserializeJSON
+os.getComputerID=function() return computerID() end
+textutils.unserializeJSON=function(raw) return decode(raw) end
+local file=assert(fs.open("/avionics/main.lua","r"))
+local bundle=assert(load(file.readAll()))
+file.close()
+local console=bundle("__amaryllis_bundle_entry_v1","/avionics/common/console.lua")
+console.start({"update"})
+'''
         else:
             source = (MEDIA_FOR[base] / "web-setup.lua").read_bytes().decode("utf-8")
         g.SOURCE = source
@@ -1453,9 +1464,88 @@ class WebUpdateTests(unittest.TestCase):
                          "learned calibration is kept")
         for path in ("/fleet.json", "/avionics/data/hover-offset.json"):
             self.assertEqual(final[path], before[path])
-        # The package store still matches the (unchanged) package library, so it stays.
-        self.assertEqual(final["/installer/local-library/catalog.json"], final["/installer/library.json"])
-        self.assertIn("core's package store", done.text())
+        # The still-matching store is retired only after the web library has been verified.
+        self.assertFalse(any(p.startswith("/installer/local-library/") for p in final))
+        self.assertIn("web release", done.text())
+        self.assertIn("Package store removed", done.text())
+
+    def test_matching_local_store_survives_an_incomplete_web_library(self):
+        network, _, files, drive = self.prepared()
+        applied = self.boot(network, files, [drive])
+        catalog = json.loads(files["/installer/library.json"])
+        largest = max(catalog["files"], key=lambda entry: entry["bytes"])
+        failed = self.boot(network, applied.files, [drive], missing={BASE2 + "objects/" + largest["object"]})
+        for _ in range(10):
+            if "PACKAGES UNAVAILABLE" in failed.text():
+                break
+            failed.state = failed.resume("timer", 1)
+        self.assertIn("PACKAGES UNAVAILABLE", failed.text())
+        self.assertIn("/installer/local-library/catalog.json", failed.files)
+        self.assertEqual(self.record(failed.files)["phase"], "VERIFYING_BOOT")
+
+    def test_fleet_repair_checks_web_before_removing_store_or_queueing_roles(self):
+        network, core, _, _ = self.imported()
+        catalog = json.loads(core.files["/installer/library.json"])
+        expected_objects = {entry["object"] for entry in catalog["files"]}
+        for unavailable in (False, True):
+            with self.subTest(unavailable=unavailable):
+                lua, files = native_runtime(dict(core.files))
+                g = lua.globals()
+                g.REPAIR = (ROOT / "source/core/installer/fleet_repair.lua").read_text(encoding="utf-8")
+                g.MEDIA_SOURCE = (HOME / "assets/core-media.lua").read_text(encoding="utf-8")
+                g.SERVER = (ROOT / "source/core/installer/server.lua").read_text(encoding="utf-8")
+                g.CORE_ID = core.id
+                g.textutils = lua.table_from(
+                    {"unserializeJSON": lambda text: table(lua, json.loads(text))})
+                requested = set()
+
+                def get(request):
+                    url = request["url"]
+                    name = url.rsplit("/", 1)[-1]
+                    requested.add(name)
+                    data = None if unavailable else (WEB_MEDIA / "objects" / name).read_bytes().decode("utf-8")
+                    return lua.table_from({"getResponseCode": lambda: 200 if data is not None else 404,
+                                           "readAll": lambda: data or "", "close": lambda: None})
+
+                g.http = lua.table_from({"get": get})
+                # Match ComputerCraft's recursive deletion of a store folder.
+                def delete(path):
+                    for key in list(files):
+                        if key == path or key.startswith(path + "/"):
+                            files.pop(key)
+                g.fs.delete = delete
+                result = lua.execute(r'''
+package.preload["installer.server"]=assert(load(SERVER))
+package.preload["installer.media"]=assert(load(MEDIA_SOURCE))
+os.getComputerID=function() return CORE_ID end
+os.clock=function() return 1 end
+os.startTimer=function() return 1 end
+os.cancelTimer=function() end
+os.__amaryllisRuntime={coreID=CORE_ID,identityValid=true,publishedAt=1,
+    snapshot={systemsStartup={active=false}}}
+peripheral={};disk={};sleep=function() end;print=function() end
+os.pullEvent=function() return "char","y" end
+os.pullEventRaw=function()
+    local repair=os.__amaryllisFleetRepair
+    local count=0
+    for _ in pairs(repair.pending) do count=count+1 end
+    QUEUED=count
+    return "char","q"
+end
+local issue
+printError=function(text) issue=text end
+assert(load(REPAIR))().run()
+return {queued=QUEUED,issue=issue,active=os.__amaryllisFleetRepair~=nil}
+''')
+                self.assertFalse(result["active"])
+                if unavailable:
+                    self.assertIsNone(result["queued"])
+                    self.assertIn("Package download failed", result["issue"])
+                    self.assertIn("/installer/local-library/catalog.json", files)
+                else:
+                    self.assertEqual(result["queued"], 14)
+                    self.assertEqual(requested, expected_objects)
+                    self.assertFalse(any(path.startswith("/installer/local-library/") for path in files))
 
     def test_completion_and_package_service_run_with_the_disk_removed(self):
         network, before, files, drive = self.prepared(store_matches=False)
@@ -1698,10 +1788,7 @@ return h.readAll()""")
         self.assertIn("STOP SYSTEMS before updating core", running.text())
         self.assertNotIn(UPDATE_RECORD, running.files)
 
-    def test_local_update_is_named_by_its_commit_and_compared_by_its_release(self):
-        """The Windows updater replaces core's programs and installation record and leaves
-        /installer/web at core's first web release: web setup names and compares the
-        release in the installation record."""
+    def test_local_update_is_named_by_its_commit_and_offers_the_published_build(self):
         network, core, _, _ = self.imported()
         files = dict(core.files)
         journal = json.loads(files["/amaryllis-install.json"])
@@ -1710,16 +1797,68 @@ return h.readAll()""")
         files["/amaryllis-install.json"] = json.dumps(journal)
         local = Computer(network, 0, dict(files), base=BASE2)
         self.assertIn("Amaryllis main 02aa078 | CORE #0", local.text())
-        self.assertIn("W: update to", local.text())
+        self.assertIn("W: install published", local.text())
         network.pop(0)
         journal["releaseId"] = RELEASE2["releaseId"]
         files["/amaryllis-install.json"] = json.dumps(journal)
         current = Computer(network, 0, dict(files), base=BASE2, command="update")
-        self.assertIn("NO NEWER RELEASE", current.text())
-        self.assertIn("Core runs main 02aa078.", current.text())
+        self.assertIn("Installed  main 02aa078", current.text())
+        self.assertIn("Published  v" + RELEASE2["version"], current.text())
+        self.assertIn("Install published build over local core? (y/n)", current.text())
+
+    def test_local_build_can_return_to_its_original_web_release(self):
+        network, core, _, _ = self.imported()
+        files = dict(core.files)
+        journal = json.loads(files["/amaryllis-install.json"])
+        journal["releaseId"] = "amaryllis-f5265f456e65"
+        files["/amaryllis-install.json"] = json.dumps(journal)
+        files["/avionics/main.lua"] += "\n-- local build\n"
+        drive = Drive()
+        old_setup = 'error("remote web setup must not run from the panel")\n'
+        index = json.loads((WEB_MEDIA / "download.json").read_bytes())
+        entry = next(item for item in index["files"] if item["path"] == "web-setup.lua")
+        entry.update(bytes=len(old_setup), adler32=f"{zlib.adler32(old_setup.encode()):08X}")
+
+        def prepare(computer):
+            attach([drive])(computer)
+
+            def serve(url):
+                if url == "https://api.github.com/repos/ama/release/commits/release":
+                    return 200, BASE.split("/")[-3]
+                if url == BASE + "download.json":
+                    return 200, json.dumps(index)
+                if url == BASE + "web-setup.lua":
+                    return 200, old_setup
+                return computer.serve(url)
+
+            computer.lua.globals().SERVE = serve
+
+        candidate = Computer(network, 0, files, command="panel-update", prepare=prepare)
+        self.assertIn("Published  v" + RELEASE1["version"], candidate.text(), candidate.errors)
+        candidate.key("y")
+        self.assertIn("CORE UPDATE READY", candidate.text())
+        candidate.key("enter")
+        done = self.until_complete(network, candidate.files, drive)
+        self.assertEqual(done.json("/amaryllis-install.json")["releaseId"], RELEASE1["releaseId"])
+        self.assertEqual(done.json("/installer/web/source.json"), core.json("/installer/web/source.json"))
+        self.assertEqual(done.files["/avionics/main.lua"], core.files["/avionics/main.lua"])
+        self.assertEqual(done.files["/fleet.json"], files["/fleet.json"])
+        self.assertEqual(done.json("/avionics/config.json")["cockpit"]["fine_heading_degrees"], 3)
+        self.assertFalse(any(path.startswith("/installer/local-library/") for path in done.files))
+
+    def test_failed_release_lookup_is_not_reported_as_current(self):
+        network, core, _, _ = self.imported()
+        rerun = Computer(network, 0, dict(core.files), base=BASE2, command="update",
+                         missing={BASE2 + "download.json"})
+        self.assertIn("RELEASE LOOKUP FAILED", rerun.text())
+        self.assertIn("404", rerun.text())
+        self.assertNotIn(UPDATE_RECORD, rerun.files)
 
     def test_console_keeps_the_update_tab_open_after_a_printed_failure(self):
-        lua, _ = native_runtime({"/installer/web/source.json": json.dumps({"base": BASE, "releaseId": "x"})})
+        lua, _ = native_runtime({
+            "/installer/web/source.json": json.dumps({"base": BASE, "releaseId": "x"}),
+            "/installer/web_setup.lua": 'assert(select(2,...)=="update");printError("Amaryllis web setup: no modem")',
+        })
         g = lua.globals()
         g.SOURCE = (ROOT / "source/library/packages/common/console.lua").read_text(encoding="utf-8")
         g.DECODE = lambda raw: table(lua, json.loads(raw))
@@ -1729,11 +1868,9 @@ local printed,waited={},false
 print=function(text) printed[#printed+1]=tostring(text) end
 printError=function(text) printed[#printed+1]="ERROR "..tostring(text) end
 os.pullEvent=function(filter) waited=filter return filter end
-local setup='printError("Amaryllis web setup: no modem");return'
 http={get=function(request)
-    local url=type(request)=="table" and request.url or request
-    local body=url:find("api.github.com",1,true) and string.rep("a",40) or setup
-    return {readAll=function() return body end,close=function() end}
+    assert(type(request)=="string" and request:find("api.github.com",1,true),"Panel downloaded updater code")
+    return {readAll=function() return string.rep("a",40) end,close=function() end}
 end}
 local Console=assert(load(SOURCE))()
 Console.runCoreUpdate()

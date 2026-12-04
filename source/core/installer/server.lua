@@ -797,11 +797,20 @@ function M.run(injected)
                             status.rejectedHelloCount = (status.rejectedHelloCount or 0) + 1
                             setState(deps, status, "rejected_hello", "sender ID and role do not match /fleet.json")
                         else
+                            local repair=deps.os.__amaryllisFleetRepair
+                            local forceRepair=media and media.webBase and not media.localBase and
+                                type(repair)=="table" and type(repair.pending)=="table" and
+                                repair.pending[sender]==role and repair.base==media.webBase and
+                                repair.catalog==media.raw and deps.os.clock()<repair.deadline and repair.authorized()
                             local targetConfig = makeTargetConfig(config, identity, coreSession)
                             local mediaGeneration=media and media.generation
                             -- Summary: Recheck the active session and assigned role before the next transfer step.
                             targetConfig.authorityCheck = function()
                                 if media and not media:valid(mediaGeneration) then return false,"installer disk removed or changed; transfer retired" end
+                                if forceRepair and (deps.os.__amaryllisFleetRepair~=repair or
+                                    deps.os.clock()>=repair.deadline or not repair.authorized()) then
+                                    return false,"fleet repair cancelled or systems started; transfer retired"
+                                end
                                 if pauseRequested(deps) then return false,"installer paused; transfer retired" end
                                 local freshFleet, freshSession, freshError = activeAuthority(deps, injected.registry)
                                 if not freshFleet then return false, freshError end
@@ -829,7 +838,7 @@ function M.run(injected)
                             local bundle,bundleError
                             if bundleCache then
                                 local key=role..":"..config.chunk_bytes..":"..config.max_file_bytes..":"..config.max_total_bytes
-                                bundle,bundleError=bundleCache:get(key,sourcePaths(role),prepareBundle,message.force==true)
+                                bundle,bundleError=bundleCache:get(key,sourcePaths(role),prepareBundle,message.force==true or forceRepair)
                                 status.bundleCacheHits,status.bundleCacheMisses=bundleCache.hits,bundleCache.misses
                                 status.bundleCacheBytes=bundleCache.bytes
                             else bundle,bundleError=prepareBundle() end
@@ -846,7 +855,7 @@ function M.run(injected)
                                 saveStatus(deps, status)
                                 local clientSession = message.clientSession
                                 local cacheKey = tostring(sender) .. ":" .. clientSession
-                                if packageIsCurrent(message, bundle, targetConfig, status) then
+                                if not forceRepair and packageIsCurrent(message, bundle, targetConfig, status) then
                                     sendCurrent(deps, targetConfig, bundle, clientSession, serverSession)
                                     setState(deps, status, "current")
                                 else
@@ -867,6 +876,10 @@ function M.run(injected)
                                         completed[expired] = nil
                                     end
                                     if ok then
+                                        if forceRepair then
+                                            repair.pending[sender]=nil
+                                            repair.completed=repair.completed+1
+                                        end
                                         completed[cacheKey] = result
                                         setState(deps, status, "installed")
                                     else

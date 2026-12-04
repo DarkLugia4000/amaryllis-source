@@ -403,6 +403,7 @@ def collect(core, include_learning=True, log=lambda s: None):
             "Core installer does not expose the supported progress interface. Update the builder for this installer version.")
     payload["/installer/progress.lua"] = assets["install-screen.lua"]
     payload["/installer/media.lua"] = assets["core-media.lua"]
+    payload["/installer/web_setup.lua"] = assets["web-setup.lua"]
     package_library = {p: payload.pop(p) for p in list(payload) if p.startswith("/packages/")}
     library_notes,_ = source_notes.annotate(package_library)
     catalog = {"schemaVersion": 1, "files": library_entries(package_library), "roles": {

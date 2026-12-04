@@ -388,7 +388,7 @@ function Panel:frame(context,width,height)
         put(2,4,"F2: recovery shell")
         local list={{"Shell","shell"},{"Lua","lua"},{"Diagnostic client","diagnostics"},{"Full core view / edit IDs","fleet"},
             {"Install / pair remote","remote-install"},{"Remote flight access","remote-ops"},{"Fix gas mix lag","gasMix"},
-            {"Update core","update"},{"Background services","services"}}
+            {"Update core","update"},{"Repair fleet","fleet-repair"},{"Background services","services"}}
         -- Buttons sit on every second row; the list scrolls (arrows, page keys, mouse wheel)
         -- when they do not all fit, with the visible range shown bottom right.
         local fit=math.max(1,math.floor((height-2-5)/2)+1);local max=math.max(0,#list-fit)
