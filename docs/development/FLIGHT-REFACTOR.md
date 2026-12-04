@@ -71,3 +71,11 @@ The facade passes telemetry and run state to calculations, and maintenance, tuni
 ## Verification
 
 The source check, vessel (253), UI (95), installer (131), and build (100) suites passed. The combined run passed all 579 tests with zero failures and errors. The repaired native harness passed 34 Cobalt 0.9.9 scenarios. Existing control-stage expected data and migration fingerprints are unchanged. The final core bundle contains 64 modules and a 11,079-byte index, and the state bundle contains 20 modules. These checks cover source and bundled execution, installer and updater recovery, Windows builder use, and storage limits. The local suite used Python 3.14.7. Live vessel validation is outside this result.
+
+## Follow-up consolidation
+
+Fresh startup and telemetry recovery share the phase transition, baseline capture and PID clock reset. Each path still applies its own startup gas result and coarse-trim policy. Recovery shares retained-map and probe-envelope verification while preserving the trusted-rebind retry policy. Settings and manual trim share the save dispatch, and active systems snapshots share their common fields while retaining phase-specific fields and omissions.
+
+Compared with the result above, Flight gained seven physical lines and lost six lines containing Lua tokens. The touched Lua files gained 38 physical lines in total. The core bundle shrank another 1,331 bytes to 1,672,197 bytes, and the state bundle remains 545,506 bytes.
+
+Source verification, all 579 regression tests and all 34 native Cobalt scenarios passed. Additional Lua checks compared six recovery wait-or-abort outcomes with the prior revision and exercised a thrown manual-trim write, the full-file fallback and the merged save.

@@ -380,9 +380,7 @@ function Flight:setting(io,action,now)
  end
  if action.key=="speed_target_rate" then changes[#changes+1]={path={"thrust","speed_target_rate_bps2"},value=action.value} end
  local differed
- if type(self.storage.saveConfigChanges)=="function" then
-  ok,reason,differed=self.storage.saveConfigChanges("/avionics/config.json",io.config,changes,self.settingsDependencies)
- else ok,reason=self.storage.writeJson("/avionics/config.json",candidate,self.settingsDependencies) end
+ ok,reason,differed=Settings.saveConfig(self.storage,io.config,candidate,changes,self.settingsDependencies)
  if not ok then return false,"CONFIGURATION NOT SAVED: "..tostring(reason) end
  if differed then
   emitCoreLog("Setting "..tostring(action.key).." saved; config.json also holds edits not yet loaded (they apply on reboot)","core.flight.settings")
@@ -504,14 +502,9 @@ function Flight:manualTrimRequest(io,action,now)
  if not called or not valid then
   return false,"CONFIGURATION INVALID: "..tostring(called and validationReason or valid)
  end
- local writeCalled,saved,saveReason
- if type(self.storage.saveConfigChanges)=="function" then
-  writeCalled,saved,saveReason=pcall(self.storage.saveConfigChanges,"/avionics/config.json",io.config,
-   {{path={"altitude_control","manual_fore_aft_trim_blocks"},value=value}},self.settingsDependencies)
- else
-  writeCalled,saved,saveReason=pcall(self.storage.writeJson,"/avionics/config.json",candidate,
-   self.settingsDependencies)
- end
+ local changes={{path={"altitude_control","manual_fore_aft_trim_blocks"},value=value}}
+ local writeCalled,saved,saveReason=pcall(Settings.saveConfig,
+  self.storage,io.config,candidate,changes,self.settingsDependencies)
  if not writeCalled then saveReason=saved;saved=false end
  if not saved then return false,"CONFIGURATION NOT SAVED: "..tostring(saveReason) end
  c.manual_fore_aft_trim_blocks=value
@@ -1476,7 +1469,14 @@ function Flight:systemsTarget(io)
     if finite(selected) and selected>=minimum and selected<=maximum then return selected,"SELECTED ALTITUDE" end
     return minimum,"MINIMUM ALTITUDE FALLBACK"
 end
--- Summary: Collect verified vessel, cockpit, provider and chamber identity for a systems run.
+-- Summary: Check the configured cockpit source and its input sample deadline.
+local function systemsInputsReady(controls,io,now,stale)
+    if controls then return controls:usable(io,now) end
+    local inputs=io.inputs
+    return inputs and inputs.valid==true and freshAt(now,inputs.at,stale) and type(inputs.raw)=="table"
+end
+
+-- Summary: Validate the inputs and bindings needed to begin systems operation.
 function Flight:systemsPreflight(io,now)
     if not self.config or not self.vertical.outer or not self.vertical.inner then return nil,"SYSTEMS FLIGHT CONTROL CONFIGURATION UNAVAILABLE" end
     local c=self.config
@@ -1494,13 +1494,7 @@ function Flight:systemsPreflight(io,now)
         return nil,"VESSEL MASS / GRAVITY UNAVAILABLE"
     end
     if not airPressure(v) then return nil,"VESSEL AIR PRESSURE UNAVAILABLE" end
-    local inputs=io.inputs
-    local inputFresh,inputReason
-    if self.controls then inputFresh,inputReason=self.controls:usable(io,now)
-    else
-        inputFresh=inputs and inputs.valid==true and freshAt(now,inputs.at,stale) and type(inputs.raw)=="table"
-        inputReason="COCKPIT INPUTS STALE"
-    end
+    local inputFresh,inputReason=systemsInputsReady(self.controls,io,now,stale)
     if not inputFresh then return nil,inputReason or "COCKPIT INPUTS STALE" end
     if type(io.sendSystemsCommand)~="function" or type(io.sendSystemsStop)~="function" then
         return nil,"SYSTEMS COMMAND INTERFACE UNAVAILABLE"
@@ -1616,10 +1610,7 @@ function Flight:systemsGuard(io,now,s,allowInactiveLease,skipTargetMatch)
     if not finite(pressure) then return false,"VESSEL AIR PRESSURE UNAVAILABLE" end
     if pressure<=0 then return false,"VESSEL AIR PRESSURE INVALID" end
     if io.hardwareFingerprint~=s.fingerprint then return false,"CORE SENSOR BINDINGS CHANGED" end
-    local inputs=io.inputs
-    local good,reason
-    if self.controls then good,reason=self.controls:usable(io,now)
-    else good=inputs and inputs.valid==true and freshAt(now,inputs.at,stale) and type(inputs.raw)=="table" end
+    local good,reason=systemsInputsReady(self.controls,io,now,stale)
     if not good then return false,reason or "COCKPIT INPUTS STALE" end
     for _,q in ipairs(QUADS) do
         local n=io.nodes[q]
@@ -2136,7 +2127,48 @@ local function recoveryProbeMaps(io,maps)
     end
     return result
 end
--- Summary: Bind retained-map verification, batch renewal and completion to the current recovery run.
+-- Summary: Set PID and target clocks to the beginning of the next acquisition stage.
+local function resetAcquisitionClocks(s,now)
+    s.acquisitionPidActive=false
+    s.lastPidAt=now
+    s.lastTargetCommandAt=now
+    s.lastTargetAppliedAt=now
+end
+
+-- Summary: Enter main lift with the current provider map as the control baseline.
+-- A newly acknowledged start begins with zero applied coarse trim. Recovery
+-- carries the verified coarse trim forward with its restored provider map.
+local function enterMainLift(self,io,s,now,resetCoarse)
+    s.phase="MAIN_LIFT"
+    s.phaseStartedAt=now
+    if not s.launchStartedAt and (s.launchDurationSeconds or 0)>0 then
+        s.launchStartedAt=now
+    end
+    s.baseline=copyMaps(s.currentTargets)
+    self.baseline=copyMaps(s.currentTargets)
+    self.vertical.outer:reset(io.vessel.altitude)
+    self.vertical.inner:reset(io.vessel.verticalSpeed)
+    self:resetTrim()
+    self:seedLevelBias()
+    self.vertical.effort=0
+    self.vertical.verticalTarget=0
+    if resetCoarse then
+        s.coarseTrimApplied={}
+        s.batchCoarseTrimApplied={}
+    end
+    resetAcquisitionClocks(s,now)
+end
+
+-- Summary: Enter envelope verification and set the next probe renewal deadline.
+local function beginProbeVerification(s,now)
+    s.phase="VERIFYING"
+    s.phaseStartedAt=now
+    s.reason="WAITING FOR PROBE BALLOON DATA"
+    s.renewAt=now+SYSTEMS_PROBE_RENEW_SECONDS
+    s.renewing=false
+end
+
+-- Summary: Build the command and readback operations used by lift recovery.
 local function systemsRecoveryOperations(self,io,now,s,recovery,wait)
     -- Summary: Complete the active recovery stage using verified physical target maps.
     local function finishActive(actualMaps,actualCoarse)
@@ -2149,7 +2181,7 @@ local function systemsRecoveryOperations(self,io,now,s,recovery,wait)
             gasInfo.bootstrapAppliedM3PerChamberByQuadrant=systemsProviderTargetTotals(io,s.currentTargets)
             gasInfo.controlMapPendingAck=false
             s.phase="VERIFYING";s.phaseStartedAt=now
-            s.acquisitionPidActive=false;s.lastPidAt=now;s.lastTargetCommandAt=now;s.lastTargetAppliedAt=now
+            resetAcquisitionClocks(s,now)
         elseif priorPhase=="VENT_IGNITION" then
             local gasInfo=s.initialGasTarget
             if gasInfo then
@@ -2175,22 +2207,14 @@ local function systemsRecoveryOperations(self,io,now,s,recovery,wait)
                 end
             end
             s.seedBatchPendingAck=false
-            s.phase="MAIN_LIFT";s.phaseStartedAt=now
-            if not s.launchStartedAt and (s.launchDurationSeconds or 0)>0 then s.launchStartedAt=now end
-            s.baseline=copyMaps(s.currentTargets);self.baseline=copyMaps(s.currentTargets)
-            self.vertical.outer:reset(io.vessel.altitude);self.vertical.inner:reset(io.vessel.verticalSpeed)
-            self:resetTrim();self:seedLevelBias();self.vertical.effort=0;self.vertical.verticalTarget=0
-            s.acquisitionPidActive=false;s.lastPidAt=now;s.lastTargetCommandAt=now;s.lastTargetAppliedAt=now
+            enterMainLift(self,io,s,now,false)
             s.lastLiftProgressAt=now;s.lastLiftRatio=nil
         elseif priorPhase=="PROBING" then
-            s.phase="VERIFYING";s.phaseStartedAt=now;s.reason="WAITING FOR PROBE BALLOON DATA"
-            s.renewAt=now+SYSTEMS_PROBE_RENEW_SECONDS;s.renewing=false
+            beginProbeVerification(s,now)
         end
         s.reason="LIFT TELEMETRY RESTORED; RESUMING "..tostring(s.phase)
         self.reason=s.reason;self.enabled=true;self.available=false
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=false,
-            complete=s.phase=="READY",target=s.target,reason=s.reason,warning=s.warning,
-            curve=s.curve,demandProgress=s.demandProgress,capacityProgress=s.capacityProgress}
+        self.systemsSnapshot=FlightSnapshot.guidedRun(s,false,s.phase=="READY")
         return true
     end
     -- Summary: Compare a chamber's physical provider readback with the retained target map.
@@ -2358,6 +2382,29 @@ function Flight:updateSystemsRecovery(io,now,s)
     local finishActive,verifyMap,verifyCommand,sendRecoveryBatch=
         systemsRecoveryOperations(self,io,now,s,recovery,wait)
 
+    -- Summary: Verify the retained target maps and apply the caller's readback retry policy.
+    local function readRetainedMaps(pending,waitOnInvalid)
+        local maps,reason,coarse,mismatch,mismatchReason=TelemetryRecovery.authoritativeTargetMaps(s,io.nodes)
+        if maps then return maps,coarse,mismatch,mismatchReason end
+        if reason and (reason:find("READBACK UNAVAILABLE",1,true) or
+            (waitOnInvalid and reason:find("READBACK INVALID",1,true))) then
+            wait(reason,pending)
+        else
+            self:stopSystems(io,reason or "RETAINED SYSTEMS MAP COULD NOT BE VERIFIED",now)
+        end
+    end
+
+    -- Summary: Verify the recovered probe envelope before sending the retained control map.
+    local function probeEnvelopeReady(pending)
+        local ready,reason=self:systemsEnvelopeReady(io,false,false,true)
+        if ready then return true end
+        if TelemetryRecovery.isTransientGuardFault(io,s,now,reason,self) then
+            return wait(reason,pending)
+        end
+        self:stopSystems(io,reason or "RECOVERY PROBE ENVELOPE INVALID",now)
+        return false
+    end
+
     -- Rebinding starts a new node command sequence, so the old boot's ACK is
     -- never used to complete a pending batch. Verify the exact live provider
     -- signature first, reconcile the physical maps, then renew a probe lease
@@ -2379,13 +2426,8 @@ function Flight:updateSystemsRecovery(io,now,s)
             now-recovery.lastRetryAt<SYSTEMS_RECOVERY_RETRY_SECONDS then
             return wait("WAITING TO RECONCILE THE REBOUND LIFT NODE",s.pending~=nil)
         end
-        local actualMaps,mapReason,actualCoarse=TelemetryRecovery.authoritativeTargetMaps(s,io.nodes)
-        if not actualMaps then
-            if mapReason and (mapReason:find("READBACK UNAVAILABLE",1,true) or
-                mapReason:find("READBACK INVALID",1,true)) then return wait(mapReason,s.pending~=nil) end
-            self:stopSystems(io,mapReason or "RETAINED SYSTEMS MAP COULD NOT BE VERIFIED",now)
-            return false
-        end
+        local actualMaps,actualCoarse=readRetainedMaps(s.pending~=nil,true)
+        if not actualMaps then return false end
         if not recovery.targetMaps then recovery.targetMaps=copyMaps(actualMaps) end
         reconcileRecoveryMaps(s,recovery,actualMaps,actualCoarse,recoveryProbeMaps(io,actualMaps))
         for q in pairs(trustedRebinds) do
@@ -2408,13 +2450,8 @@ function Flight:updateSystemsRecovery(io,now,s)
             if recovery.lastRetryAt and now-recovery.lastRetryAt<SYSTEMS_RECOVERY_RETRY_SECONDS then
                 return wait("LIFT CONTROL LEASE EXPIRED; REARMING RETAINED OUTPUTS",true)
             end
-            local actualMaps,mapReason,actualCoarse=TelemetryRecovery.authoritativeTargetMaps(s,io.nodes)
-            if not actualMaps then
-                if mapReason and mapReason:find("READBACK UNAVAILABLE",1,true) then
-                    return wait(mapReason,true)
-                end
-                self:stopSystems(io,mapReason or "RETAINED SYSTEMS MAP COULD NOT BE VERIFIED",now);return false
-            end
+            local actualMaps,actualCoarse=readRetainedMaps(true,false)
+            if not actualMaps then return false end
             -- Preserve the desired control map and reconcile every live
             -- quadrant, including any already-applied part of a pending
             -- batch. The probe refreshes expired leases before restoring it.
@@ -2439,13 +2476,7 @@ function Flight:updateSystemsRecovery(io,now,s)
                 local ok,why=verifyMap(io.nodes[q],q,probeMaps[q])
                 if not ok then self:stopSystems(io,why,now);return false end
             end
-            local envelope,envelopeReason=self:systemsEnvelopeReady(io,false,false,true)
-            if not envelope then
-                if TelemetryRecovery.isTransientGuardFault(io,s,now,envelopeReason,self) then
-                    return wait(envelopeReason,true)
-                end
-                self:stopSystems(io,envelopeReason or "RECOVERY PROBE ENVELOPE INVALID",now);return false
-            end
+            if not probeEnvelopeReady(true) then return false end
             local resumePhase=recovery.resumePhase or s.phase
             if resumePhase=="PROBING" or resumePhase=="VERIFYING" then
                 local actualMaps=recovery.targetMaps or s.probeTargets
@@ -2468,11 +2499,8 @@ function Flight:updateSystemsRecovery(io,now,s)
         return finishActive(recovery.targetMaps,recovery.coarseTrimApplied)
     end
 
-    local actualMaps,mapReason,actualCoarse,mismatch,mismatchReason=TelemetryRecovery.authoritativeTargetMaps(s,io.nodes)
-    if not actualMaps then
-        if mapReason and mapReason:find("READBACK UNAVAILABLE",1,true) then return wait(mapReason,s.pending~=nil) end
-        self:stopSystems(io,mapReason or "RETAINED SYSTEMS MAP COULD NOT BE VERIFIED",now);return false
-    end
+    local actualMaps,actualCoarse,mismatch,mismatchReason=readRetainedMaps(s.pending~=nil,false)
+    if not actualMaps then return false end
     recovery.targetMaps=copyMaps(actualMaps)
     recovery.mismatchReason=mismatchReason
     reconcileRecoveryMaps(s,recovery,actualMaps,actualCoarse)
@@ -2486,11 +2514,7 @@ function Flight:updateSystemsRecovery(io,now,s)
         if s.phase=="PROBING" or s.phase=="VERIFYING" then
             return finishActive(actualMaps,actualCoarse)
         end
-        local envelope,envelopeReason=self:systemsEnvelopeReady(io,false,false,true)
-        if not envelope then
-            if TelemetryRecovery.isTransientGuardFault(io,s,now,envelopeReason,self) then return wait(envelopeReason,false) end
-            self:stopSystems(io,envelopeReason or "RECOVERY PROBE ENVELOPE INVALID",now);return false
-        end
+        if not probeEnvelopeReady(false) then return false end
         return sendRecoveryBatch("control",actualMaps,actualCoarse)
     elseif mode=="expired" or mode=="mixed" then
         local probeMaps=recoveryProbeMaps(io,actualMaps)
@@ -2540,10 +2564,8 @@ local function systemsAcknowledgeBatch(self,io,now,s)
         end
     end
     if not allApplied then
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=true,complete=false,
-            target=s.target,reason=s.reason,warning=s.warning,curve=s.curve,
-            demandProgress=s.demandProgress,capacityProgress=s.capacityProgress,
-            desiredLiftRatio=s.lastDesiredRatio}
+        self.systemsSnapshot=FlightSnapshot.guidedRun(s,true,false,{
+            desiredLiftRatio=s.lastDesiredRatio})
         return
     end
     local stage=s.batchStage
@@ -2561,8 +2583,7 @@ local function systemsAcknowledgeBatch(self,io,now,s)
     end
     if stage=="probe" then
         if s.phase=="PROBING" then
-            s.phase="VERIFYING";s.phaseStartedAt=now;s.reason="WAITING FOR PROBE BALLOON DATA"
-            s.renewAt=now+SYSTEMS_PROBE_RENEW_SECONDS;s.renewing=false
+            beginProbeVerification(s,now)
         else
             s.renewing=false;s.renewAt=now+SYSTEMS_PROBE_RENEW_SECONDS
         end
@@ -2580,7 +2601,7 @@ local function systemsAcknowledgeBatch(self,io,now,s)
             gasInfo.status="WAITING_FOR_VERIFIED_CAPACITY"
             gasInfo.controlMapPendingAck=false
             s.phase="VERIFYING";s.phaseStartedAt=now;s.reason="WAITING FOR VERIFIED BALANCED CAPACITY FOR INITIAL GAS TARGET"
-            s.acquisitionPidActive=false;s.lastPidAt=now;s.lastTargetCommandAt=now;s.lastTargetAppliedAt=now
+            resetAcquisitionClocks(s,now)
             self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=false,complete=false,
                 target=s.target,reason=s.reason,initialGasTarget=clone(gasInfo)}
             return
@@ -2601,19 +2622,16 @@ local function systemsAcknowledgeBatch(self,io,now,s)
             end
             s.seedBatchPendingAck=false
         end
-        s.phase="MAIN_LIFT";s.phaseStartedAt=now
-        if not s.launchStartedAt and (s.launchDurationSeconds or 0)>0 then s.launchStartedAt=now end
         s.lastLiftRatio=nil;s.lastLiftProgressAt=now;s.reason="BUILDING LIFT TO TARGET"
-        -- The acknowledged control-start map is the acquisition baseline.
-        -- Reset derivative history here so probe activation time cannot
-        -- enter either PID, and give trim symmetric authority immediately.
-        s.baseline=copyMaps(s.currentTargets);self.baseline=copyMaps(s.currentTargets)
-        self.vertical.outer:reset(io.vessel.altitude);self.vertical.inner:reset(io.vessel.verticalSpeed)
-        self:resetTrim();self:seedLevelBias();self.vertical.effort=0;self.vertical.verticalTarget=0
-        s.coarseTrimApplied={};s.batchCoarseTrimApplied={}
-        s.acquisitionPidActive=false;s.lastPidAt=now;s.lastTargetCommandAt=now;s.lastTargetAppliedAt=now
+        enterMainLift(self,io,s,now,true)
     end
     return
+end
+
+-- Summary: Validate a boiler efficiency readback as a fraction in the range [0, 1].
+local function boilerEfficiencyValid(provider)
+    local efficiency=provider.boilerEfficiency
+    return provider.boilerEfficiencyValid==true and finite(efficiency) and efficiency>=0 and efficiency<=1
 end
 
 -- Summary: Check every steam vent's boiler reading against full startup efficiency.
@@ -2621,8 +2639,7 @@ function Flight:systemsBoilersReady(io)
     for _,q in ipairs(QUADS) do
         for name,p in pairs(io.nodes[q] and io.nodes[q].providers or {}) do
             if p.controlRole=="bulk" then
-                if p.boilerEfficiencyValid~=true or not finite(p.boilerEfficiency) or
-                    p.boilerEfficiency<0 or p.boilerEfficiency>1 then
+                if not boilerEfficiencyValid(p) then
                     return false,q.."/"..name.." BOILER EFFICIENCY UNAVAILABLE; CHECK BOILER"
                 end
                 if p.boilerEfficiency<1 then
@@ -2643,8 +2660,7 @@ function Flight:systemsBoilerFault(io)
         for name,p in pairs(io.nodes[q] and io.nodes[q].providers or {}) do
             if p.controlRole=="bulk" then
                 local label=q.."/"..tostring(name):sub(1,24)
-                if p.boilerEfficiencyValid~=true or not finite(p.boilerEfficiency) or
-                    p.boilerEfficiency<0 or p.boilerEfficiency>1 then
+                if not boilerEfficiencyValid(p) then
                     unavailable=unavailable or label
                 elseif p.boilerEfficiency<SYSTEMS_BOILER_MINIMUM_EFFICIENCY and
                     (not lowest or p.boilerEfficiency<lowest.efficiency) then
@@ -2705,10 +2721,8 @@ local function systemsVerifyStartup(self,io,now,s,balanced,balancedReason)
         (not envelopeReady or balanced.phase=="UNAVAILABLE" or balanced.phase=="INFEASIBLE") then
         s.reason=not envelopeReady and (envelopeReason or "WAITING FOR VERIFIED STARTUP GAS CAPACITY") or
             (balancedReason or balanced.reason or "WAITING FOR VERIFIED STARTUP GAS CAPACITY")
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=false,complete=false,
-            target=s.target,reason=s.reason,warning=s.warning,curve=s.curve,
-            demandProgress=s.demandProgress,capacityProgress=s.capacityProgress,
-            initialGasTarget=clone(s.initialGasTarget)}
+        self.systemsSnapshot=FlightSnapshot.guidedRun(s,false,false,{
+            initialGasTarget=clone(s.initialGasTarget)})
         return
     end
     if envelopeReady then
@@ -2791,9 +2805,7 @@ local function systemsVerifyStartup(self,io,now,s,balanced,balancedReason)
         s.renewing=true;s.phase="VERIFYING"
         self:beginSystemsBatch(io,"probe",s.probeTargets,now);return
     end
-    self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=false,complete=false,
-        target=s.target,reason=s.reason,warning=s.warning,curve=s.curve,
-        demandProgress=s.demandProgress,capacityProgress=s.capacityProgress}
+    self.systemsSnapshot=FlightSnapshot.guidedRun(s,false,false)
     return
 end
 
@@ -2891,11 +2903,9 @@ local function systemsActiveControl(self,io,now,s,balanced)
         end
     end
     if now-s.lastControlAt<io.config.network.sample_interval_seconds then
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=false,complete=s.phase=="READY",
-            target=s.target,reason=s.reason,warning=s.warning,curve=s.curve,
-            demandProgress=s.demandProgress,capacityProgress=s.capacityProgress,
+        self.systemsSnapshot=FlightSnapshot.guidedRun(s,false,s.phase=="READY",{
             desiredLiftRatio=s.lastDesiredRatio,
-            liftRatio=actualRatio,verticalSpeedTarget=desiredVs}
+            liftRatio=actualRatio,verticalSpeedTarget=desiredVs})
         return
     end
     local dt=now-s.lastControlAt
@@ -2975,9 +2985,8 @@ local function systemsActiveControl(self,io,now,s,balanced)
         if s.currentTargets then
             self:beginSystemsBatch(io,"control",s.currentTargets,now)
         end
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=s.pending~=nil,
-            complete=s.phase=="READY",target=s.target,reason=s.reason,warning=s.warning,
-            liftRatio=actualRatio,balancedLift=balanced}
+        self.systemsSnapshot=FlightSnapshot.activeRun(s,s.pending~=nil,s.phase=="READY",{
+            liftRatio=actualRatio,balancedLift=balanced})
         return
     end
     maps=capped
@@ -2997,11 +3006,10 @@ local function systemsActiveControl(self,io,now,s,balanced)
     s.lastLiftRatio=actualRatio
     local appliedCoarse=cappedCoarseTrim(io,baseMaps,maps)
     self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
-    self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=true,complete=s.phase=="READY",
-        target=s.target,reason=s.reason,liftRatio=actualRatio,desiredLiftRatio=desiredRatio,
-        verticalSpeedTarget=self.vertical.verticalTarget or desiredVs,effort=self.vertical.effort,saturated=self.saturated==true,
-        warning=s.warning,curve=s.curve,demandProgress=s.demandProgress,capacityProgress=s.capacityProgress,
-        fastBoost=s.fastBoost,balancedLift=balanced}
+    self.systemsSnapshot=FlightSnapshot.guidedRun(s,true,s.phase=="READY",{
+        liftRatio=actualRatio,desiredLiftRatio=desiredRatio,
+        verticalSpeedTarget=self.vertical.verticalTarget or desiredVs,effort=self.vertical.effort,
+        saturated=self.saturated==true,fastBoost=s.fastBoost,balancedLift=balanced})
 end
 
 -- Summary: Advance startup, acquisition, recovery and altitude-hold target batches.
@@ -3101,9 +3109,8 @@ function Flight:updateSystems(io,now)
             s.lastControlAt=now
             self:beginSystemsBatch(io,"control",s.currentTargets,now)
         end
-        self.systemsSnapshot={active=true,available=false,phase=s.phase,pending=s.pending~=nil,
-            complete=s.phase=="READY",target=s.target,reason=s.reason,warning=s.warning,
-            liftRatio=s.dynamics and s.dynamics.actualRatio,balancedLift=balanced}
+        self.systemsSnapshot=FlightSnapshot.activeRun(s,s.pending~=nil,s.phase=="READY",{
+            liftRatio=s.dynamics and s.dynamics.actualRatio,balancedLift=balanced})
         return
     end
     return systemsActiveControl(self,io,now,s,balanced)

@@ -10,6 +10,29 @@ local function clone(value)
     return result
 end
 
+-- Summary: Add the common active-run fields to a freshly allocated snapshot.
+function FlightSnapshot.activeRun(run,pending,complete,fields)
+    local snapshot=fields or {}
+    snapshot.active=true
+    snapshot.available=false
+    snapshot.phase=run.phase
+    snapshot.pending=pending
+    snapshot.complete=complete
+    snapshot.target=run.target
+    snapshot.reason=run.reason
+    snapshot.warning=run.warning
+    return snapshot
+end
+
+-- Summary: Publish active-run fields with guidance progress when the phase exposes it.
+function FlightSnapshot.guidedRun(run,pending,complete,fields)
+    local snapshot=FlightSnapshot.activeRun(run,pending,complete,fields)
+    snapshot.curve=run.curve
+    snapshot.demandProgress=run.demandProgress
+    snapshot.capacityProgress=run.capacityProgress
+    return snapshot
+end
+
 -- Summary: Publish the systems display phase, retained result and current control telemetry.
 function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
     snapshot.systemsStartup=clone(view.systemsSnapshot or {active=false,available=view.available==true,

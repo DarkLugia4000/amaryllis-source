@@ -168,4 +168,12 @@ function Settings.entries(config,previous,previousConfig)
     return entries
 end
 
+-- Summary: Save a validated edit with disk merge support when the storage provides it.
+function Settings.saveConfig(storage,current,candidate,changes,dependencies)
+    if type(storage.saveConfigChanges)=="function" then
+        return storage.saveConfigChanges("/avionics/config.json",current,changes,dependencies)
+    end
+    return storage.writeJson("/avionics/config.json",candidate,dependencies)
+end
+
 return Settings
