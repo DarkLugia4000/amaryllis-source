@@ -2142,7 +2142,7 @@ assert(controller.i==4 and controller.d==0 and controller.previous==19)
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
         lua.execute(r'''
-local Settings=require("avionics.flight_settings")
+local Settings=require("avionics.flight.settings")
 local config={cockpit={input_stale_seconds=2}}
 local first=Settings.entries(config)
 assert(Settings.entries(config,first,config)==first)
@@ -2173,7 +2173,7 @@ assert(Settings.entries(replacement,second,config)~=second)
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
         lua.execute(r'''
-local Learning=require("avionics.flight_learning")
+local Learning=require("avionics.flight.learning")
 local state=Learning.new()
 local levelWrites,hoverWrites=0,0
 state:configureLevelMemory({writeJson=function()
@@ -3341,7 +3341,7 @@ class StrafeBalanceTests(unittest.TestCase):
     def test_strafe_settings_live_under_cockpit_inputs(self):
         """Cockpit strafe inputs and motion tuning share one settings group."""
         import re
-        source = (project.ROOT / "source/core/avionics/flight_settings.lua").read_text(encoding="utf-8")
+        source = (project.ROOT / "source/core/avionics/flight/settings.lua").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r'field\("STRAFE SETTINGS"', source)), 7)
         self.assertNotIn('field("LATERAL"', source)
         ui = (project.ROOT / "source/library/packages/navigation/ui.lua").read_text(encoding="utf-8")

@@ -1257,7 +1257,7 @@ end
     def test_all_core_setting_groups_are_reachable(self):
         lua=self.runtime()
         core=''.join((project.ROOT/'source/core/avionics'/name).read_text(encoding='utf-8')
-                     for name in ('flight_settings.lua','input_tuning.lua'))
+                     for name in ('flight/settings.lua','input_tuning.lua'))
         groups=set(re.findall(r'field\("([A-Z ]+)"',core)) | {'VS PID','PROP SPEED PID','PROP ACCEL PID','PROP YAW PID'}
         for group in groups:
             view='GENERAL LIMITS' if group=='GENERAL' else group

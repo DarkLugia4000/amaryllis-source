@@ -14,8 +14,8 @@ END = "<!-- END generated settings tables -->"
 # registry section, so an object listed here that also reads another section is harmless.
 OBJECTS = {
     "flight.lua": {"c": "altitude_control", "self.config": "altitude_control", "config.thrust": "thrust"},
-    "vertical_control.lua": {"c": "altitude_control", "self.config": "altitude_control"},
-    "leveling.lua": {"c": "altitude_control", "self.config": "altitude_control"},
+    "flight/vertical_control.lua": {"c": "altitude_control", "self.config": "altitude_control"},
+    "flight/leveling.lua": {"c": "altitude_control", "self.config": "altitude_control"},
     "thrust.lua": {"c": "thrust", "self.config.thrust": "thrust", "config.thrust": "thrust", "config": "thrust"},
     "anchor.lua": {"thrustConfig": "thrust"},
 }

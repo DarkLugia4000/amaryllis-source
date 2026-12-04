@@ -38,18 +38,18 @@ Flight has 2,794 fewer lines. Across the extracted subsystem, explicit interface
 | Module | Responsibility |
 |---|---|
 | flight.lua | Public Flight entry points, action admission, operation ordering, legacy altitude hold, and coordination of startup, acknowledgement and recovery phases |
-| flight_systems.lua | Active, retained and completed run state, initial command clocks, and four-chamber batch staging and send order |
+| flight/systems.lua | Active, retained and completed run state, initial command clocks, and four-chamber batch staging and send order |
 | telemetry_recovery.lua | Verification of fresh chamber identity and retained maps during suspension and resumption |
-| vertical_control.lua | Outer and inner PID state, acquisition and hold demand, braking projections, and provider allocation |
-| lift_dynamics.lua | Successive physical observations, measured support response, supply stability and onset lag |
-| lift_model.lua | Verified gas strength, capacity, pressure, and limits on provider target maps |
-| leveling.lua | Trim PID state, chamber sample alignment, paired steam allocation, checkpoint and restore |
-| flight_learning.lua | Hover offset and level bias records, band selection, learning and save attempts |
-| flight_emergency.lua | Durable kill latch, retries and shutdown verification. Flight coordinates the interlock with disarm and systems intent. |
-| flight_maintenance.lua | Reviewed chamber recheck, probe cycle and restart transactions |
-| flight_tuning.lua | Bounded PID test, measurements and captured-ceiling restoration |
-| flight_settings.lua | Editor descriptors and settings list publication |
-| flight_snapshot.lua | Systems phase, retained result and control telemetry mapping for navigator snapshots |
+| flight/vertical_control.lua | Outer and inner PID state, acquisition and hold demand, braking projections, and provider allocation |
+| flight/lift_dynamics.lua | Successive physical observations, measured support response, supply stability and onset lag |
+| flight/lift_model.lua | Verified gas strength, capacity, pressure, and limits on provider target maps |
+| flight/leveling.lua | Trim PID state, chamber sample alignment, paired steam allocation, checkpoint and restore |
+| flight/learning.lua | Hover offset and level bias records, band selection, learning and save attempts |
+| flight/emergency.lua | Durable kill latch, retries and shutdown verification. Flight coordinates the interlock with disarm and systems intent. |
+| flight/maintenance.lua | Reviewed chamber recheck, probe cycle and restart transactions |
+| flight/tuning.lua | Bounded PID test, measurements and captured-ceiling restoration |
+| flight/settings.lua | Editor descriptors and settings list publication |
+| flight/snapshot.lua | Systems phase, retained result and control telemetry mapping for navigator snapshots |
 
 The facade passes telemetry and run state to calculations, and maintenance, tuning, emergency and batch coordination use explicit callbacks for the Flight operations they need. The PID integral checkpoint restores the two integrals without rolling back measurement history. Restart retains the installed checkpoint fields. Its leveling part uses the leveling checkpoint and restore operations. Consumers that synchronize against the live run use the facade's active-run query.
 

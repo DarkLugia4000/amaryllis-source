@@ -1,5 +1,5 @@
 -- Section: Systems lifecycle | Current run and coordinated chamber batches.
-local LiftModel=require("avionics.lift_model")
+local LiftModel=require("avionics.flight.lift_model")
 local finite=require("avionics.mathx").finite
 local copyMaps=LiftModel.copyMaps
 local QUADS={"FL","FR","BL","BR"}

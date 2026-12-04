@@ -1,6 +1,6 @@
 -- Section: Lift dynamics | Measured support, vertical drag and response lag.
 local finite=require("avionics.mathx").finite
-local LiftModel=require("avionics.lift_model")
+local LiftModel=require("avionics.flight.lift_model")
 local airPressure=LiftModel.airPressure
 local steamCount=LiftModel.steamCount
 local Dynamics={}

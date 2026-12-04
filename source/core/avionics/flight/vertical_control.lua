@@ -2,7 +2,7 @@
 local Mathx=require("avionics.mathx")
 local PID=require("avionics.pid")
 local Registry=require("avionics.config_registry")
-local LiftModel=require("avionics.lift_model")
+local LiftModel=require("avionics.flight.lift_model")
 local finite,clamp=Mathx.finite,Mathx.clamp
 local airPressure=LiftModel.airPressure
 local configuredProviderStrength=LiftModel.providerStrength

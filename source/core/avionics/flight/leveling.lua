@@ -1,7 +1,7 @@
 -- Section: Leveling | Chamber measurements, trim controllers and bulk allocation.
 local Mathx=require("avionics.mathx")
 local PID=require("avionics.pid")
-local configuredProviderStrength=require("avionics.lift_model").providerStrength
+local configuredProviderStrength=require("avionics.flight.lift_model").providerStrength
 local finite,clamp=Mathx.finite,Mathx.clamp
 local Leveling={manualMinimum=-2,manualMaximum=2}
 local MANUAL_TRIM_MIN,MANUAL_TRIM_MAX=Leveling.manualMinimum,Leveling.manualMaximum
