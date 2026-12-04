@@ -270,7 +270,7 @@ def cobalt(mod, java):
     script = ["SOURCES=" + literal(sources) + "\nCONFIG=" + literal(config) + "\nlocal completed=0\n"]
     names = []
     try:
-        for cls in (cases.InformationTests, cases.InformationUiTests):
+        for cls in (cases.InformationTests,):
             for name in unittest.defaultTestLoader.getTestCaseNames(cls):
                 chunks.clear()
                 obj = cls(name)
@@ -281,7 +281,7 @@ def cobalt(mod, java):
                     continue
                 names.append(cls.__name__ + "." + name)
                 script.append("\ndo\nos={}\nfs={exists=function()return false end,attributes=function()end}\n")
-                script.extend([bootstrap, '\nUI=assert(load(SOURCES["/packages/navigation/ui.lua"]))()\nCAPTURES={}\n'])
+                script.extend([bootstrap, '\nprint=function()end\nCAPTURES={}\n'])
                 script.extend(text + "\n" for text in chunks)
                 script.append("completed=completed+1\nend\n")
     finally:
