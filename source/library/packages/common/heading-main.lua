@@ -208,6 +208,13 @@ local function angle(value)
     if not finiteDisplay(value) then return nil end
     return value % 360
 end
+-- Summary: Wrap the rounded bearing readout at north without changing the tape angle.
+local function formatBearing(value, padded)
+    if value == nil then return "--.-" end
+    local format = padded and "%05.1f" or "%.1f"
+    local readout = string.format(format, value)
+    return readout == "360.0" and string.format(format, 0) or readout
+end
 local function sensorValid(vessel, field)
     if not finiteDisplay(vessel[field]) then return false end
     if type(vessel.validFields) == "table" and vessel.validFields[field] == false then return false end
@@ -559,8 +566,8 @@ local function drawCenter(snapshot, width, height)
     put(surface, 1, 1, anchored and "AMARYLLIS / CENTER / ANCHORED" or "AMARYLLIS / CENTER",
         anchored and "yellow" or "white")
     if stale then put(surface, 1, 1, "CORE UNREACHABLE", "yellow") end
-    local actualHeadingText = heading and string.format("%05.1f", heading) or "--.-"
-    local selectedHeadingText = headingTarget and string.format("%05.1f", headingTarget) or "--.-"
+    local actualHeadingText = formatBearing(heading, true)
+    local selectedHeadingText = formatBearing(headingTarget, true)
     put(surface, math.floor((headingWidth - #actualHeadingText) / 2) + 1, 2,
         actualHeadingText, heading and "white" or "gray")
     local actualAltitudeText = shown(altitude, 1, false)
@@ -631,10 +638,10 @@ local function drawHorizontalHeading(snapshot,width,height)
         if #name>available then name=string.sub(name,1,available-2)..".." end
         put(surface,width-#name+1,1,name,"cyan")
     end
-    local headingText=current and shown(current,1,false) or "HDG --"
+    local headingText=current and formatBearing(current) or "HDG --"
     center(surface,2,headingText,"white")
     local rowTwoRightUsed=false
-    if ap and target and width>=38 then put(surface,1,2,"ROUTE "..shown(target,1,false),"yellow") end
+    if ap and target and width>=38 then put(surface,1,2,"ROUTE "..formatBearing(target),"yellow") end
     -- SEL heading shows the error to the selected heading on the right of row 2.
     if not ap and selected and current and target and width>=38 then
         local readout="HDG "..GLYPH.DELTA.." "..shown(shortestDelta(current,target),1,true)..GLYPH.DEGREE
@@ -672,8 +679,8 @@ local function drawHorizontalHeading(snapshot,width,height)
         if recovering and height>=9 then center(surface,8,"WAITING FOR TELEMETRY","yellow") end
     elseif selected and current and target then
         left=""
-        if height>=7 then center(surface,6,shown(target,1,false),"yellow")
-        elseif height>=6 then center(surface,5,shown(target,1,false),"yellow") end
+        if height>=7 then center(surface,6,formatBearing(target),"yellow")
+        elseif height>=6 then center(surface,5,formatBearing(target),"yellow") end
     end
     -- Animated turn indicator, top row centre (SEL heading and AP): one
     -- arrow stepping across three cells in the turn direction. It steps
@@ -1175,7 +1182,7 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
         return math.floor(baseline + curveDepth * relative * relative + 0.5)
     end
     local above = math.max(15 * small, math.floor(height * 0.20) - 3 * small)
-    Pixel.text(image, middle, above, heading and string.format("%05.1f", heading) or "--.-", 0, headingScale, "center")
+    Pixel.text(image, middle, above, formatBearing(heading, true), 0, headingScale, "center")
     Pixel.triangle(image, middle, baseline - 5 * small, 2 * small, "down", 0)
     for x = left, right do Pixel.rect(image, x, tapeY(x), 1, 1, 7) end
     if heading then
@@ -1209,7 +1216,7 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
                 math.abs(difference) <= 60 and "up" or (difference < 0 and "left" or "right"), commandIndex)
             local halfLabel = 15 * headingScale
             local valueX = math.max(left + halfLabel, math.min(right - halfLabel, x))
-            Pixel.text(image, valueX, markerY + 5 * small, string.format("%05.1f", target), commandIndex, headingScale, "center")
+            Pixel.text(image, valueX, markerY + 5 * small, formatBearing(target, true), commandIndex, headingScale, "center")
         end
     end
     local detailY = height - 20 * small

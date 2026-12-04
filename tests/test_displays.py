@@ -410,11 +410,12 @@ PIXEL.text=function(image,x,y,value,...)
  return original(image,x,y,value,...)
 end
 for _,case in ipairs({{0,'N','000'},{90,'E','090'},{180,'S','180'},{270,'W','270'},
- {359.9,'N','000'},{0.1,'N','000'}})do
+ {359.9,'N','000'},{359.99,'N','000','000.0'},{0.1,'N','000'}})do
  labels={};tape={};SNAP.vessel.heading=case[1];SNAP.targets.heading=case[1]
  assert(PIXEL.frame(SNAP,'center',57,10,342,90))
  assert(tape[case[2]] and not tape[case[3]],'cardinal replaces degree label')
- assert(labels[string.format('%05.1f',case[1])],'precise heading remains numeric')
+ assert(labels[case[4] or string.format('%05.1f',case[1])],'precise heading remains numeric')
+ assert(not labels['360.0'],'rounded heading wraps to zero')
 end
 labels={};SNAP.vessel.heading=30
 PIXEL.frame(SNAP,'center',57,10,342,90)
