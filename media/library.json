@@ -85,9 +85,9 @@
       "path": "/packages/heading/left/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/left/main.lua"
     },
     {
@@ -103,9 +103,9 @@
       "path": "/packages/heading/main/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/main/main.lua"
     },
     {
@@ -121,9 +121,9 @@
       "path": "/packages/heading/right/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/right/main.lua"
     },
     {
@@ -259,7 +259,7 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "f83b5381742706758e9309ebe35658e3dd8e5d26e3bf43c0caff793dfab66731",
+  "libraryId": "8c663c7b919ed986c135cef593fbdccfeb5d94b392af63006d1d73d89aa74787",
   "roles": {
     "chamber_bl": {
       "packageId": "amaryllis.chamber.bl",

@@ -58,9 +58,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "5E20F2A7",
+      "adler32": "8290EEA4",
       "bytes": 9832,
-      "object": "40b393fbb0225dfafc019bef8e8d0f424a230b072134522d1cf32ae5dad223e8",
+      "object": "5bb4327efe42b49237d6b9798f882c4a903b85211f9cdb02626a4780704da256",
       "path": "/installer/library.json"
     },
     {
@@ -160,9 +160,9 @@
       "path": "/packages/heading/left/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/left/main.lua"
     },
     {
@@ -178,9 +178,9 @@
       "path": "/packages/heading/main/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/main/main.lua"
     },
     {
@@ -196,9 +196,9 @@
       "path": "/packages/heading/right/config.json"
     },
     {
-      "adler32": "98AE9D3E",
-      "bytes": 220297,
-      "object": "5cb2e0f07a5f9164b804d444a9dc5a6f9b5bf1210699d59a5cc551c94647f85d",
+      "adler32": "D3D0DB04",
+      "bytes": 220468,
+      "object": "5354825361944d133a4983e7868a54c633acd184cf9f98a6e381c57e11667045",
       "path": "/packages/heading/right/main.lua"
     },
     {
@@ -334,9 +334,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "f83b5381742706758e9309ebe35658e3dd8e5d26e3bf43c0caff793dfab66731",
+  "libraryId": "8c663c7b919ed986c135cef593fbdccfeb5d94b392af63006d1d73d89aa74787",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-b0e0e1f7651e",
+  "releaseId": "amaryllis-dcb7ae913334",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -406,10 +406,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "924b99ddb72c6cd51ce87afc36a4318af089d5d7",
+    "commit": "077fb366b594440f020d801baeabb7df964915f9",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "a55af17e630b45b95c9bde4c27b277991caaa91b46e7bef9789e175c3c1d1b89"
+    "sourceTreeSHA256": "fd3357b0d96eeafc69d4e847366d2d7b3444a4fd16b8b7fcfdd2e8a4634f80e3"
   },
   "state": [
     {
