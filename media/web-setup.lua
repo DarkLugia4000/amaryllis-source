@@ -304,6 +304,7 @@ local function startCoreUpdate(id,release,latest)
         local Setup=readObjectsFrom(assert(load(files["setup.lua"],"=setup.lua","t",_ENV))(),latest.base)
         local nextRelease=Setup.checkRelease(textutils.unserializeJSON(files["release.json"]))
         assert(nextRelease.releaseId==index.releaseId,"Release index and manifest disagree")
+        assert(nextRelease.releaseId==latest.releaseId,"The published release changed; check for updates again")
         local view=Recovery.preparation(id,release.installedLabel,releaseLabel(nextRelease))
         local releaseBytes=0
         for _,data in pairs(files) do releaseBytes=releaseBytes+#data end
@@ -379,7 +380,7 @@ end
 local function coreScreen(Setup,release,id,releaseBase,latest)
     assert(openModems(),"Attach a modem to core: the other computers register over rednet")
     local order=roleOrder(release);local selected=1
-    local notice=latest and ("W: update to "..latest.label) or ""
+    local notice=latest and ((latest.fromLocal and "W: install published " or "W: update to ")..latest.label) or ""
     -- On an installed ship the other computers keep transmitting, and every
     -- message wakes this loop. The screen is drawn only after an event that can
     -- change it, and drawn line by line over the old one, so it holds steady.
@@ -430,7 +431,7 @@ local function coreScreen(Setup,release,id,releaseBase,latest)
         elseif event=="char" and a:lower()=="w" and latest then
             if state.imported~=true then notice="Import assignments before updating core"
             elseif systemsLocked() then notice="STOP SYSTEMS before updating core"
-            elseif confirm("Update core to "..latest.label.."?") then
+            elseif confirm(latest.fromLocal and "Install published build over local core?" or "Update core to "..latest.label.."?") then
                 local _,issue=startCoreUpdate(id,release,latest)
                 local lines=wrap(tostring(issue),term.getSize()-1)
                 lines[#lines+1]="Core keeps its current programs."
@@ -752,8 +753,8 @@ local function updateCommand(Setup,release,id,latest)
     if systemsLocked() then return message("UPDATE NOT STARTED",{"STOP SYSTEMS before updating core."},RED) end
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(3,"Installed  "..release.installedLabel)
-    line(4,"Newest     "..latest.label)
-    if not confirm("Update core to "..latest.label.."?") then return end
+    line(4,(latest.fromLocal and "Published  " or "Newest     ")..latest.label)
+    if not confirm(latest.fromLocal and "Install published build over local core?" or "Update core to "..latest.label.."?") then return end
     local _,issue=startCoreUpdate(id,release,latest)
     local lines=wrap(tostring(issue),term.getSize()-1)
     lines[#lines+1]="Core keeps its current programs."
@@ -794,18 +795,32 @@ local function main()
         -- core's web release after a local update.
         release.installedId=journal.releaseId or release.releaseId
         release.installedLabel=installedLabel(journal,release)
-        -- The loader passes the newest release; offer it when core runs another one.
-        local latest
-        if validBase(base) and base~=source.base then
-            local ok,index=pcall(function() return textutils.unserializeJSON(fetch(base..INDEX)) end)
-            if ok and type(index)=="table" and type(index.releaseId)=="string" and index.releaseId~=release.installedId then
-                latest={base=base,releaseId=index.releaseId,label=index.releaseId}
-                -- The newest release's manifest names its version and source commit.
-                local read,manifest=pcall(function() return textutils.unserializeJSON(fetch(base.."release.json")) end)
-                if read and type(manifest)=="table" and manifest.releaseId==index.releaseId then
-                    latest.label=releaseLabel(manifest)
+        local latest,lookupIssue
+        if validBase(base) then
+            local candidateId=release.releaseId
+            local candidateLabel=releaseLabel(release)
+            if base~=source.base then
+                local ok,index=pcall(function() return textutils.unserializeJSON(fetch(base..INDEX)) end)
+                if ok and type(index)=="table" and index.schemaVersion==1 and type(index.releaseId)=="string" and index.releaseId~="" then
+                    candidateId=index.releaseId
+                    candidateLabel=candidateId
+                    local read,manifest=pcall(function() return textutils.unserializeJSON(fetch(base.."release.json")) end)
+                    if read and type(manifest)=="table" and manifest.releaseId==candidateId then
+                        candidateLabel=releaseLabel(manifest)
+                    end
+                else
+                    candidateId=nil
+                    lookupIssue=ok and "Published release index is invalid." or tostring(index)
                 end
             end
+            -- A local build may need to return to the same web address, or
+            -- already have the new payload while still carrying the old pin.
+            local fromLocal=source.releaseId~=release.installedId
+            if candidateId and (fromLocal or candidateId~=release.installedId) then
+                latest={base=base,releaseId=candidateId,label=candidateLabel,fromLocal=fromLocal}
+            end
+        elseif command=="update" then
+            lookupIssue="Published release address is invalid."
         end
         if fs.exists(RESET_MARKER) then
             line(4,"Resetting installation...")
@@ -813,7 +828,10 @@ local function main()
             Setup.installCore(CORE_MEDIA,release,id)
             fs.delete(RESET_MARKER)
         end
-        if command=="update" then return updateCommand(Setup,release,id,latest) end
+        if command=="update" then
+            if lookupIssue then return message("RELEASE LOOKUP FAILED",wrap(lookupIssue,term.getSize()-1),RED) end
+            return updateCommand(Setup,release,id,latest)
+        end
         return coreScreen(Setup,release,id,source.base,latest)
     end
     screen("AMARYLLIS WEB SETUP | #"..id)
