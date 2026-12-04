@@ -75,25 +75,42 @@ function Learning:rememberHoverOffset(v,phase,target,desiredRatio,actualRatio,no
     local entry=self.hoverOffsets[key]
     if entry then entry.offset=entry.offset*0.7+learned*0.3;entry.samples=math.min(1000,(entry.samples or 1)+1)
     else self.hoverOffsets[key]={offset=learned,samples=1} end
-    if self.hoverSavedAt and now-self.hoverSavedAt<30 then return end
-    self.hoverSavedAt=now
+    if self.hoverWritePending or (self.hoverAttemptAt and now-self.hoverAttemptAt<30) then return end
     local storage=self.hoverStorage
     if type(storage)=="table" and type(storage.writeJson)=="function" then
-        pcall(storage.writeJson,self.hoverPath or "/avionics/data/hover-offset.json",
+        self.hoverAttemptAt=now
+        self.hoverWritePending=true
+        local called,saved=pcall(storage.writeJson,self.hoverPath or "/avionics/data/hover-offset.json",
             {schemaVersion=1,bandBlocks=HOVER_BAND_BLOCKS,bands=self.hoverOffsets},self.hoverDependencies)
+        self.hoverWritePending=false
+        if called and saved then self.hoverSavedAt=now end
     end
 end
 -- Summary: Persist the current leveling bias at the configured save cadence.
 function Learning:rememberLevelBias(trim,now,force)
-    if not trim or not finite(trim.roll) or not finite(trim.pitch) then return end
+    if not trim or not finite(trim.roll) or not finite(trim.pitch) or self.levelWritePending then return end
     local last=self.levelBiasSaved
-    if not force and last and finite(now) and now-last.at<60 then return end
-    if last and math.abs(last.roll-trim.roll)<1 and math.abs(last.pitch-trim.pitch)<1 then return end
-    self.levelBias={roll=trim.roll,pitch=trim.pitch}
-    self.levelBiasSaved={roll=trim.roll,pitch=trim.pitch,at=finite(now) and now or 0}
+    local attemptedAt=self.levelAttemptAt
+    -- A forced save can bypass the normal cadence after success. A failed
+    -- write still waits sixty seconds before retrying.
+    if attemptedAt and finite(now) and now-attemptedAt<60 and
+        (not force or self.levelWriteFailed) then return end
+    if last and not self.levelWriteFailed and math.abs(last.roll-trim.roll)<1 and
+        math.abs(last.pitch-trim.pitch)<1 then return end
+    local roll,pitch=trim.roll,trim.pitch
+    self.levelBias={roll=roll,pitch=pitch}
     local write=self.levelStorage and self.levelStorage.writeJson
+    self.levelAttemptAt=finite(now) and now or 0
     if type(write)=="function" then
-        pcall(write,self.levelPath,{schemaVersion=1,roll=trim.roll,pitch=trim.pitch},self.levelDependencies)
+        self.levelWritePending=true
+        local called,saved=pcall(write,self.levelPath,{schemaVersion=1,roll=roll,pitch=pitch},self.levelDependencies)
+        self.levelWritePending=false
+        self.levelWriteFailed=not (called and saved)
+        if not self.levelWriteFailed then
+            self.levelBiasSaved={roll=roll,pitch=pitch,at=self.levelAttemptAt}
+        end
+    else
+        self.levelWriteFailed=true
     end
 end
 

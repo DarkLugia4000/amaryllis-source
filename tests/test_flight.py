@@ -2169,6 +2169,42 @@ assert(Settings.entries(replacement,second,config)~=second)
         expected=json.loads((project.ROOT/'tests/fixtures/control-stage-baseline.json').read_bytes())['systemsCases']
         self.assertEqual(expected,systems_traces())
 
+    def test_failed_calibration_writes_retry_at_the_existing_cadence(self):
+        lua, _ = support.native_runtime()
+        lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        lua.execute(r'''
+local Learning=require("avionics.flight_learning")
+local state=Learning.new()
+local levelWrites,hoverWrites=0,0
+state:configureLevelMemory({writeJson=function()
+    levelWrites=levelWrites+1
+    if levelWrites==1 then return false,"disk full" end
+    return true
+end})
+local trim={roll=5,pitch=-2}
+state:rememberLevelBias(trim,10)
+assert(state.levelBias.roll==5 and state.levelBiasSaved==nil)
+state:rememberLevelBias(trim,11,true)
+assert(levelWrites==1)
+state:rememberLevelBias(trim,70)
+assert(levelWrites==2 and state.levelBiasSaved.roll==5 and state.levelBiasSaved.at==70)
+state:rememberLevelBias(trim,130)
+assert(levelWrites==2)
+state:configureHoverMemory({writeJson=function()
+    hoverWrites=hoverWrites+1
+    if hoverWrites==1 then error("disk unavailable") end
+    return true
+end})
+local vessel={altitude=200,verticalSpeed=0}
+local pid={g={ki=.1},i=.5}
+local function sample(at) state:rememberHoverOffset(vessel,"READY",200,1,1,at,pid) end
+sample(10);sample(25);sample(26)
+assert(hoverWrites==1 and state.hoverSavedAt==nil)
+assert(math.abs(state:learnedHoverOffset(200)-.05)<1e-10)
+sample(55)
+assert(hoverWrites==2 and state.hoverSavedAt==55)
+''')
+
     def test_existing_control_and_replay_traces_are_preserved(self):
         # Compare the three characterization traces with the golden baseline. Each
         # trace function runs its scenarios once per test process and is shared with
