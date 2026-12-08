@@ -11,7 +11,7 @@
   "pastebin-loader.lua": "f2e44d4c63a477500572ce09d84503f9de690e9f23b007308946fc237007b13a",
   "remote-panel.lua": "9832468a3abb3d0c3d808db5f7d7fd184a7ee07380c2d27a496bbe9749b62c78",
   "runtime-loader.lua": "1594ed67e19c1141c8544945dc69899f0fc558a20f46e0c6506c5cdeed8bfc02",
-  "setup.lua": "a2accde365597ac542c2ad4768aafdc1fe421e50909e21b152aaa995f488b614",
+  "setup.lua": "6cfa182ce556bdba34928ed259f0e8f0b2fc2c9c7eab25c0ee29cc7ac4ea740a",
   "startup.lua": "844651c596c554295b66f1e82cde0a68aeb0850295f8e89abfcb339c57ad88da",
   "update-recovery.lua": "2be55528254a64e9d71f97069680da3071b0f5bccf658fe0941bc0050de9ead2",
   "web-setup.lua": "68302caa6342cd5c08b32c1996e1984014f82ced60a04e5ceb0c4873665d3d2b"

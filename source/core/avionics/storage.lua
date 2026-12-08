@@ -392,7 +392,7 @@ function Storage.validateConfig(config)
         end
         local startupShaping={startup_acceleration_seconds={5,600},startup_braking_lookahead_seconds={5,120},
             ceiling_soft_start_rate={0.0005,0.05},ceiling_rise_rate={0.005,0.1},ceiling_fast_rate={0.02,0.25},
-            climb_trim_boost={1,20},level_damping_gain={0,10},level_lead_seconds={0,60},
+            level_damping_gain={0,10},level_lead_seconds={0,60},
             level_boost_start_blocks={0.05,10},level_boost_max={1,20}}
         for name,bounds in pairs(startupShaping) do
             local value=control[name]
@@ -474,6 +474,7 @@ local STATE_SECTIONS = {
     ["/avionics/data/navigation.json"] = "navigation",
     ["/avionics/data/hover-offset.json"] = "hoverOffset",
     ["/avionics/data/level-bias.json"] = "levelBias",
+    ["/avionics/data/steam-level-bias.json"] = "steamLevelBias",
     ["/avionics/data/sensor-fallback.json"] = "sensorFallback",
     ["/avionics/data/speed-feedforward-v2.json"] = "speedFeedforward",
     ["/avionics/data/systems-intent.json"] = "systemsIntent",
@@ -525,6 +526,12 @@ function Storage.readJson(path, dependencies)
         local records = base == path and state.sections or state.previous
         if object(records[key]) then return records[key] end
         if records[key] ~= nil then return nil, "invalid core state section", "invalid" end
+        -- An installer can supply a fine-steam seed to a core with existing
+        -- vessel state. A learned section, including zero bias, takes priority.
+        if key == "steamLevelBias" and base == path then
+            local fsApi = select(1, api(dependencies))
+            if fsApi.exists(path) then return readDocument(path, dependencies) end
+        end
         return nil, "core state section is missing", "missing"
     end
     if status ~= "missing" then return nil, "core state is " .. status, status end

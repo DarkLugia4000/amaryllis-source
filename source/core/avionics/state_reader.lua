@@ -66,7 +66,7 @@ local function newReader(config)
         inputs={valid=false,raw={},errors={},reason="STATE COCKPIT NOT SAMPLED"},
         vessel={valid=false,reason="STATE VESSEL NOT SAMPLED"},
         independentVesselSources=true,independentAssemblerSources=true,
-        sampling={vessel={},cockpit={},fallback={},assembly={},assembler={},pressure={},discovery={}}},{__index=IO})
+        sampling={vessel={},cockpit={},fallback={},assembly={},assembler={},pressure={},discovery={},power={}}},{__index=IO})
     return r
 end
 local INPUT_LABELS={left_press="Left pedal press",left_lift="Left pedal pull",
@@ -280,6 +280,7 @@ workers.jobs.cockpit=job("cockpit",sampleCockpit,5,.2)
 workers.jobs.fallback=job("fallback",function(r) return r:sampleFallback(now()) end,4,.5)
 workers.jobs.assembly=job("assembly",function(r) return r:sampleAssembly() end,6,2)
 workers.jobs.assembler=job("assembler",function(r) return Sources.sampleAssembler(r) end,6,2)
+workers.jobs.power=job("power",function(r) r:samplePropulsionPower() end,2,1)
 workers.jobs.pressure=job("pressure",function(r) if pressureY then return r:airPressureAtWorldY(pressureY) end end,5,.5)
 workers.jobs.discovery=job("discovery",function(r)
     if scanRequested then r:scanHardware();scanRequested=false end
@@ -292,7 +293,7 @@ if rawget(_G,"__AMARYLLIS_STATE_TEST") then return {newReader=newReader,context=
     readOnlyPeripheral=readOnlyPeripheral,cockpitLines=cockpitLines,sampleCockpit=sampleCockpit} end
 print("ama-state #"..cfg.computerId.." read-only sensor module; waiting for wired core #"..cfg.app_core_id)
 if shell and shell.openTab and multishell then
-    for _,name in ipairs({"cockpit","vessel","fallback","assembly","assembler","pressure","discovery"}) do
+    for _,name in ipairs({"cockpit","vessel","fallback","assembly","assembler","pressure","discovery","power"}) do
         local ok,tab=pcall(shell.openTab,"/avionics/state_reader.lua","worker",name,owner)
         assert(ok and type(tab)=="number","STATE READER WORKER FAILED: "..name)
         pcall(multishell.setTitle,tab,name.." reader")
@@ -307,6 +308,6 @@ else
         if cockpitTiming then cockpitTiming:pulseWorker(os,function()return os.__amaryllisStateWorkers==workers end) end
         while os.__amaryllisStateWorkers==workers do os.pullEventRaw() end
     end}
-    for _,name in ipairs({"vessel","fallback","assembly","assembler","pressure","discovery"}) do tasks[#tasks+1]=workers.jobs[name] end
+    for _,name in ipairs({"vessel","fallback","assembly","assembler","pressure","discovery","power"}) do tasks[#tasks+1]=workers.jobs[name] end
     parallel.waitForAny(table.unpack(tasks))
 end

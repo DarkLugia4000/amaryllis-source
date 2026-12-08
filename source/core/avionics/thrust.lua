@@ -1828,6 +1828,13 @@ end
 
 -- Section: Endpoint context | Configuration, discovery and command identity.
 -- Summary: Validate the live input and vessel context before propulsion commands.
+-- Summary: Return the propulsion interlock reason when the comparator confirms power is off.
+function Thrust.powerBlockReason(io,now)
+    if type(io.propulsionPowerStatus)~="function" then return nil end
+    local power=io:propulsionPowerStatus(now)
+    if power and power.state=="OFF" then return "NO PROPULSION POWER" end
+end
+
 local function commandGate(io,now)
     if type(io.routeAllowed)=="function" then
         local allowed,why=io:routeAllowed()
@@ -1843,6 +1850,8 @@ end
 -- Section: Readbacks | Timestamped physical observations and status.
 -- Summary: Check configuration, input and controller readiness for propulsion engagement.
 function Thrust:activationReady(io,now,controls)
+    local powerReason=Thrust.powerBlockReason(io,now)
+    if powerReason then return false,powerReason end
     local open,why=commandGate(io,now)
     if not open then return false,why end
     if not controls or type(controls.usable)~="function" then return false,"COCKPIT CONTROLS UNAVAILABLE" end
@@ -1874,13 +1883,18 @@ end
 -- Summary: Apply the accepted propulsion-enabled state, saved to config.json, and its control handover.
 function Thrust:setEnabled(io,now,controls,enabled,storage,dependencies,reason)
     if enabled then
+        local powerReason=Thrust.powerBlockReason(io,now)
+        if powerReason then return false,powerReason end
         -- Propulsion stays off until START SYSTEMS reaches READY (io.systemsReady).
         if io.systemsReady~=true then return false,"START SYSTEMS NOT READY" end
         local ready,why=self:activationReady(io,now,controls)
         if not ready then return false,why end
     end
     if not enabled then self:stop(io,reason or "PROPULSION DISABLED BY OPERATOR") end
-    if not storage then return false,"CONFIGURATION STORAGE UNAVAILABLE" end
+    if not storage then
+        if not enabled then self.config.thrust.enabled=false end
+        return false,"CONFIGURATION STORAGE UNAVAILABLE"
+    end
     local candidate=copy(io.config);candidate.thrust.enabled=enabled==true
     local ok,reason=storage.validateConfig(candidate)
     if ok then
@@ -2139,6 +2153,8 @@ end
 -- Summary: Validate and transmit the current drive target maps.
 function Thrust:send(io,now,targets)
     local generation=self.commandGeneration or 0
+    local powerReason=Thrust.powerBlockReason(io,now)
+    if powerReason then return false,powerReason end
     local gateOpen,gateReason=commandGate(io,now)
     if not gateOpen then return false,gateReason end
     if not io.rednet or type(io.rednet.send)~="function" then
@@ -2280,6 +2296,8 @@ function Thrust:update(io,now,controls,sideDemand)
     if environment and finite(environment.airPressure) and environment.airPressure>0 then self.airPressure=environment.airPressure end
     if not (io.vessel or {}).positionUnavailable then self.positionPauseHeading=nil;self.positionPauseUuid=nil end
     if not finite(now) then return false,"INVALID CLOCK" end
+    local powerReason=Thrust.powerBlockReason(io,now)
+    if powerReason then self:stop(io,powerReason);return false,powerReason end
     if io.autopilot and io.autopilot.active then
         local effective,why=io.autopilot:update(io,now,controls)
         if effective then self.routeHold={controls=effective,at=now}

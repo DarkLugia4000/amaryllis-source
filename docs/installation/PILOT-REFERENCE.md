@@ -18,7 +18,7 @@ Ordinary SEL 0 coasts below the configured threshold, shipped as 2 b/s. A new mo
 
 ## AP, anchor and recovery
 
-AP acquires heading, captures the route with laterals, accelerates, follows the route and hands arrival to the destination anchor. Anchor retains its point and damps position/velocity according to its active stage. Pilot heading and throttle selectors remain selected through AP/anchor handovers.
+AP aligns the vessel, follows the leg with look-ahead steering, and hands arrival to the destination anchor. The anchor retains the X/Z point and damps horizontal motion. For phases, waypoint controls, cruise altitude and handover behavior, see the [autopilot reference](../AUTOPILOT.md).
 
 A watchdog warning means control error has not made the expected progress. Read the issue details and current telemetry before changing a selection. State failover uses available peripheral measurements while reader verification continues. Read current issues from the navigator warning or Settings. Missing absolute position can suspend position guidance while other valid control data remains available.
 

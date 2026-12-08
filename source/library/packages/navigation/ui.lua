@@ -37,10 +37,11 @@ end
 -- INFLATION, CAPTURING PITCH ZERO, ACQUIRING SEL ALT) until core captures the
 -- hover baseline and reports phase READY. Reads systemsStartup.displayPhase;
 -- core also reports READY there during MAIN_LIFT after the pilot changes the
--- selected altitude, which this names ACQUIRING SEL ALT. A systems restart
--- (phase RESTARTING) and stopped systems return nil.
+-- selected altitude, which this names ACQUIRING SEL ALT.
 local function launchStep(system)
-    if system.active~=true or system.phase=='READY' or system.phase=='RESTARTING' then return nil end
+    local phase=system.phase
+    if system.active~=true or (phase~='PROBING' and phase~='VERIFYING' and
+        phase~='VENT_IGNITION' and phase~='MAIN_LIFT' and phase~='LAUNCH') then return nil end
     local step=system.displayPhase
     if step==nil or step=='READY' then
         step=system.phase=='MAIN_LIFT' and 'ACQUIRING SEL ALT' or system.phase or 'STARTING'
@@ -80,11 +81,13 @@ local function issue(r,s)
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
     if systems.active~=true then return '','green',true end
+    if systems.phase=='SUSPENDED' then return 'LIFT TELEMETRY RECOVERY','yellow',true end
     local step=launchStep(systems)
     if step then return 'LAUNCH PHASE: '..step,'yellow',true end
     if systems.phase=='RESTARTING' then return 'SYSTEMS RESTARTING','yellow',true end
     local thrust=(s.settings or {}).thrust or {}
-    if thrust.enabled==false and thrust.enableAvailable==false and thrust.enableReason then
+    if thrust.enabled==false and thrust.enableAvailable==false and thrust.enableReason and
+        thrust.enableReason~='NO PROPULSION POWER' then
         return 'PROPULSION: '..thrust.enableReason,'yellow'
     end
     return 'SYSTEMS NORMAL','green',true
@@ -165,6 +168,7 @@ function UI:header(f,s)
     elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ALIGN');tone='purple'
     elseif (s.emergencyLift or {}).latched then status='KILL ARMED';tone='red'
     elseif system.active and system.phase=='READY' then status='SYSTEMS ONLINE';tone='green'
+    elseif system.active and system.phase=='SUSPENDED' then status='LIFT RECOVERY';tone='yellow'
     elseif launchStep(system) then status='SYS LAUNCHING';tone='yellow'
     elseif system.active then status='SYS '..tostring(system.displayPhase or system.phase or 'STARTING');tone='yellow'
     else status='SYSTEMS OFF';tone='gray' end
@@ -200,6 +204,16 @@ end
 -- Summary: Colour chamber readiness and commanded activity consistently.
 local function chamberTone(state)
     return state=='FAULT' and 'red' or state=='RDY' and 'green' or state=='OFFLINE' and 'gray' or 'yellow'
+end
+
+-- Summary: Display the comparator's power indication using only fresh core status.
+local function propulsionPower(s)
+    local power = s.propulsionPower
+    if live(s) and power then
+        if power.state == "ON" then return "PROP POWER ON", "green" end
+        if power.state == "OFF" then return "PROP POWER OFF", "gray" end
+    end
+    return "PROP POWER --", "yellow"
 end
 -- Summary: Resolve a chamber's validated gas total, target and measured lift.
 -- Sums provider targets; reads representative balloon inventory in m3 and lift, plus link and control states.
@@ -325,11 +339,15 @@ function UI:flight(f,s,now)
     local trend,tone=self:speedTrend(s)
     f:text(5,91,'B/S','gray');f:text(35,91,trend,tone);f:text(108,59,'MAIN ENGINES','cyan')
     local thrust=s.thrust or {};local requested=thrust.requested or {}
+    local powerOff=live(s) and s.propulsionPower and s.propulsionPower.state=='OFF'
     for i,side in ipairs({'left','right'}) do
         local x=108+(i-1)*40
         local tone=self:engineTone(s,side)
+        if powerOff and tone=='white' then tone='gray' end
         self:propeller(f,x+10,78,side,rpm(s,side),now,8,tone)
-        f:text(x,92,(i==1 and 'L ' or 'R ')..number(live(s) and requested['primary-'..side] and requested['primary-'..side]*100,0),tone,1,45)
+        if not powerOff then
+            f:text(x,92,(i==1 and 'L ' or 'R ')..number(live(s) and requested['primary-'..side] and requested['primary-'..side]*100,0),tone,1,45)
+        end
     end
     f:line(3,105,178,105);f:text(5,113,'HEADING CONTROL','cyan')
     local hc=thrust.headingControl or {};f:text(5,127,live(s) and (hc.state or hc.reason or '--') or 'UNAVAILABLE','white',1,174)
@@ -391,14 +409,18 @@ function UI:ship(f,s,now)
             self:button(f,x,y,157,15,(delta<0 and 'STERN UP ' or 'BOW UP ')..number(delta,1,true),{type='manual_trim_adjust',delta=delta},s,
                 available and candidate>=(t.manualTrimMinimum or -2) and candidate<=(t.manualTrimMaximum or 2))
         end
-        f:text(5,155,'LEARNED ROLL '..number(t.coarseSteamTrimRoll,2,true),'gray')
-        f:text(184,155,'PITCH '..number(t.coarseSteamTrimPitch,2,true),'gray')
+        f:text(5,151,(t.steamTrimGasPerChamber and 'TRIM M3/CH   ROLL ' or 'COARSE TRIM  ROLL ')..number(t.coarseSteamTrimRoll,2,true),'white')
+        f:text(184,151,'PITCH '..number(t.coarseSteamTrimPitch,2,true),'white')
+        f:text(5,163,(t.steamTrimGasPerChamber and 'SAVED M3/CH  ROLL ' or 'SAVED BIAS   ROLL ')..number(t.savedLevelRoll,2,true),'gray')
+        f:text(184,163,'PITCH '..number(t.savedLevelPitch,2,true),'gray')
         self:button(f,5,175,159,15,'RESET BIAS TO ZERO',{type='manual_trim_reset'},s,available)
         self:button(f,178,175,157,15,'RESET LEVELING',localAction('level_review'),s,true)
         return
     else
         local t=s.thrust or {};local requested=t.requested or {}
         f:text(5,50,'MAIN ENGINES','cyan')
+        local powerText,powerTone=propulsionPower(s)
+        f:text(178,50,powerText,powerTone)
         for i,side in ipairs({'left','right'}) do
             local x=i==1 and 5 or 178;local value=rpm(s,side)
             local tone,state=self:engineTone(s,side)
@@ -1157,10 +1179,16 @@ function UI:settings(f,s)
         end
         if sub=='PROPULSION' then
             local t=(s.settings or {}).thrust or {}
-            self:button(f,5,48,330,17,t.enabled and 'DISABLE PROPULSION' or 'ENABLE PROPULSION',{type=t.enabled and 'propulsion_disable' or 'propulsion_enable'},s,t.enabled or t.enableAvailable)
+            local powerOff=live(s) and (s.propulsionPower or {}).state=='OFF'
+            if powerOff then
+                f:rect(5,48,330,17,'red',true)
+                f:center(5,53,330,'NO PROPULSION POWER','red')
+            else
+                self:button(f,5,48,330,17,t.enabled and 'DISABLE PROPULSION' or 'ENABLE PROPULSION',{type=t.enabled and 'propulsion_disable' or 'propulsion_enable'},s,t.enabled or t.enableAvailable)
+            end
             f:button(5,69,159,17,'PID GAINS',localAction('settings',{view='PROP PID'}),true)
             f:button(178,69,157,17,'LIMITS',localAction('settings',{view='PROP LIMITS'}),true)
-            if not t.enabled and not t.enableAvailable then
+            if not powerOff and not t.enabled and not t.enableAvailable then
                 f:text(5,158,'PROPULSION: '..tostring(t.enableReason or 'UNAVAILABLE'),'yellow',1,330)
             end
         end
@@ -1202,7 +1230,8 @@ end
 -- Reads current systems and kill state to return the four dropdown actions with availability.
 function UI:systemItems(s)
     local sys=s.systemsStartup or {};local restart=s.systemsRestart or {};local kill=s.emergencyLift or {}
-    return {{label='START SYSTEMS',action={type='start_systems'},enabled=sys.available==true and not sys.active and not kill.latched},
+    local powerOff=live(s) and (s.propulsionPower or {}).state=='OFF'
+    return {{label='START SYSTEMS',action={type='start_systems'},enabled=sys.available==true and not sys.active and not kill.latched and not powerOff},
         {label='STOP SYSTEMS',action={type='systems_stop'},enabled=sys.active or sys.phase=='ABORTED' or (s.altitudeControl or {}).enabled},
         {label='RESTART SYSTEMS',action={type='restart_systems'},enabled=restart.available==true and not kill.latched},
         {label=kill.latched and 'DISARM KILL' or 'KILL LIFT',action=kill.latched and {type='disarm_lift_kill'} or localAction('kill_review'),
@@ -1247,8 +1276,7 @@ function UI:review(f,s,now)
             {'It will not appear in saved destinations.','white'}}
         confirm={type='ap_route_new',routeOnly=true};cancel=localAction('close_review')
     else
-        title='RESET LEVELING';lines={{'LEARNED ROLL '..number((s.trimControl or {}).coarseSteamTrimRoll,2,true),'white'},
-            {'LEARNED PITCH '..number((s.trimControl or {}).coarseSteamTrimPitch,2,true),'white'}}
+        title='RESET LEVELING TO ZERO';lines={}
         confirm={type='level_reset'};cancel=localAction('close_review')
     end
     f:center(5,58,332,title,danger and 'red' or 'cyan')

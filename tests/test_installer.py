@@ -731,6 +731,9 @@ _SOURCE2 = Path(_TEMP.name) / "newer"
 import shutil as _shutil
 _shutil.copytree(ROOT / "source", _SOURCE2 / "source")
 _shutil.copy2(ROOT / "VERSION", _SOURCE2 / "VERSION")
+_STEAM_SEED = {"schemaVersion": 1, "roll": 12, "pitch": -6}
+(_SOURCE2 / "source/calibration/avionics/data/steam-level-bias.json").write_text(
+    json.dumps(_STEAM_SEED), encoding="utf-8")
 for _name in ("mathx.lua", "state_update.lua"):
     _path = _SOURCE2 / "source/core/avionics" / _name
     _path.write_bytes(_path.read_bytes() + b"-- newer release\n")
@@ -981,6 +984,10 @@ class WebSetupTests(unittest.TestCase):
         self.assertEqual((journal["role"], journal["id"], journal["pending"]), ("core", 0, False))
         self.assertEqual(core.json("/installer/web/source.json")["base"], BASE)
         self.assertIn("/avionics/main.lua", core.files)
+        path = "/avionics/data/hover-offset.json"
+        expected = json.loads((ROOT / "source/calibration" / path.lstrip("/")).read_bytes())
+        self.assertEqual(core.json(path), expected)
+        self.assertNotIn("/avionics/data/level-bias.json", core.files)
         # The web-only pixel install screen comes with a web install.
         pixels = (HOME / "assets/install-pixels.lua").read_text(encoding="utf-8")
         self.assertEqual(core.files["/installer/progress_pixels.lua"], pixels)
@@ -988,6 +995,12 @@ class WebSetupTests(unittest.TestCase):
         self.assertTrue(all(r.startswith(BASE) for r in core.requests))
         self.assertIn("/installer/web/web-setup.lua", core.files["/startup.lua"], "core boots into registration until import")
         self.assertIn("/installer/web/core-startup.lua", core.files)
+
+    def test_web_setup_installs_fine_steam_calibration_when_published(self):
+        core = Computer({}, 0, base=BASE2).key("one", "y")
+        self.assertIn("1/16 registered", core.text())
+        self.assertEqual(core.json("/avionics/data/steam-level-bias.json"), _STEAM_SEED)
+        self.assertNotIn("/avionics/data/level-bias.json", core.files)
 
     def test_core_screen_holds_steady_while_the_ship_transmits(self):
         _, core = self.core()

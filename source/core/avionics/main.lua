@@ -560,7 +560,7 @@ local motionWarnings=require("avionics.motion_warnings").new({config=config.moti
 io.motionWarnings=motionWarnings
 io.runtimeMetrics=metrics
 io.debugRecorder=debugRecorder
-io.sampling={vessel={},cockpit={},assembly={},fallback={},assembler={}}
+io.sampling={vessel={},cockpit={},assembly={},fallback={},assembler={},power={}}
 io.independentVesselSources=true
 io.independentAssemblerSources=true
 local samplingContext
@@ -598,6 +598,10 @@ local function assemblerDataSample()
     -- Allow main-thread replies to complete independently of the fast backup
     -- batch. Values commit individually and retain their actual receipt times.
     sampler("assembler",function() return require("avionics.vessel_sources").sampleAssembler(io) end,6,2)
+end
+-- Summary: Read propulsion power on its own schedule so a timeout cannot delay cockpit samples.
+local function propulsionPowerSample()
+    sampler("power",function() io:samplePropulsionPower() end,2,1)
 end
 local function stateSample() return io.stateLink:run(io) end
 local lastCockpitInput,lastCockpitService
@@ -914,8 +918,9 @@ local function newDebugContext()
 end
 local debugContext=newDebugContext()
 if shell and type(shell.openTab)=="function" and multishell then
-    local jobs={vessel=sample,cockpit=cockpitSample,assembly=assemblySample,fallback=fallbackSample,assembler=assemblerDataSample}
-    local names={"cockpit","vessel","assembly","fallback","assembler"}
+    local jobs={vessel=sample,cockpit=cockpitSample,assembly=assemblySample,
+        fallback=fallbackSample,assembler=assemblerDataSample,power=propulsionPowerSample}
+    local names={"cockpit","vessel","assembly","fallback","assembler","power"}
     if io.stateLink then jobs={state=stateSample};names={"state"};io.sampling.state={} end
     samplingContext={owner=io.session,jobs=jobs}
     RuntimeState.set("__amaryllisSamplingContext", samplingContext)
@@ -948,8 +953,8 @@ if shell and type(shell.openTab)=="function" and multishell then
                 end
                 sample()
             end,cockpit=cockpitSample,assembly=assemblySample,
-            fallback=fallbackSample,assembler=assemblerDataSample}
-        local localNames={"cockpit","vessel","assembly","fallback","assembler"}
+            fallback=fallbackSample,assembler=assemblerDataSample,power=propulsionPowerSample}
+        local localNames={"cockpit","vessel","assembly","fallback","assembler","power"}
         local bootAt=io:nowSeconds()
         local generation=0
         local failover={active=false}
@@ -1073,7 +1078,8 @@ if shell and type(shell.openTab)=="function" and multishell then
     runtime()
 else
     if io.stateLink then parallel.waitForAny(runtime,stateSample,debugContext.run,propulsionContext.run)
-    else parallel.waitForAny(runtime, sample, cockpitSample, assemblySample, fallbackSample, assemblerDataSample, debugContext.run, propulsionContext.run,
+    else parallel.waitForAny(runtime, sample, cockpitSample, assemblySample, fallbackSample, assemblerDataSample,
+        propulsionPowerSample, debugContext.run, propulsionContext.run,
         function()
             if cockpitTiming then cockpitTiming:pulseWorker(os) end
             while true do os.pullEventRaw() end

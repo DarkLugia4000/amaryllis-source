@@ -338,8 +338,8 @@ function Recovery.complete(flight,io,s,now,actualMaps,actualCoarseTrimApplied)
     if suspendedFor>0 then
         if finite(s.startedAt) then s.startedAt=s.startedAt+suspendedFor end
         if finite(s.phaseStartedAt) then s.phaseStartedAt=s.phaseStartedAt+suspendedFor end
-        if finite(s.launchStartedAt) and not s.launchComplete then s.launchStartedAt=s.launchStartedAt+suspendedFor end
     end
+    s.launchLevelSince=nil;s.launchLevelSampleAt=nil
     local vessel=io and io.vessel or {}
     if flight.vertical then
         reanchor(flight.vertical.outer,vessel.altitude)

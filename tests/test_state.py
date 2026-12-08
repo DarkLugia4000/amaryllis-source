@@ -83,6 +83,17 @@ disk={getMountPath=function() return MOUNT end,getID=function() return 9 end}
 """
 
 CASES = {
+ 'steam_seed_is_used_only_when_no_bias_has_been_learned': r"""
+reset()
+local storage=Modules.Storage
+local steam='/avionics/data/steam-level-bias.json'
+assert(storage.writeJson('/avionics/data/level-bias.json',{schemaVersion=1,roll=98,pitch=99}))
+assert(storage.readJson(steam)==nil)
+FILES[steam]=textutils.serializeJSON({schemaVersion=1,roll=12,pitch=-6})
+assert(storage.readJson(steam).pitch==-6)
+assert(storage.writeJson(steam,{schemaVersion=1,roll=0,pitch=0}))
+assert(storage.readJson(steam).pitch==0)
+""",
  'debug_recording_choice_is_a_vessel_state_section': r"""
 reset()
 local s=Modules.Storage
@@ -871,6 +882,7 @@ class PropulsionStartGateTests(unittest.TestCase):
     def test_enable_waits_for_systems_ready(self):
         lua, _ = support.native_runtime()
         lua.execute("Thrust={}\nlocal function copy(v) if type(v)~='table' then return v end local r={} for k,x in pairs(v) do r[k]=copy(x) end return r end\n"
+                    + self.extract(self.thrust, "Thrust.powerBlockReason")
                     + self.extract(self.thrust, "Thrust:setEnabled") + r"""
 local t={config={thrust={enabled=false}},stopped=nil}
 function t:activationReady() return true end

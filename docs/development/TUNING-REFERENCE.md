@@ -35,11 +35,10 @@ altitude_ceiling must be above minimum_world_y. Startup speed and hard guard are
 | `ceiling_fast_rate` | 0.08 | required | fraction per second | [0.02, 0.25] (config validation) | Vent fast rate (fraction/s) | configured value |
 | `ceiling_rise_rate` | 0.02 | required | fraction per second | [0.005, 0.1] (config validation) | Vent rise rate (fraction/s) | configured value |
 | `ceiling_soft_start_rate` | 0.005 | required | fraction per second | [0.0005, 0.05] (config validation) | Vent soft-start rate (fraction/s) | configured value |
-| `climb_trim_boost` | 2 | 1 | multiplier | [1, 20] (config validation) | Leveling boost while building lift (x) | configured value |
 | `enabled` | true | required |  | boolean (config validation) | Enable altitude control | configured value |
 | `hover_capture_seconds` | 5 | 5 | seconds | [1, 60] (config validation) | Hover capture and control-response horizon | configured value |
 | `hover_max_vertical_speed` | 0.2 | 0.2 | b/s | [0.01, 0.5] (config validation) | Maximum vertical speed for hover capture | configured value |
-| `launch_settle_seconds` | 10 | required | seconds | [0, 60] integer (config validation) | Startup settling interval | configured value |
+| `launch_settle_seconds` | 10 | required | seconds | [0, 60] integer (config validation) | Stable airborne pitch dwell before acquiring selected altitude | configured value |
 | `level_boost_max` | 10 | 10 | multiplier | [1, 20] (config validation) | Large-tilt boost maximum (x) | configured value |
 | `level_boost_start_blocks` | 0.5 | 0.5 | blocks | [0.05, 10] (config validation) | Large-tilt boost start (blocks) | configured value |
 | `level_damping_gain` | 3 | 1 | multiplier | [0, 10] (config validation) | Leveling damping (x) | configured value |
@@ -131,7 +130,6 @@ A fallback applies only when the setting is absent. For a required setting, conf
 
 | Setting | Shipped | Fallback | Reachable |
 | --- | --- | --- | --- |
-| `altitude_control.climb_trim_boost` | 2 | 1 | yes, when the setting is removed |
 | `altitude_control.level_damping_gain` | 3 | 1 | yes, when the setting is removed |
 | `altitude_control.max_vertical_speed` | 5 | 1 | no: required setting |
 | `altitude_control.trim_ceiling_per_block` | 5 | 0 | no: required setting |

@@ -63,6 +63,8 @@ local INPUT_ORDER = {
     "left_press", "left_lift", "right_press", "right_lift", "prop_forward",
     "prop_reverse", "ap_disconnect", "altitude_up", "altitude_down",
 }
+local PROPULSION_POWER_FREQUENCY = { "create:stressometer", "dndecor:industrial_plating_block" }
+local PROPULSION_POWER_STALE_SECONDS = 3
 
 local finite = Mathx.finite
 
@@ -499,6 +501,7 @@ end
 function IO:invalidateBridge(reason)
     self.bridge=nil;self.bridgeName=nil
     self.bridgeGeneration=(self.bridgeGeneration or 0)+1
+    self.propulsionPowerReading=nil
     self.inputs={valid=false,at=self:nowSeconds(),raw={},errors={bridge=reason},reason=reason}
 end
 -- Summary: Discover configured sensor, monitor and modem interfaces and record their bindings.
@@ -703,6 +706,30 @@ function IO:readInputs(now)
         self.inputs=candidate
     end
     return candidate
+end
+
+-- Summary: Sample the propulsion stressometer comparator independently of cockpit controls.
+function IO:samplePropulsionPower()
+    local bridge, generation = self.bridge, self.bridgeGeneration
+    if not bridge then return end
+    local ok, level = pcall(bridge.getLinkSignal, table.unpack(PROPULSION_POWER_FREQUENCY))
+    if self.bridge ~= bridge or self.bridgeGeneration ~= generation then return end
+    if ok and integer(level, 0, 15) then
+        self.propulsionPowerReading = { at = self:nowSeconds(), level = level }
+    else
+        self.propulsionPowerReading = nil
+    end
+end
+
+-- Summary: Publish the newest fresh propulsion comparator level and inferred power state.
+function IO:propulsionPowerStatus(now)
+    local reading = self.propulsionPowerReading
+    local wired = self.statePropulsionPowerReading
+    if wired and (not reading or wired.at >= reading.at) then reading = wired end
+    if reading and now >= reading.at and now - reading.at <= PROPULSION_POWER_STALE_SECONDS then
+        return { state = reading.level > 0 and "ON" or "OFF", level = reading.level }
+    end
+    return { state = "UNKNOWN" }
 end
 
 -- Maintenance shares the command sequence/session boundary. Only core can
@@ -2354,7 +2381,7 @@ function IO:buildSnapshot(now, page)
     if not inputs.valid then inputReason=inputs.reason or "COCKPIT INPUT READ FAILED"
     elseif not inputsFresh then inputReason="COCKPIT INPUTS STALE" end
     local readers={}
-    for _,name in ipairs({"vessel","cockpit","assembly","fallback","assembler"}) do
+    for _,name in ipairs({"vessel","cockpit","assembly","fallback","assembler","power"}) do
         local sample=(self.sampling or {})[name]
         if sample then
             readers[name]={phase=sample.phase,stage=sample.stage,failures=sample.failures,
@@ -2373,6 +2400,7 @@ function IO:buildSnapshot(now, page)
             verified=self.identityReady==true,reason=self.identityReason},
         roleHealth={},
         thrust = self.thrust and self.thrust:snapshot(now) or nil,
+        propulsionPower = self:propulsionPowerStatus(now),
         subsystems = self:buildSubsystems(now),
         vessel = {
             valid = vesselFresh,

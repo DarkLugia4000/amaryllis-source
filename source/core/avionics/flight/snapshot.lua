@@ -53,15 +53,20 @@ function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
     if run then
         local s=run
         local displayPhase=s.phase
-        if s.phase=="READY" then displayPhase="READY"
+        if s.telemetryRecovery or snapshot.systemsStartup.phase=="SUSPENDED" then
+            snapshot.systemsStartup.phase="SUSPENDED"
+            displayPhase="SUSPENDED"
+        elseif s.phase=="READY" then displayPhase="READY"
         elseif s.phase=="VENT_IGNITION" then displayPhase="OPENING STEAM VENTS"
         elseif s.phase=="MAIN_LIFT" then
-            if view.acquisitionEnded or s.airborneStart then displayPhase="READY"
+            if s.launchLevelTarget then
+                displayPhase=s.launchAirborne and "CAPTURING PITCH ZERO" or "STATIC INFLATION"
+            elseif view.acquisitionEnded or s.airborneStart then displayPhase="READY"
             else displayPhase=s.launchMotionVerified and "ACQUIRING SEL ALT" or "STATIC INFLATION" end
         end
         snapshot.systemsStartup.displayPhase=displayPhase
         snapshot.systemsStartup.target=run.target
-        snapshot.systemsStartup.pidActive=(run.phase=="MAIN_LIFT" or
+        snapshot.systemsStartup.pidActive=displayPhase~="SUSPENDED" and (run.phase=="MAIN_LIFT" or
             run.phase=="READY") and run.acquisitionPidActive==true
         snapshot.systemsStartup.initialGasTarget=clone(run.initialGasTarget)
         snapshot.systemsStartup.acquisitionStallRecovery=s.acquisitionStallRecovery==true
@@ -72,14 +77,14 @@ function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
         snapshot.systemsStartup.feedForwardReason=s.feedForwardReason
         snapshot.systemsStartup.speedLimiter=s.speedLimiter
         snapshot.systemsStartup.ackWaitSeconds=s.lastAckWaitSeconds
-        if s.launchStartedAt and not s.launchComplete and not s.telemetryRecovery then
-            local launchNow=finite(now) and now or (finite(snapshot.updatedAt) and snapshot.updatedAt or s.launchStartedAt)
+        if s.phase=="MAIN_LIFT" and s.launchLevelTarget and s.launchAirborne and displayPhase~="SUSPENDED" then
             snapshot.systemsStartup.phase="LAUNCH"
-            snapshot.systemsStartup.displayPhase="CAPTURING PITCH ZERO"
-            snapshot.systemsStartup.launchRemainingSeconds=math.max(0,
-                (s.launchDurationSeconds or 0)-(launchNow-s.launchStartedAt))
-            snapshot.systemsStartup.reason="LAUNCH SETTLING / PID PAUSED"
-            snapshot.systemsStartup.pidActive=false
+            snapshot.systemsStartup.reason="LEVELING AT LAUNCH ALTITUDE"
+            if s.launchLevelSince then
+                local launchNow=finite(now) and now or (finite(snapshot.updatedAt) and snapshot.updatedAt or s.launchLevelSince)
+                snapshot.systemsStartup.launchRemainingSeconds=math.max(0,
+                    (s.launchDurationSeconds or 0)-(launchNow-s.launchLevelSince))
+            end
         end
     else
         snapshot.systemsStartup.pidActive=false

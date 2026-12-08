@@ -749,23 +749,25 @@ class WindowsBuilderTests(unittest.TestCase):
         self.assertFalse(portable["commissioning"]["enabled"])
         self.assertTrue(portable["hardware"]["discover"])
         self.assertFalse(any("/data/" in p or "/tests/" in p for p in result["payload"]))
-        self.assertEqual(set(result["calibration"]), set(windows_builder.LEARNING.values()))
+        self.assertEqual(set(result["calibration"]), {windows_builder.LEARNING["hover"]})
 
     def test_partial_learning_can_be_explicitly_excluded(self):
-        (self.calibration / "avionics/data/level-bias.json").unlink()
-        with self.assertRaisesRegex(windows_builder.BuildError, "Only one learning"):
-            windows_builder.collect_project(self.project)
+        path = self.calibration / "avionics/data/level-bias.json"
+        self.write_json(path, {"schemaVersion": 1, "roll": 1, "pitch": 2})
+        result = windows_builder.collect_project(self.project)
+        self.assertEqual(set(result["calibration"]), {windows_builder.LEARNING["hover"]})
+        self.assertNotIn("/avionics/data/level-bias.json", result["calibration"])
         self.assertEqual(windows_builder.collect_project(self.project, False)["calibration"], {})
 
     def test_no_learning_is_supported(self):
         for path in windows_builder.LEARNING.values():
-            (self.calibration / path.lstrip("/")).unlink()
+            (self.calibration / path.lstrip("/")).unlink(missing_ok=True)
         result = windows_builder.collect_project(self.project)
         self.assertEqual(result["calibration"], {})
         self.assertIn("No saved", result["notes"][0])
 
     def test_invalid_learning_fails_with_actionable_error(self):
-        level = self.read_json(self.calibration / "avionics/data/level-bias.json")
+        level = {"schemaVersion": 1, "roll": 0, "pitch": 0}
         hover = self.read_json(self.calibration / "avionics/data/hover-offset.json")
         for invalid in ({}, {**level, "roll": 10001}, {**level, "roll": True}):
             with self.assertRaises(windows_builder.BuildError):
@@ -776,9 +778,8 @@ class WindowsBuilderTests(unittest.TestCase):
             windows_builder.validate_learning(bad_hover, level)
 
     def test_learning_is_from_project_calibration(self):
-        path = self.calibration / "avionics/data/level-bias.json"
-        level = self.read_json(path)
-        level["roll"] = 12.345
+        path = self.calibration / "avionics/data/steam-level-bias.json"
+        level = {"schemaVersion": 1, "roll": 12.345, "pitch": -2}
         self.write_json(path, level)
         data = windows_builder.collect_project(self.project)["calibration"][windows_builder.LEARNING["level"]]
         self.assertEqual(json.loads(data)["roll"], 12.345)
@@ -816,7 +817,7 @@ class WindowsBuilderTests(unittest.TestCase):
         self.assertEqual(report["releaseId"], again["releaseId"])
         self.assertEqual(self.hashes(), before)
         self.assertFalse((first / "INCOMPLETE.txt").exists())
-        self.assertEqual(report["learningFiles"], 2)
+        self.assertEqual(report["learningFiles"], 1)
         with zipfile.ZipFile(first / "amaryllis-installer.zip") as archive:
             self.assertNotIn("build-report.json", archive.namelist())
             self.assertIsNone(archive.testzip())

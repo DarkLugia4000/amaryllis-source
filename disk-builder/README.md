@@ -36,7 +36,7 @@ record. Git is optional.
 2. Check **Amaryllis project folder**. In the repository, select the folder
    containing `project.py` and `source/`. In a standalone utility, select the
    extracted utility folder containing `source/`.
-3. Choose whether to **Include shipped hover and leveling defaults**.
+3. Choose whether to **Include shipped hover and fine-steam defaults**. Each record is included when available.
 4. Click **Build installer**.
 5. Read **Saved to** or click **Open result** to locate the completed build.
 

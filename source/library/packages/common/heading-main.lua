@@ -517,6 +517,7 @@ local function altitudeHoldIndicatorRaw(snapshot, stale)
     if stale then return nil end
     local systems=type(snapshot.systemsStartup)=="table" and snapshot.systemsStartup or nil
     local phase=systems and type(systems.phase)=="string" and string.upper(systems.phase) or ""
+    if phase=="SUSPENDED" then return "LIFT PAUSED","yellow" end
     if systems and systems.displayPhase=="READY" then return "READY","green" end
     if phase=="ABORTED" then return "ABORTED","red" end
     if phase=="READY" or phase=="HOLDING" then return "READY","green" end
@@ -588,7 +589,7 @@ local function drawCenter(snapshot, width, height)
         selectedAltitudeText, altitudeTargetTone)
     if holdLabel then
         if altitudeWidth<8 then
-            local compactLabels={ABORTED="ABORT",["OFFLINE"]="OFF",["LOW PRESS"]="LOW P",DESCEND="DESC",READY="READY",ACQUIRING="ACQ",STARTING="START"}
+            local compactLabels={ABORTED="ABORT",["OFFLINE"]="OFF",["LOW PRESS"]="LOW P",["LIFT PAUSED"]="PAUSE",DESCEND="DESC",READY="READY",ACQUIRING="ACQ",STARTING="START"}
             holdLabel=compactLabels[holdLabel] or holdLabel
         end
         centerColumn(surface,altitudeX,altitudeWidth,1,holdLabel,holdTone)
@@ -1751,7 +1752,7 @@ local function sanitizeSnapshot(state)
         if type(systems.active)=="boolean" then result.systemsStartup.active=systems.active end
         local phases={ABORTED=true,HOLDING=true,MAIN_LIFT=true,PROBING=true,
             VERIFYING=true,VENT_IGNITION=true,STOPPED=true,STOPPING=true,BLOCKED=true,
-            READY=true,IDLE=true}
+            READY=true,IDLE=true,SUSPENDED=true}
         if type(systems.phase)=="string" then
             local phase=string.upper(safeText(systems.phase))
             if phases[phase] then result.systemsStartup.phase=phase end

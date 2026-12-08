@@ -3,6 +3,8 @@ local Mathx=require("avionics.mathx")
 local finite=Mathx.finite
 local clamp=Mathx.clamp
 local Learning={}
+local LEVEL_WINDOW_SECONDS=20
+local LEVEL_SAMPLE_GAP_SECONDS=3
 
 -- Summary: Own the learned values and save cadence for one Flight instance.
 function Learning.new()
@@ -15,11 +17,14 @@ function Learning:configureLevelMemory(storage,dependencies,path)
     self.levelDependencies=dependencies or {}
     self.levelPath=path or "/avionics/data/level-bias.json"
     self.levelBias=nil
+    self.levelBiasSaved=nil
+    self.levelWindow=nil
     if type(storage)~="table" or type(storage.readJson)~="function" then return end
     local ok,state=pcall(storage.readJson,self.levelPath,self.levelDependencies)
     if ok and type(state)=="table" and state.schemaVersion==1 and finite(state.roll) and finite(state.pitch) and
         math.abs(state.roll)<=10000 and math.abs(state.pitch)<=10000 then
         self.levelBias={roll=state.roll,pitch=state.pitch}
+        self.levelBiasSaved=self.levelBias
     end
 end
 -- Hover correction memory. The lift model's hover support is a few percent
@@ -86,15 +91,35 @@ function Learning:rememberHoverOffset(v,phase,target,desiredRatio,actualRatio,no
         if called and saved then self.hoverSavedAt=now end
     end
 end
--- Summary: Persist the current leveling bias at the configured save cadence.
-function Learning:rememberLevelBias(trim,now,force)
+-- Summary: Average consecutive steady trim samples over 20 seconds before saving.
+-- Integrate between fresh samples so different acknowledgement cadences have equal weight per second.
+function Learning:observeLevelBias(trim,steady,now)
+    if not steady or not trim or not finite(trim.roll) or not finite(trim.pitch) or not finite(now) then
+        self.levelWindow=nil
+        return
+    end
+    local window=self.levelWindow
+    local elapsed=window and now-window.at
+    if elapsed==0 then return end
+    if not elapsed or elapsed<0 or elapsed>LEVEL_SAMPLE_GAP_SECONDS then
+        self.levelWindow={startedAt=now,at=now,roll=trim.roll,pitch=trim.pitch,rollSum=0,pitchSum=0}
+        return
+    end
+    window.rollSum=window.rollSum+(window.roll+trim.roll)*0.5*elapsed
+    window.pitchSum=window.pitchSum+(window.pitch+trim.pitch)*0.5*elapsed
+    window.at,window.roll,window.pitch=now,trim.roll,trim.pitch
+    local duration=now-window.startedAt
+    if duration<LEVEL_WINDOW_SECONDS then return end
+    self.levelWindow={startedAt=now,at=now,roll=trim.roll,pitch=trim.pitch,rollSum=0,pitchSum=0}
+    self:rememberLevelBias({roll=window.rollSum/duration,pitch=window.pitchSum/duration},now)
+end
+
+-- Summary: Persist a qualified leveling average, with a 60-second retry cadence.
+function Learning:rememberLevelBias(trim,now)
     if not trim or not finite(trim.roll) or not finite(trim.pitch) or self.levelWritePending then return end
     local last=self.levelBiasSaved
     local attemptedAt=self.levelAttemptAt
-    -- A forced save can bypass the normal cadence after success. A failed
-    -- write still waits sixty seconds before retrying.
-    if attemptedAt and finite(now) and now-attemptedAt<60 and
-        (not force or self.levelWriteFailed) then return end
+    if attemptedAt and finite(now) and now-attemptedAt<60 then return end
     if last and not self.levelWriteFailed and math.abs(last.roll-trim.roll)<1 and
         math.abs(last.pitch-trim.pitch)<1 then return end
     local roll,pitch=trim.roll,trim.pitch

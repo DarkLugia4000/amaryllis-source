@@ -12883,8 +12883,8 @@
         "dynamics",
         "balanced:260",
         "hold",
-        "coarse-trim",
-        "cap"
+        "cap",
+        "coarse-trim"
       ],
       "currentTargets": {
         "BL": {
@@ -13044,7 +13044,6 @@
         "dynamics",
         "balanced:260",
         "hold",
-        "coarse-trim",
         "cap"
       ],
       "currentTargets": {
@@ -13330,8 +13329,8 @@
         "dynamics",
         "balanced:260",
         "hold",
-        "coarse-trim",
-        "cap"
+        "cap",
+        "coarse-trim"
       ],
       "currentTargets": {
         "BL": {
@@ -13373,7 +13372,7 @@
       "outerI": 0
     },
     {
-      "reason": "LAUNCH SETTLING / PID PAUSED: 4.0s",
+      "reason": "NOT ENGAGED",
       "lastTargetAppliedAt": 99,
       "lastPidAt": 100,
       "case": {
@@ -13382,59 +13381,68 @@
       },
       "stopped": {},
       "snapshot": {
-        "reason": "LAUNCH SETTLING / PID PAUSED: 4.0s",
-        "available": false,
-        "pidActive": false,
         "pending": true,
-        "target": 260,
-        "phase": "LAUNCH",
-        "launchRemainingSeconds": 4,
+        "desiredLiftRatio": 1.01,
+        "available": false,
+        "verticalSpeedTarget": 0.25,
+        "reason": "BUILDING LIFT TO TARGET",
         "active": true,
+        "demandProgress": {},
+        "capacityProgress": {},
+        "target": 260,
+        "curve": "CHARACTERIZATION",
+        "fastBoost": {},
+        "liftRatio": 1,
+        "saturated": false,
+        "balancedLift": {
+          "phase": "READY"
+        },
+        "phase": "MAIN_LIFT",
         "complete": false
       },
       "pending": {
-        "BL": {
-          "boot": "boot",
-          "seq": 13,
-          "stage": "control",
-          "targets": {
-            "bulk": 50000,
-            "fine": 20
-          },
-          "q": "BL",
-          "sentAt": 100
-        },
-        "BR": {
-          "boot": "boot",
-          "seq": 14,
-          "stage": "control",
-          "targets": {
-            "bulk": 50000,
-            "fine": 20
-          },
-          "q": "BR",
-          "sentAt": 100
-        },
-        "FL": {
-          "boot": "boot",
-          "seq": 11,
-          "stage": "control",
-          "targets": {
-            "bulk": 50000,
-            "fine": 20
-          },
-          "q": "FL",
-          "sentAt": 100
-        },
         "FR": {
-          "boot": "boot",
-          "seq": 12,
-          "stage": "control",
           "targets": {
-            "bulk": 50000,
+            "bulk": 50001,
             "fine": 20
           },
           "q": "FR",
+          "boot": "boot",
+          "seq": 12,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "FL": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "FL",
+          "boot": "boot",
+          "seq": 11,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "BL": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "BL",
+          "boot": "boot",
+          "seq": 13,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "BR": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "BR",
+          "boot": "boot",
+          "seq": 14,
+          "stage": "control",
           "sentAt": 100
         }
       },
@@ -13442,43 +13450,43 @@
       "innerI": 0,
       "sent": [
         {
-          "seq": 11,
-          "stage": "control",
           "targets": {
-            "fine": 20,
-            "bulk": 50000
+            "bulk": 50001,
+            "fine": 20
           },
           "at": 100,
+          "seq": 11,
+          "stage": "control",
           "q": "FL"
         },
         {
-          "seq": 12,
-          "stage": "control",
           "targets": {
-            "fine": 20,
-            "bulk": 50000
+            "bulk": 50001,
+            "fine": 20
           },
           "at": 100,
+          "seq": 12,
+          "stage": "control",
           "q": "FR"
         },
         {
-          "seq": 13,
-          "stage": "control",
           "targets": {
-            "fine": 20,
-            "bulk": 50000
+            "bulk": 50001,
+            "fine": 20
           },
           "at": 100,
+          "seq": 13,
+          "stage": "control",
           "q": "BL"
         },
         {
-          "seq": 14,
-          "stage": "control",
           "targets": {
-            "fine": 20,
-            "bulk": 50000
+            "bulk": 50001,
+            "fine": 20
           },
           "at": 100,
+          "seq": 14,
+          "stage": "control",
           "q": "BR"
         }
       ],
@@ -13486,17 +13494,15 @@
       "calls": [
         "guard",
         "dynamics",
-        "balanced:260",
+        "balanced:252",
+        "acquisition",
         "trim",
-        "coarse-trim",
-        "cap"
+        "allocation",
+        "cap",
+        "coarse-trim"
       ],
       "currentTargets": {
-        "BL": {
-          "bulk": 50000,
-          "fine": 20
-        },
-        "BR": {
+        "FR": {
           "bulk": 50000,
           "fine": 20
         },
@@ -13504,31 +13510,36 @@
           "bulk": 50000,
           "fine": 20
         },
-        "FR": {
+        "BL": {
+          "bulk": 50000,
+          "fine": 20
+        },
+        "BR": {
           "bulk": 50000,
           "fine": 20
         }
       },
       "baseline": {
-        "BL": {
-          "fine": 20,
-          "bulk": 50000
-        },
-        "BR": {
-          "fine": 20,
-          "bulk": 50000
+        "FR": {
+          "bulk": 50000,
+          "fine": 20
         },
         "FL": {
-          "fine": 20,
-          "bulk": 50000
+          "bulk": 50000,
+          "fine": 20
         },
-        "FR": {
-          "fine": 20,
-          "bulk": 50000
+        "BL": {
+          "bulk": 50000,
+          "fine": 20
+        },
+        "BR": {
+          "bulk": 50000,
+          "fine": 20
         }
       },
       "lastControlAt": 100,
-      "outerI": 0
+      "outerI": 0,
+      "launchLevelTarget": 252
     },
     {
       "lastControlAt": 100,
@@ -13538,11 +13549,7 @@
         "launchDone": true
       },
       "currentTargets": {
-        "BL": {
-          "bulk": 50000,
-          "fine": 20
-        },
-        "BR": {
+        "FR": {
           "bulk": 50000,
           "fine": 20
         },
@@ -13550,7 +13557,11 @@
           "bulk": 50000,
           "fine": 20
         },
-        "FR": {
+        "BL": {
+          "bulk": 50000,
+          "fine": 20
+        },
+        "BR": {
           "bulk": 50000,
           "fine": 20
         }
@@ -13558,34 +13569,146 @@
       "calls": [
         "guard",
         "dynamics",
-        "balanced:260"
+        "balanced:250",
+        "acquisition",
+        "trim",
+        "allocation",
+        "cap",
+        "coarse-trim"
       ],
       "target": 260,
       "innerI": 0,
-      "sent": {},
+      "sent": [
+        {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "at": 100,
+          "seq": 11,
+          "stage": "control",
+          "q": "FL"
+        },
+        {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "at": 100,
+          "seq": 12,
+          "stage": "control",
+          "q": "FR"
+        },
+        {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "at": 100,
+          "seq": 13,
+          "stage": "control",
+          "q": "BL"
+        },
+        {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "at": 100,
+          "seq": 14,
+          "stage": "control",
+          "q": "BR"
+        }
+      ],
       "lastPidAt": 100,
       "stopped": {},
       "phase": "MAIN_LIFT",
       "baseline": {
-        "BL": {
-          "fine": 20,
-          "bulk": 50000
-        },
-        "BR": {
-          "fine": 20,
-          "bulk": 50000
+        "FR": {
+          "bulk": 50000,
+          "fine": 20
         },
         "FL": {
-          "fine": 20,
-          "bulk": 50000
+          "bulk": 50000,
+          "fine": 20
         },
-        "FR": {
-          "fine": 20,
-          "bulk": 50000
+        "BL": {
+          "bulk": 50000,
+          "fine": 20
+        },
+        "BR": {
+          "bulk": 50000,
+          "fine": 20
         }
       },
       "reason": "NOT ENGAGED",
-      "outerI": 0
+      "outerI": 0,
+      "snapshot": {
+        "pending": true,
+        "desiredLiftRatio": 1.01,
+        "available": false,
+        "verticalSpeedTarget": 0.25,
+        "reason": "LAUNCH LEVEL; ACQUIRING SEL ALT",
+        "active": true,
+        "demandProgress": {},
+        "capacityProgress": {},
+        "target": 260,
+        "curve": "CHARACTERIZATION",
+        "fastBoost": {},
+        "liftRatio": 1,
+        "saturated": false,
+        "balancedLift": {
+          "phase": "READY"
+        },
+        "phase": "MAIN_LIFT",
+        "complete": false
+      },
+      "pending": {
+        "FR": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "FR",
+          "boot": "boot",
+          "seq": 12,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "FL": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "FL",
+          "boot": "boot",
+          "seq": 11,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "BL": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "BL",
+          "boot": "boot",
+          "seq": 13,
+          "stage": "control",
+          "sentAt": 100
+        },
+        "BR": {
+          "targets": {
+            "bulk": 50001,
+            "fine": 20
+          },
+          "q": "BR",
+          "boot": "boot",
+          "seq": 14,
+          "stage": "control",
+          "sentAt": 100
+        }
+      }
     },
     {
       "reason": "NOT ENGAGED",
@@ -13713,8 +13836,8 @@
         "acquisition",
         "trim",
         "allocation",
-        "coarse-trim",
-        "cap"
+        "cap",
+        "coarse-trim"
       ],
       "currentTargets": {
         "BL": {
@@ -13877,8 +14000,8 @@
         "balanced:260",
         "capture",
         "hold",
-        "coarse-trim",
-        "cap"
+        "cap",
+        "coarse-trim"
       ],
       "currentTargets": {
         "BL": {

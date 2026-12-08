@@ -198,16 +198,24 @@ local function phase()
 end
 check(phase()=="OPENING STEAM VENTS","opening label")
 f.systems.run.phase="MAIN_LIFT";check(phase()=="STATIC INFLATION","initial fill")
-f.systems.run.launchStartedAt=8;f.systems.run.launchDurationSeconds=10
+f.systems.run.launchLevelTarget=152;f.systems.run.launchDurationSeconds=10
 f.systems.run.launchMotionVerified=true
-check(phase()=="CAPTURING PITCH ZERO","settling wins over movement")
-f.systems.run.launchComplete=true;check(phase()=="ACQUIRING SEL ALT","initial ascent")
+check(phase()=="STATIC INFLATION","minor movement on the pad does not count as liftoff")
+f.systems.run.launchAirborne=true
+check(phase()=="CAPTURING PITCH ZERO","leveling starts only after confirmed liftoff")
+f.controls.targets.altitude=180
+check(phase()=="CAPTURING PITCH ZERO","a selector edit cannot bypass launch leveling")
+f.controls.targets.altitude=160
+f.initialAcquisitionEnded=false
+f.systems.run.launchLevelTarget=nil;check(phase()=="ACQUIRING SEL ALT","initial ascent")
 f.controls.targets.altitude=180;check(phase()=="READY","accepted target edit ends acquisition")
 f.controls.targets.altitude=160;check(phase()=="READY","returning target stays ready")
 f.initialAcquisitionEnded=false;f.systems.run.airborneStart=true
 check(phase()=="READY","airborne adoption")
-f.initialAcquisitionEnded=true;f.systems.run.phase="SUSPENDED"
-check(phase()=="SUSPENDED","recovery keeps its own phase")
+f.initialAcquisitionEnded=true;f.systems.run.phase="READY"
+require("avionics.telemetry_recovery").suspend(f,f.systems.run,10,"STATUS STALE")
+check(phase()=="SUSPENDED" and f.systems.run.phase=="READY","recovery keeps the internal READY run")
+f.systems.run.telemetryRecovery=nil;f.systemsSnapshot={active=true,phase="PROBING"}
 f.systems.run.phase="PROBING";check(phase()=="PROBING","verification keeps its own phase")
 ''')
 
@@ -808,6 +816,9 @@ for _,c in ipairs(CASES) do
  end
  assert(titles>0,'pixel AP title drawn')
 end
+local recovering=sanitizeSnapshot({systemsStartup={active=true,phase='SUSPENDED',displayPhase='READY'}})
+local hold,tone=altitudeHoldIndicatorRaw(recovering,false)
+assert(hold=='LIFT PAUSED' and tone=='yellow','recovery takes priority over the last READY label')
 ''')
 
     def test_navigator_header_and_chevron_show_display_state(self):
@@ -1465,6 +1476,8 @@ shows({active=true,phase='LAUNCH',displayPhase='CAPTURING PITCH ZERO'},'LAUNCH P
 shows({active=true,phase='MAIN_LIFT',displayPhase='READY'},'LAUNCH PHASE: ACQUIRING SEL ALT','SYS LAUNCHING')
 assert(not hasText('SYSTEMS NORMAL') and not hasText('SYSTEMS ONLINE'))
 shows({active=true,phase='RESTARTING'},'SYSTEMS RESTARTING','SYS RESTARTING')
+shows({active=true,phase='SUSPENDED',displayPhase='READY'},'LIFT TELEMETRY RECOVERY','LIFT RECOVERY')
+assert(not hasText('LAUNCH PHASE') and not hasText('SYS LAUNCHING'))
 shows({active=true,phase='READY',displayPhase='READY'},'SYSTEMS NORMAL','SYSTEMS ONLINE')
 assert(not hasText('LAUNCH PHASE'))
 -- The ISSUES list shows the launch phase only in place of an empty list.
@@ -2009,6 +2022,63 @@ s.displayStale=false;s.thrust.units['primary-left']={discovered=true,online=true
 assert(ui:engineTone(s,'left')=='red')
 s.thrust.units['primary-left']={discovered=true,online=true,statusFresh=true,available=true,readings={{speedRaw=0,validity={speedRaw=true}}}}
 assert(ui:engineTone(s,'left')=='white','stopped engine remains healthy')
+""")
+
+    def test_propulsion_power_dims_flight_engines_and_has_a_ship_readout(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.thrust={units={},requested={['primary-left']=0.2,['primary-right']=0.3}}
+for _,side in ipairs({'left','right'}) do
+    s.thrust.units['primary-'..side]={discovered=true,online=true,statusFresh=true,available=true,
+        readings={{speedRaw=0,validity={speedRaw=true}}}}
+end
+local tones={}
+local original=ui.propeller
+ui.propeller=function(self,f,x,y,side,value,now,size,tone)
+    tones[side]=tone
+    return original(self,f,x,y,side,value,now,size,tone)
+end
+s.propulsionPower={state='ON',level=7}
+assert(ui:draw(s) and not hasText('PROP POWER') and tones.left=='white' and tones.right=='white')
+assert(hasText('L 20') and hasText('R 30'))
+s.propulsionPower={state='OFF',level=0}
+assert(ui:draw(s) and not hasText('PROP POWER') and tones.left=='gray' and tones.right=='gray')
+assert(not hasText('L 20') and not hasText('R 30'))
+s.thrust.units['primary-left'].discovered=false
+s.thrust.units['primary-right'].statusFresh=false
+assert(ui:draw(s) and tones.left=='red' and tones.right=='yellow')
+s.thrust.units['primary-left'].discovered=true
+s.thrust.units['primary-right'].statusFresh=true
+s.propulsionPower=nil
+assert(ui:draw(s) and tones.left=='white' and tones.right=='white')
+assert(hasText('L 20') and hasText('R 30'))
+s.page='SHIP';ui.shipView='PROP'
+s.propulsionPower={state='OFF',level=0}
+assert(ui:draw(s) and hasText('PROP POWER OFF'))
+s.displayStale=true
+assert(ui:draw(s) and hasText('PROP POWER --') and not hasText('PROP POWER OFF'))
+s.displayStale=false;s.propulsionPower=nil
+assert(ui:draw(s) and hasText('PROP POWER --'))
+""")
+
+    def test_confirmed_propulsion_power_loss_replaces_the_enable_button(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+ui.settingsView='PROPULSION'
+s.settings={thrust={enabled=false,enableAvailable=true}}
+s.systemsStartup={active=false,available=true}
+local function enabled(kind)
+    for _,r in ipairs(ui.regions) do
+        if r.action.type==kind then return r.enabled end
+    end
+    return false
+end
+s.propulsionPower={state='OFF',level=0}
+assert(ui:draw(s) and hasText('NO PROPULSION POWER') and not enabled('propulsion_enable'))
+assert(not ui:systemItems(s)[1].enabled)
+s.propulsionPower={state='ON',level=5}
+assert(ui:draw(s) and hasText('ENABLE PROPULSION') and enabled('propulsion_enable'))
+assert(ui:systemItems(s)[1].enabled)
 """)
 
     def test_fault_code_separators_render_as_word_spaces(self):

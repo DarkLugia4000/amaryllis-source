@@ -11,7 +11,6 @@
     "ceiling_fast_rate": 0.08,
     "ceiling_rise_rate": 0.02,
     "ceiling_soft_start_rate": 0.005,
-    "climb_trim_boost": 2,
     "enabled": true,
     "hover_capture_seconds": 5,
     "hover_max_vertical_speed": 0.2,

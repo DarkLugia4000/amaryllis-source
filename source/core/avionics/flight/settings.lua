@@ -101,13 +101,11 @@ for _,f in ipairs({
     if f[4]~=nil then field("LIMITS",f[1],f[2],path,f[4],f[5],f[3])
     else registeredField("LIMITS",f[1],f[2],path,f[3]) end
 end
-registeredField("LIMITS","level_boost_start_blocks","Large-tilt boost start (blocks)",
+registeredField("LIMITS","level_boost_start_blocks","Tilt warning threshold (blocks)",
     {"altitude_control","level_boost_start_blocks"},0.05)
-registeredField("LIMITS","level_boost_max","Large-tilt boost maximum (x)",
-    {"altitude_control","level_boost_max"},1)
 registeredField("LIMITS","startup_gas_target_m3_per_chamber","Initial gas target / chamber (m3)",
     {"altitude_control","startup_gas_target_m3_per_chamber"},1,"m3/chamber")
-registeredField("LIMITS","launch_settle_seconds","Launch settling (seconds)",
+registeredField("LIMITS","launch_settle_seconds","Airborne pitch dwell (seconds)",
     {"altitude_control","launch_settle_seconds"},1)
 registeredField("STARTUP","startup_acceleration_seconds","Time to reach startup climb V/S (s)",
     {"altitude_control","startup_acceleration_seconds"},1)
@@ -119,12 +117,6 @@ registeredField("STARTUP","ceiling_rise_rate","Vent rise rate (fraction/s)",
     {"altitude_control","ceiling_rise_rate"},0.005)
 registeredField("STARTUP","ceiling_fast_rate","Vent fast rate (fraction/s)",
     {"altitude_control","ceiling_fast_rate"},0.01)
-registeredField("STARTUP","climb_trim_boost","Leveling boost while building lift (x)",
-    {"altitude_control","climb_trim_boost"},0.5)
-registeredField("STARTUP","level_damping_gain","Leveling damping (x)",
-    {"altitude_control","level_damping_gain"},0.5)
-registeredField("STARTUP","level_lead_seconds","Leveling look-ahead (s, 0 = measured lag)",
-    {"altitude_control","level_lead_seconds"},1)
 -- Settings editor definitions, exposed for the registry consistency test.
 Settings.fields=FIELDS
 

@@ -206,8 +206,9 @@ local function coreEntries(media,release)
     local profile=release.calibration
     if profile==nil then return entries end -- Older installer media has no learning defaults.
     assert(type(profile)=="table" and profile.schemaVersion==1 and type(profile.files)=="table" and
-        #profile.files==2,"Invalid calibration defaults")
-    local expected={["/avionics/data/hover-offset.json"]=true,["/avionics/data/level-bias.json"]=true}
+        #profile.files>=1 and #profile.files<=2,"Invalid calibration defaults")
+    local expected={["/avionics/data/hover-offset.json"]="hover",["/avionics/data/level-bias.json"]="legacy",
+        ["/avionics/data/steam-level-bias.json"]="steam"}
     local seen={}
     for _,entry in ipairs(profile.files) do
         assert(type(entry)=="table" and expected[entry.path] and not seen[entry.path],"Invalid calibration path")
@@ -215,7 +216,7 @@ local function coreEntries(media,release)
         assert(type(entry.bytes)=="number" and entry.bytes>0 and entry.bytes<=16384,"Invalid calibration size")
         local data=assert(textutils.unserializeJSON(payload(media,entry)),"Invalid calibration JSON")
         assert(type(data)=="table" and data.schemaVersion==1,"Invalid calibration schema")
-        if entry.path=="/avionics/data/level-bias.json" then
+        if expected[entry.path]~="hover" then
             assert(keys(data,{schemaVersion=true,roll=true,pitch=true}) and finite(data.roll) and finite(data.pitch) and
                 math.abs(data.roll)<=10000 and math.abs(data.pitch)<=10000,"Invalid leveling defaults")
         else
@@ -233,6 +234,8 @@ local function coreEntries(media,release)
         end
         entries[#entries+1]={path=entry.path,object=entry.object,bytes=entry.bytes,adler32=entry.adler32,defaultsOnly=true}
     end
+    assert(not (seen["/avionics/data/level-bias.json"] and seen["/avionics/data/steam-level-bias.json"]),
+        "Conflicting leveling defaults")
     return entries
 end
 -- True when path is a file, or a folder that holds at least one file at any

@@ -169,6 +169,7 @@ function Debug:start(io)
  self.path=self.fs.combine(folder,run..".csv");self.runID=run
  self.eventPath=self.fs.combine(folder,run..".events.csv")
  local metadata={schemaVersion=12,build=BUILD,runID=run,startedEpochMs=self.clock(),coreID=io.localID,
+  steamTrimGasPerChamber=true,
   motionWarningThresholds=io.motionWarnings and io.motionWarnings:settings() or nil,
   coreSession=io.session,config=io.config,columns=columns,sampleIntervalSeconds=.5,
   eventColumns=eventColumns,eventFile=run..".events.csv",
@@ -186,6 +187,7 @@ function Debug:start(io)
    lift_samples="Existing cached readings only; chamber status_age_s and validity determine freshness; totals are blank for incomplete maps",
    support_ratio="Total pressure-adjusted envelope support divided by vessel weight",
    trim_units="Roll/pitch errors and rates are height differences in blocks; vessel_pitch_deg/vessel_roll_deg are degrees",
+   steam_trim_units="When steamTrimGasPerChamber is true, coarse corrections and slow biases are cubic metres per chamber",
    prop_signals="Fresh forward and reverse cockpit redstone inputs, each 0 through 15",
    pilot_drive_request_pct="Signed cockpit request after input gates, from -100 to 100 percent",
    lateral_demand="Signed normalized sideways drive request from -1 to 1, after yaw-priority limiting and before mixing; can include AP or anchor demand",

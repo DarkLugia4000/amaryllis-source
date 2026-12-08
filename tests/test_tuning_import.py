@@ -70,18 +70,16 @@ class TuningImportTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), source_before)
         self.assertFalse(tuning.plan_import(self.root, self.core).files)
 
-    def test_learning_is_validated_as_a_pair_and_optional(self):
+    def test_hover_import_does_not_require_a_steam_bias_or_use_legacy_bias(self):
         data = self.core / "avionics/data"
         data.mkdir()
         hover = tuning.read_json(self.root / tuning.CALIBRATION / "hover-offset.json")
         hover["bands"]["120"]["offset"] = .02
         (data / "hover-offset.json").write_text(json.dumps(hover))
-        with self.assertRaisesRegex(ValueError, "both hover-offset"):
-            tuning.plan_import(self.root, self.core)
         self.assertFalse(tuning.plan_import(self.root, self.core, False).files)
         (data / "level-bias.json").write_text(json.dumps({"schemaVersion": 1, "roll": 1, "pitch": -2}))
         plan = tuning.plan_import(self.root, self.core)
-        self.assertEqual(set(plan.files), {tuning.CALIBRATION + "hover-offset.json", tuning.CALIBRATION + "level-bias.json"})
+        self.assertEqual(set(plan.files), {tuning.CALIBRATION + "hover-offset.json"})
         hover["bands"]["120"]["offset"] = 4
         (data / "hover-offset.json").write_text(json.dumps(hover))
         with self.assertRaises(ValueError):
@@ -96,6 +94,26 @@ class TuningImportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     tuning.plan_import(self.root, self.core)
                 self.assertEqual((self.root / tuning.CONFIG).read_bytes(), before)
+
+    def test_learning_reads_current_vessel_state_before_standalone_defaults(self):
+        data = self.core / "avionics/data"
+        data.mkdir()
+        hover_name = "hover-offset.json"
+        level_name = "steam-level-bias.json"
+        hover = tuning.read_json(self.root / tuning.CALIBRATION / hover_name)
+        level = {"schemaVersion": 1, "roll": 3, "pitch": 0}
+        (data / hover_name).write_text(json.dumps(hover), encoding="utf-8")
+        (data / level_name).write_text(json.dumps(level), encoding="utf-8")
+        hover["bands"]["120"]["offset"] = .02
+        level["pitch"] = -2
+        current = {"schemaVersion": 1, "sections": {"steamLevelBias": level, "hoverOffset": hover}, "previous": {}}
+        (data / "vessel-state.json").write_text(json.dumps(current), encoding="utf-8")
+
+        plan = tuning.plan_import(self.root, self.core)
+        self.assertEqual(json.loads(plan.files[tuning.CALIBRATION + hover_name]), hover)
+        self.assertEqual(json.loads(plan.files[tuning.CALIBRATION + level_name]), level)
+        plan.apply()
+        self.assertEqual(tuning.read_json(self.root / tuning.CALIBRATION / level_name), level)
 
     def test_core_discovery_refuses_ambiguity_and_accepts_exact_config(self):
         other = self.core.parent / "43/avionics/config.json"

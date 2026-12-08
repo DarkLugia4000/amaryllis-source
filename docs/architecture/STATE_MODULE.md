@@ -14,15 +14,16 @@ the affected computers before verifying communication.
 - Place the reader aboard Amaryllis so its Sable API refers to the same vessel.
 - Connect core and the reader using wired modems and cable; enable their wired peripheral connections. Computer blocks merely touching cannot carry these frames.
 - Move the sensor/peripheral connections to the state reader. It needs access to the navigation table, altitude sensor, gimbal, three velocity sensors, physics assembler and cockpit link bridge.
+- Send the propulsion stressometer comparator output on the ordered Redstone Link pair `create:stressometer` and `dndecor:industrial_plating_block`. The bridge reports level 0 as OFF and 1–15 as ON. Navigator shows `--` when the reading is unavailable or older than three seconds.
 - Core keeps its wireless modem for the existing chamber/thrust/display network. The state reader does not require a wireless modem.
 - If the reader has a separate wired sensor bus, the link selects the modem exposing the expected peer's computer ID. Ensure those computer peripherals are exposed on the link network.
 - A recording drive must remain accessible to core, locally or on its wired network, for disk debug recording.
 
 ## Responsibilities
 
-The state reader runs the existing independent vessel, cockpit, fallback, assembled-state and assembler-data readers, plus target-pressure queries and discovery. A restricted peripheral adapter exposes only sensor getters to these sampling methods. The transport has no remote code execution or actuator command operation.
+The state reader runs independent vessel, cockpit, propulsion-power, fallback, assembled-state and assembler-data readers, plus target-pressure queries and discovery. Propulsion power is sampled once per second and reported independently of the cockpit input batch. A restricted peripheral adapter exposes only sensor getters to these sampling methods. The transport has no remote code execution or actuator command operation.
 
-Core receives fixed-shape records over dedicated wired channels and retains source selection/calibration, age validation, input interpretation, selected modes/targets, altitude control, stabilization, propulsion, AP, anchor, kill handling and actuator commands. Assigned state mode does not fall back to core polling when the reader is unavailable. Core scans its local communication devices without enumerating the remote sensor methods.
+Core receives fixed-shape records over dedicated wired channels and retains source selection/calibration, age validation, input interpretation, selected modes/targets, altitude control, stabilization, propulsion, AP, anchor, kill handling and actuator commands. During normal wired operation core scans its local communication devices. If state frames stop arriving, core can start local failover readers on the shared sensor network.
 
 The wired link binds the configured computer IDs, the current core session, reader boot and increasing frame sequence. Old-session, wrong-peer, wrong-side, duplicate and retired-boot frames are rejected. These checks protect logical routing and stale-message handling; this is not a cryptographically authenticated network.
 

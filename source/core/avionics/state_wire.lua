@@ -146,6 +146,7 @@ function Wire.frame(reader)
     return copy({primary=reader.primaryReadings or {},fallback=reader.fallbackReadings or {},
         metadata=metadata(reader),inputs=reader.inputs,assembly=reader.assemblyTrack,
         fingerprint=reader.hardwareFingerprint,bindings=reader.sensorBindings,
+        propulsionPower=reader.propulsionPowerReading,
         readers=reader.sampling,pressure=reader.pressureCache or {}})
 end
 -- Summary: Validate the state reader's bounded sensor-binding description.
@@ -186,6 +187,11 @@ function Wire:accept(io,side,channel,packet,now)
     -- Legacy/full frames retain cockpit compatibility, but pilot input is
     -- consumed before calibration I/O and telemetry composition can yield.
     commitInput(io,data.inputs,now,{boot=packet.boot,source="full",entered=now})
+    local power=data.propulsionPower
+    io.statePropulsionPowerReading=nil
+    if type(power)=="table" and ageOK(power.at,now) and power.at<=now and integer(power.level,0,15) then
+        io.statePropulsionPowerReading={at=power.at,level=power.level}
+    end
     if io.hardwareFingerprint~=data.fingerprint then
         io.hardwareFingerprint=data.fingerprint;io.fallbackCalibration=nil;Sources.loadCalibration(io)
     end
@@ -235,7 +241,7 @@ function Wire:accept(io,side,channel,packet,now)
         if integer(key,-20000000,20000000) and type(item)=="table" and ageOK(item.at,now) and
             finite(item.value) and item.value>0 and finite(item.x) and finite(item.z) then io.statePressureCache[key]=item end
     end
-    for _,key in ipairs({"vessel","cockpit","fallback","assembly","assembler"}) do
+    for _,key in ipairs({"vessel","cockpit","fallback","assembly","assembler","power"}) do
         local sample=type(data.readers)=="table" and data.readers[key]
         if type(sample)=="table" then
             local result={source=self.label}

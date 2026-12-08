@@ -2063,7 +2063,11 @@ for _,case in ipairs({
   lastTargetCommandAt=99,lastTargetAppliedAt=99,currentTargets={},baseline={},probeTargets={},controlStartTargets={},
   coarseTrimApplied={},providerRoles={},boots={},appliedMaps={},dynamics={actualRatio=1,verticalAcceleration=0,
    verticalAccelerationRaw=0,sampleSeconds=.5,complete=true,outputsValid=true,efficienciesValid=true}}
- if case.launch or case.launchDone then s.launchStartedAt=case.launchDone and 90 or 99;s.launchDurationSeconds=5 end
+ if case.launch or case.launchDone then
+  s.startAltitude=case.launch and 250 or 248
+  s.launchLevelTarget=s.startAltitude+2;s.launchDurationSeconds=5
+  if case.launchDone then s.launchLevelSince=95;s.launchLevelSampleAt=99 end
+ end
  f.systems.run=case.phase~='IDLE' and s or nil;f.enabled=f.systems.run~=nil
  f.controls.targets.altitude=case.selection or 260
  f.systemsPreflight=function()calls[#calls+1]='preflight';if case.available then return {} end;return nil,'configuration unavailable' end
@@ -2084,7 +2088,12 @@ for _,case in ipairs({
  f.systemsStartupGasSeedTargets=function(self,io,maps)calls[#calls+1]='seed';return maps,{requestedM3PerChamber=0} end
  f.systemsCaptureReady=function()return case.capture==true end
  f.captureSystemsBaseline=function(self,io,run)calls[#calls+1]='capture';run.phase='READY';run.baseline=clone(run.currentTargets) end
- f.updateTrim=function(self)calls[#calls+1]='trim';self.leveling.trimStatus={levelIndicated=true};return true end
+ f.updateTrim=function(self,io,baseline,dt,slew,at)
+  calls[#calls+1]='trim'
+  self.leveling.trimStatus={levelIndicated=true,pitchHeightError=0}
+  self.leveling.levelRates={at=at,pitch=0}
+  return true
+ end
  f.applyCoarseSteamTrim=function(self,io,maps)calls[#calls+1]='coarse-trim';return maps end
  f.systemsAcquisitionControl=function(self,io,run)calls[#calls+1]='acquisition';run.acquisitionPidActive=true;self.vertical.verticalTarget=.25;run.lastDesiredRatio=1.01;return 1.01 end
  f.systemsControlTargets=function(self,io,run)
@@ -2118,13 +2127,117 @@ for _,case in ipairs({
  TRACES[#TRACES+1]=clone({case=case,calls=calls,sent=sent,stopped=stopped,reason=f.reason,phase=s.phase,
   target=s.target,currentTargets=s.currentTargets,pending=s.pending,recovery=s.telemetryRecovery,snapshot=f.systemsSnapshot,
   outerI=f.vertical.outer.i,innerI=f.vertical.inner.i,lastPidAt=s.lastPidAt,lastControlAt=s.lastControlAt,
-  lastTargetAppliedAt=s.lastTargetAppliedAt,baseline=s.baseline})
+  lastTargetAppliedAt=s.lastTargetAppliedAt,baseline=s.baseline,
+  launchLevelTarget=s.launchLevelTarget})
 end
 """)
     return python_value(lua.globals().TRACES)
 
 
 class ControlStageTests(unittest.TestCase):
+    def test_confirmed_propulsion_power_loss_disables_drive_but_keeps_lift_running(self):
+        persistence.PersistenceTests.setUpClass()
+        lua = persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
+        lua.execute(r'''
+local Flight=require("avionics.flight")
+local Thrust=require("avionics.thrust")
+local f,t=Flight.new(CONFIG),Thrust.new(CONFIG)
+local run={phase="READY"}
+local state,stops,writes,ticks="OFF",0,0,0
+local io={config=CONFIG,thrust=t,systemsReady=true,vessel={},
+ propulsionPowerStatus=function()return {state=state}end,
+ assemblyGate=function()return true,nil,{state="ASSEMBLED"}end}
+f.controls=nil
+f.adoptVesselIdentity=function()end
+f.renewLiftControlContext=function()end
+f.maintenanceState=function()end
+f.updateMaintenance=function()end
+f.updateTuning=function()end
+f.updateSystems=function()ticks=ticks+1 end
+f.storage={validateConfig=function() return true end,saveConfigChanges=function(_,_,changes)
+    assert(changes[1].path[2]=="enabled" and changes[1].value==false)
+    writes=writes+1
+    return false,"DISK FULL"
+end}
+t.stop=function(_,_,reason)
+    assert(reason=="NO PROPULSION POWER")
+    stops=stops+1
+end
+local ok,why=f:systemsPreflight(io,10)
+assert(not ok and why=="NO PROPULSION POWER")
+ok,why=f:startSystems(io,10,{})
+assert(not ok and why=="NO PROPULSION POWER" and not f:activeSystemsRun())
+ok,why=t:setEnabled(io,10,{},true,f.storage)
+assert(not ok and why=="NO PROPULSION POWER" and writes==0)
+ok,why=t:update(io,10,{})
+assert(not ok and why=="NO PROPULSION POWER" and stops==1)
+for _,power in ipairs({"ON","UNKNOWN"}) do
+    state=power
+    ok,why=t:activationReady(io,10,nil)
+    assert(not ok and why=="COCKPIT CONTROLS UNAVAILABLE")
+end
+state="OFF"
+f.systems.run=run
+f.setSystemsIntent=function()end
+CONFIG.thrust.enabled=true
+f:update(io,11)
+assert(writes==1 and stops==2 and CONFIG.thrust.enabled==false)
+assert(f:activeSystemsRun()==run and run.propulsionAutoDone and ticks==1)
+f:update(io,12)
+state="ON";f:update(io,13)
+assert(writes==1 and stops==2 and CONFIG.thrust.enabled==false and ticks==3)
+''')
+
+    def test_propulsion_power_uses_the_stressometer_and_expires_over_the_wired_link(self):
+        persistence.PersistenceTests.setUpClass()
+        lua = persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
+        lua.execute(r'''
+print=function() end
+local IO=require("avionics.io")
+local Wire=require("avionics.state_wire")
+local now,level=10,0
+local io=IO.new(CONFIG,{now=function() return now end,computerID=0,computerLabel=CONFIG.label,session="core-session"})
+io.computers.state={id=1,label="state"}
+local reader=setmetatable({now=function() return now end,sensorBindings={velocity_sensors={}},
+    hardwareFingerprint="bridge",inputs={valid=false},assemblyGate=function() end},{__index=IO})
+reader.bridge={getLinkSignal=function(first,second)
+    assert(first=="create:stressometer" and second=="dndecor:industrial_plating_block")
+    return level
+end}
+local inputs=reader.inputs
+reader:samplePropulsionPower()
+assert(reader.inputs==inputs and reader:propulsionPowerStatus(now).state=="OFF")
+
+local wire=Wire.newCore(io,{id=1,label="state"})
+wire.side,wire.modem="left",{}
+local seq=0
+local function transfer()
+    seq=seq+1
+    local ok,why=wire:accept(io,"left",Wire.CORE_CHANNEL,{protocol=Wire.PROTOCOL,kind="state_frame",
+        sender=1,target=0,session=io.session,boot="reader-boot",seq=seq,data=Wire.frame(reader)},now)
+    assert(ok,why)
+    return io:buildSnapshot(now).propulsionPower
+end
+local power=transfer()
+assert(power.state=="OFF" and power.level==0)
+now,level=11,7
+reader:samplePropulsionPower()
+power=transfer()
+assert(power.state=="ON" and power.level==7)
+now=14.1
+assert(transfer().state=="UNKNOWN","frame arrival does not renew the comparator sample")
+now,level=15,16
+reader:samplePropulsionPower()
+assert(transfer().state=="UNKNOWN","an invalid level does not report OFF")
+now,level=16,15
+reader:samplePropulsionPower()
+assert(transfer().state=="ON")
+reader:invalidateBridge("BRIDGE DETACHED")
+assert(transfer().state=="UNKNOWN","a detached bridge clears its observation")
+''')
+
     def test_pid_observation_reanchors_after_a_gap_without_integrating(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
@@ -2200,6 +2313,57 @@ assert(last.settings.entries[baseCount+4].key=="propulsion_direct_rpm_max","live
     def test_systems_phase_dispatch_and_commands_are_preserved(self):
         expected=json.loads((project.ROOT/'tests/fixtures/control-stage-baseline.json').read_bytes())['systemsCases']
         self.assertEqual(expected,systems_traces())
+
+    def test_launch_pitch_must_stay_settled_through_the_entire_airborne_dwell(self):
+        source = (project.ROOT / "source/core/avionics/flight.lua").read_text(encoding="utf-8")
+        capture = re.search(r"local function captureLaunchPitch\(.*?\nend\n", source, re.S).group(0)
+        lua, _ = support.native_runtime()
+        lua.execute(r"""
+local LEVEL_LEARNING_MAX_RATE,LAUNCH_LEVEL_CLEARANCE_BLOCKS,SYSTEMS_SAMPLE_GAP_SECONDS=.1,1,3
+local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.huge end
+""" + capture + r"""
+local f={config={trim_deadband_blocks=.15,hover_max_vertical_speed=.2},
+ leveling={},vertical={outer={reset=function() end}}}
+local io={config={network={sample_interval_seconds=.5}},vessel={altitude=106,verticalSpeed=0}}
+local s={startAltitude=106,launchLevelTarget=108,launchDurationSeconds=2,target=155}
+local function check(at,error,rate)
+ f.leveling.trimStatus={pitchHeightError=error}
+ f.leveling.levelRates={at=at,pitch=rate}
+ captureLaunchPitch(f,io,s,io.vessel,at)
+end
+check(1,0,0);check(4,0,0)
+assert(s.launchLevelSince==nil and s.launchLevelTarget==108)
+s.launchAirborne=true;io.vessel.altitude=108
+check(5,0,0);check(6,0,.2)
+assert(s.launchLevelSince==nil,"rotation resets the dwell")
+check(7,0,0);check(8,1,0)
+assert(s.launchLevelSince==nil,"pitch error resets the dwell")
+check(9,0,0);check(13,0,0)
+assert(s.launchLevelSince==13 and s.launchLevelTarget==108,"a telemetry gap restarts the dwell")
+check(14,0,0);check(15,0,0)
+assert(s.launchLevelTarget==nil and s.target==155)
+""")
+
+    def test_level_learning_averages_a_continuous_steady_window(self):
+        lua, _ = support.native_runtime()
+        lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        lua.execute(r'''
+local state=require("avionics.flight.learning").new()
+local saved
+state:configureLevelMemory({readJson=function() return {schemaVersion=1,roll=3,pitch=2} end,
+    writeJson=function(_,value) saved=value;return true end})
+local function sample(at,steady,pitch)
+    state:observeLevelBias({roll=4,pitch=pitch},steady,at)
+end
+for at=0,18,2 do sample(at,true,-20) end
+sample(19,false,-20)
+for at=20,38,2 do sample(at,true,-20) end
+assert(saved==nil and state.levelBiasSaved.pitch==2)
+for at=42,60,2 do sample(at,true,at-52) end
+assert(saved==nil)
+sample(62,true,10)
+assert(saved.pitch==0 and saved.roll==4 and state.levelBiasSaved.pitch==0)
+''')
 
     def test_failed_calibration_writes_retry_at_the_existing_cadence(self):
         lua, _ = support.native_runtime()
@@ -2284,10 +2448,10 @@ local function nodes(heights)
  return result
 end
 -- Roll is (FL+BL-FR-BR)/4 blocks: the left side sits `roll` blocks above the right.
-function leveled(seconds,roll,boostMax)
+function leveled(seconds,roll,boostMax,standalone)
  local io,f=setup()
  f.config.level_boost_max=boostMax
- f.systems.run={phase="READY",airborne=true}
+ if not standalone then f.systems.run={phase="READY",airborne=true} end
  io.nodes=nodes({FL=160+roll,BL=160+roll,FR=160-roll,BR=160-roll})
  io.nodeFresh=function() return true end
  local baseline={FL={probe=100},FR={probe=100},BL={probe=100},BR={probe=100}}
@@ -2313,15 +2477,101 @@ class LevelingBoostTests(unittest.TestCase):
         lua.globals().CONFIG = table(lua, self.config)
         lua.execute(modes.fixture_source() + "\n" + LEVELING_HARNESS + body)
 
+    def test_shared_steam_trim_keeps_fast_feedback_separate_from_slow_bias(self):
+        self.run_case(r"""
+local io,f=setup()
+f.systems.run={phase="MAIN_LIFT",airborne=true}
+io.nodeFresh=function() return true end
+local baseline={FL={probe=100},FR={probe=100},BL={probe=100},BR={probe=100}}
+local function step(now,pitch)
+    io.nodes=nodes({FL=160+pitch,FR=160+pitch,BL=160-pitch,BR=160-pitch})
+    for _,q in ipairs({"FL","FR","BL","BR"}) do io.nodes[q].lastSeen=now end
+    assert(f:updateTrim(io,baseline,1,1,now))
+    return f.leveling.coarseSteamTrim.pitch
+end
+assert(step(11,10)==-96)
+for now=12,23 do step(now,10) end
+assert(f.leveling.coarseSteamTrim.pitch==-96)
+assert(f.leveling.coarseSteamTrimIntegral.pitch==0)
+assert(step(24,1)>0,"pitch-rate feedback should unload the nose-down command on recovery")
+f.systems.run.phase="READY"
+for now=25,30 do step(now,1) end
+assert(f.leveling.coarseSteamTrimIntegral.pitch==0)
+for now=31,65 do step(now,1) end
+local bias=f.leveling.coarseSteamTrimIntegral.pitch
+assert(bias < -32,"a sustained imbalance needs more than a few cubic metres of bias")
+step(66,-1)
+assert(f.leveling.coarseSteamTrimIntegral.pitch==bias,"rotation must pause slow trim")
+step(75,-1)
+assert(f.leveling.coarseSteamTrimIntegral.pitch==bias,"a sample gap must clear the dwell")
+for _,q in ipairs({"FL","FR","BL","BR"}) do assert(f.leveling.trim[q]==0) end
+local path
+f:configureLevelMemory({readJson=function(name) path=name;return nil end})
+assert(path=="/avionics/data/steam-level-bias.json")
+""")
+
+    def test_retired_trial_options_do_not_change_systems_trim(self):
+        self.run_case(r"""
+CONFIG.altitude_control.fine_steam_trim_enabled=false
+CONFIG.altitude_control.fine_pitch_trim_trial=false
+local _,f=leveled(20,2,10)
+assert(f.leveling.trimStatus.reason=="STEAM TRIM ACTIVE")
+local path
+f:configureLevelMemory({readJson=function(name) path=name;return nil end})
+assert(path=="/avionics/data/steam-level-bias.json")
+""")
+
+    def test_shared_steam_allocator_pairs_single_digit_requests_and_respects_headroom(self):
+        self.run_case(r"""
+local io,f=setup()
+f.systems.run={phase="READY",airborne=true}
+io.nodeFresh=function() return true end
+io.nodes=nodes({FL=160,FR=160,BL=160,BR=160})
+local baseline={}
+for _,q in ipairs({"FL","FR","BL","BR"}) do
+    local node=io.nodes[q]
+    node.providers.probe.gasType="default";node.providers.probe.gasTypeValid=true
+    node.providers.vent=nil
+    local values={probe=100};baseline[q]=values
+    for i=1,32 do
+        local name="vent"..i
+        values[name]=1000
+        node.providers[name]={controlRole="bulk",gasType="steam",gasTypeValid=true,present=true,
+            writable=true,targetValid=true,signalValid=true,signalStrength=15,attachedValid=true,attached=true,
+            maxTarget=2000,minimumNonzeroTarget=50}
+    end
+end
+f.leveling.trimStatus={}
+f.leveling.coarseSteamTrim={roll=0,pitch=3}
+local maps,applied=f:applyCoarseSteamTrim(io,baseline,{rawPerQuadrantMaximum=50000},10)
+for _,q in ipairs({"FL","FR","BL","BR"}) do
+    local count,total=0,0
+    for _,step in pairs(applied[q]) do
+        if step~=0 then count=count+1 end
+        assert(math.abs(step)<=1)
+        total=total+step
+    end
+    assert(count==3 and total==((q=="FL" or q=="FR") and 3 or -3))
+    assert(maps[q].probe==100 and baseline[q].vent1==1000)
+end
+local _,bounded=f:applyCoarseSteamTrim(io,baseline,{rawPerQuadrantMaximum=48153},10)
+for _,q in ipairs({"FL","FR","BL","BR"}) do
+    local total=0
+    for _,step in pairs(bounded[q]) do total=total+step end
+    assert(total==((q=="FL" or q=="FR") and 2 or -2))
+end
+assert(f.leveling.trimStatus.authorityLimited)
+""")
+
     def test_large_tilt_builds_steam_leveling_faster(self):
         self.run_case(r"""
-local _,plain=leveled(60,2,1)
-local _,boosted=leveled(60,2,10)
+local _,plain=leveled(60,2,1,true)
+local _,boosted=leveled(60,2,10,true)
 local a,b=math.abs(plain.leveling.coarseSteamTrim.roll),math.abs(boosted.leveling.coarseSteamTrim.roll)
 assert(a>0 and b>3*a,"boosted "..b.." against plain "..a)
 assert(boosted.leveling.trimStatus.rollBoost==4,"2 blocks over a 0.5-block start gives 4x: "..tostring(boosted.leveling.trimStatus.rollBoost))
 assert(boosted.leveling.trimStatus.pitchBoost==1,"pitch stays level")
-local _,small=leveled(60,0.3,10)
+local _,small=leveled(60,0.3,10,true)
 assert(small.leveling.trimStatus.rollBoost==1,"tilt inside the start keeps the base rate")
 """)
 
@@ -2333,20 +2583,20 @@ _,f=leveled(125,2,10)
 assert(f.leveling.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING",tostring(f.leveling.trimStatus.levelingWarning))
 """)
 
-    def test_reset_leveling_returns_to_saved_bias(self):
+    def test_reset_leveling_targets_zero_even_with_saved_bias(self):
         self.run_case(r"""
 local io,f,now=leveled(60,2,10)
 assert(math.abs(f.leveling.coarseSteamTrimIntegral.roll)>1)
-f.learning.levelBias={roll=5,pitch=-2}
+local saved={roll=5,pitch=-2}
+f.learning.levelBiasSaved=saved
+local applied=f.leveling.steamBiasApplied.roll
+assert(applied~=0)
 local ok,why=f:resetLeveling(io,now)
-assert(ok and why=="LEVELING RESET TO SAVED BIAS",tostring(why))
-assert(f.leveling.coarseSteamTrimIntegral.roll==5 and f.leveling.coarseSteamTrimIntegral.pitch==-2)
+assert(ok and why=="LEVELING RESET TO ZERO",tostring(why))
+assert(f.leveling.coarseSteamTrimIntegral.roll==0 and f.leveling.coarseSteamTrimIntegral.pitch==0)
 assert(f.leveling.rollTrim.i==0 and f.leveling.pitchTrim.i==0)
-local applied=f.leveling.coarseSteamTrim.roll
-assert(applied~=5,"the applied split moves at the slew rate")
-f.learning.levelBias=nil
-ok,why=f:resetLeveling(io,now)
-assert(ok and why=="LEVELING RESET TO ZERO" and f.leveling.coarseSteamTrimIntegral.roll==0)
+assert(f.leveling.steamBiasApplied.roll==applied,"the applied split moves at the slew rate")
+assert(f.learning.levelBiasSaved==saved)
 f.systems.run.phase="MAIN_LIFT"
 ok,why=f:resetLeveling(io,now)
 assert(not ok and why=="RESET LEVELING NEEDS START SYSTEMS READY")

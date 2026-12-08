@@ -264,7 +264,7 @@ function Restart:restore(flight,io,now)
     end
     s.startedAt=now;s.phaseStartedAt=now;s.lastSystemsUpdateAt=now;s.lastControlAt=now;s.lastPidAt=now
     s.lastTargetCommandAt=now;s.lastTargetAppliedAt=now;s.lastLiftProgressAt=now;s.acquisitionTimeout=86400
-    s.launchComplete=true;s.launchDurationSeconds=0;s.acquisitionPidActive=false
+    s.acquisitionPidActive=false
     Recovery.suspend(flight,s,now,"VERIFYING RETAINED TARGETS AFTER CORE REBOOT")
     s.telemetryRecovery.targetMaps=copy(s.currentTargets)
     s.telemetryRecovery.coarseTrimApplied=copy(s.coarseTrimApplied or {})

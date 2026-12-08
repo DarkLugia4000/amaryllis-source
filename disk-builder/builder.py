@@ -45,7 +45,7 @@ STATE_FILES = ["state_reader.lua", "state_wire.lua", "io.lua", "thrust.lua", "fl
                "storage.lua", "navigation_settings.lua", "input_tuning.lua", "sampling.lua", "diagnostics.lua", "cockpit_timing.lua"]
 EXCLUDED_DIRS = {"data", "tests", "bundle", ".git", ".agents", "__pycache__"}
 EXCLUDED_FILES = {"install_status.json", "fleet.json", "install-receipt.json", "deployment.json", "amaryllis-install.json"}
-LEARNING = {"hover": "/avionics/data/hover-offset.json", "level": "/avionics/data/level-bias.json"}
+LEARNING = {"hover": "/avionics/data/hover-offset.json", "level": "/avionics/data/steam-level-bias.json"}
 
 
 class BuildError(Exception):
@@ -267,10 +267,13 @@ def finite(value):
 
 
 # Validate retained hover and leveling records before including calibration.
-def validate_learning(hover, level):
-    require(isinstance(level, dict) and set(level) == {"schemaVersion", "roll", "pitch"} and level["schemaVersion"] == 1,
-            "The saved leveling file has an unsupported schema.")
-    require(all(finite(level[k]) and abs(level[k]) <= 10000 for k in ("roll", "pitch")), "Saved leveling values are outside supported bounds.")
+def validate_learning(hover=None, level=None):
+    if level is not None:
+        require(isinstance(level, dict) and set(level) == {"schemaVersion", "roll", "pitch"} and level["schemaVersion"] == 1,
+                "The saved steam leveling file has an unsupported schema.")
+        require(all(finite(level[k]) and abs(level[k]) <= 10000 for k in ("roll", "pitch")), "Saved leveling values are outside supported bounds.")
+    if hover is None:
+        return
     require(isinstance(hover, dict) and set(hover) == {"schemaVersion", "bandBlocks", "bands"} and
             hover["schemaVersion"] == 1 and hover["bandBlocks"] == 20, "The saved hover file has an unsupported schema.")
     bands = hover["bands"]
@@ -380,15 +383,17 @@ def collect(core, include_learning=True, log=lambda s: None):
     notes = []
     if include_learning:
         paths = {k: core / v.lstrip("/") for k, v in LEARNING.items()}
-        present = [p.exists() for p in paths.values()]
-        if not any(present):
+        values = {k: decode(snap.read(p), p.name) for k, p in paths.items() if p.exists()}
+        if not values:
             notes.append("No saved hover/level learning was present. Fresh cores will learn it during flight.")
         else:
-            require(all(present), "Only one learning file is present. Choose another save or turn off Include saved learning.")
-            values = {k: decode(snap.read(p), p.name) for k, p in paths.items()}
-            validate_learning(values["hover"], values["level"])
-            calibration = {LEARNING[k]: encode(values[k]) for k in ("hover", "level")}
-            notes.append(f"Included {len(values['hover']['bands'])} saved hover bands and roll/pitch leveling bias.")
+            require(all(isinstance(value, dict) for value in values.values()), "Saved learning must be a JSON object.")
+            validate_learning(**values)
+            calibration = {LEARNING[k]: encode(value) for k, value in values.items()}
+            if "hover" in values:
+                notes.append(f"Included {len(values['hover']['bands'])} saved hover bands.")
+            if "level" in values:
+                notes.append("Included fine-steam roll/pitch bias.")
     else:
         notes.append("Saved learning was intentionally excluded.")
     assets_manifest = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
@@ -538,7 +543,7 @@ def installer_readme(manifest, report):
             "with core stopped; it verifies all objects and requires the same core runtime.\n"
             "Use the Windows updater for core/state replacement and loose-file migration.\n"
             "Keep this disk or media for installation and repair.\n\n"
-            "If included, saved hover/level defaults seed missing core learning files only.\n"
+            "Included hover and fine-steam defaults seed missing core learning only.\n"
             "Different loads or balloon layouts may need further settling and learning.\n\n"
             "This release contains the maintained project source. File/package checks do not establish\n"
             "which code was running in-game, compile Lua, or certify flight behavior.\n")
@@ -803,7 +808,7 @@ def gui():
     source_row = ttk.Frame(frame);source_row.pack(fill="x", pady=(5, 15))
     ttk.Entry(source_row, textvariable=source).pack(side="left", fill="x", expand=True)
     ttk.Button(source_row, text="Browse…", command=lambda: choose(source)).pack(side="right", padx=(8, 0))
-    ttk.Checkbutton(frame, variable=learning, text="Include shipped hover and leveling defaults").pack(anchor="w")
+    ttk.Checkbutton(frame, variable=learning, text="Include shipped hover and fine-steam defaults").pack(anchor="w")
     status = tk.StringVar(value="Ready")
     row = ttk.Frame(frame);row.pack(fill="x", pady=(0, 10))
     button = ttk.Button(row, text="Build installer");button.pack(side="left")

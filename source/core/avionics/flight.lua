@@ -12,6 +12,7 @@ local Registry = require("avionics.config_registry")
 -- Bulk vents carry altitude demand; the burner carries small section trim.
 local PID=require("avionics.pid")
 local Controls=require("avionics.controls")
+local Thrust=require("avionics.thrust")
 local TelemetryRecovery=require("avionics.telemetry_recovery")
 local Anchor=require("avionics.anchor")
 local Autopilot=require("avionics.autopilot")
@@ -221,7 +222,7 @@ end
 -- Section: Leveling | Chamber-height feedback and retained trim allocation.
 -- Summary: Load persisted leveling calibration.
 function Flight:configureLevelMemory(storage,dependencies,path)
-    self.learning:configureLevelMemory(storage,dependencies,path)
+    self.learning:configureLevelMemory(storage,dependencies,path or "/avionics/data/steam-level-bias.json")
 end
 -- Summary: Load persisted hover calibration.
 function Flight:configureHoverMemory(storage,dependencies,path)
@@ -245,16 +246,20 @@ end
 -- SYSTEMS and RESTART SYSTEMS. A confirmed STOP SYSTEMS saves it as disabled. When it is disabled,
 -- READY enables it automatically after 10 s of steady altitude hold, retrying every 2 s while
 -- propulsion refuses.
--- Summary: Save propulsion as disabled when STOP SYSTEMS is confirmed, cancelling AP and the anchor.
-function Flight:disablePropulsionForStop(io,now)
+-- Summary: Cancel guidance and save propulsion as disabled after a systems stop or power loss.
+function Flight:disablePropulsionForStop(io,now,powerReason)
     local thrust=io.thrust
     if not thrust or type(thrust.setEnabled)~="function" then return end
     if not (thrust.config and thrust.config.thrust and thrust.config.thrust.enabled==true) then return end
-    if io.autopilot then io.autopilot:cancel(io,self.controls,"SYSTEMS STOPPED",false) end
-    if io.positionAnchor then io.positionAnchor:cancel(self.controls,"SYSTEMS STOPPED") end
-    local accepted,reason=thrust:setEnabled(io,now,self.controls,false,self.storage,self.settingsDependencies,
-        "PROPULSION OFF: SYSTEMS STOPPED")
-    if not accepted then logOperationIssue(self,"flight","propulsion disable at stop",reason) end
+    local reason=powerReason or "SYSTEMS STOPPED"
+    local ap,anchor=io.autopilot,io.positionAnchor
+    if ap and (not powerReason or ap.active or ap.handover) then ap:cancel(io,self.controls,reason,false) end
+    if anchor and (not powerReason or anchor.active) then anchor:cancel(self.controls,reason) end
+    local accepted,saveReason=thrust:setEnabled(io,now,self.controls,false,self.storage,self.settingsDependencies,
+        powerReason or "PROPULSION OFF: SYSTEMS STOPPED")
+    if not accepted then
+        logOperationIssue(self,"flight",powerReason and "propulsion power loss" or "propulsion disable at stop",saveReason)
+    end
 end
 -- Summary: Enable propulsion once per start sequence after the altitude hold has stayed settled.
 function Flight:autoEnablePropulsion(io,s,now)
@@ -285,34 +290,43 @@ end
 
 -- Summary: Seed applied leveling trim from the retained bias.
 function Flight:seedLevelBias()
-    local bias=self.learning.levelBias
+    local bias=self.learning.levelBiasSaved or (not self.learning.levelWriteFailed and self.learning.levelBias)
     if type(bias)~="table" then return end
     self.leveling.coarseSteamTrim={roll=bias.roll,pitch=bias.pitch}
     self.leveling.coarseSteamTrimIntegral={roll=bias.roll,pitch=bias.pitch}
-    self.leveling.coarseSteamTrimEngaged={roll=bias.roll~=0,pitch=bias.pitch~=0}
+    self.leveling.steamBiasApplied={roll=bias.roll,pitch=bias.pitch}
 end
--- Summary: Return learned leveling to the saved level bias (zero when none is saved) during the altitude hold.
+-- Summary: Reset the live leveling bias target to zero during altitude hold.
 function Flight:resetLeveling(io,now)
     local s=self.systems.run
     if not s or s.phase~="READY" then return false,"RESET LEVELING NEEDS START SYSTEMS READY" end
     if s.telemetryRecovery then return false,"WAIT FOR LIFT TELEMETRY RECOVERY" end
-    local bias=self.learning.levelBias
-    local saved=type(bias)=="table" and finite(bias.roll) and finite(bias.pitch)
-    local roll,pitch=saved and bias.roll or 0,saved and bias.pitch or 0
-    -- The learned split jumps to the reset value; the applied split follows at the leveling slew rate.
-    self.leveling.coarseSteamTrimIntegral={roll=roll,pitch=pitch}
+    -- Let the applied bias follow the zero target at the normal slew rate.
+    self.leveling.coarseSteamTrimIntegral={roll=0,pitch=0}
     self.leveling.coarseSteamTrimEngaged={roll=false,pitch=false}
     if self.leveling.rollTrim then self.leveling.rollTrim:reset() end
     if self.leveling.pitchTrim then self.leveling.pitchTrim:reset() end
     self.leveling.levelRates=nil;self.leveling.levelTiltSince=nil
-    local reason=saved and "LEVELING RESET TO SAVED BIAS" or "LEVELING RESET TO ZERO"
-    emitCoreLog(string.format("%s (roll %.1f, pitch %.1f)",reason,roll,pitch),"core.flight.leveling")
+    self.leveling.steamBiasDwell=nil
+    self.learning.levelWindow=nil
+    local reason="LEVELING RESET TO ZERO"
+    emitCoreLog(reason,"core.flight.leveling")
     return true,reason
 end
 -- Section: Leveling | Chamber-height feedback and retained trim allocation.
--- Summary: Offer applied steam trim to persistent leveling memory.
-function Flight:rememberLevelBias(now,force)
-    self.learning:rememberLevelBias(self.leveling.coarseSteamTrim,now,force)
+local LEVEL_LEARNING_MAX_RATE=0.1 -- Chamber-height difference blocks per second.
+
+-- Summary: Offer a live trim sample only during a fresh, stable, level altitude hold.
+function Flight:rememberLevelBias(now,run,vessel)
+    local trim=self.leveling.trimStatus
+    local rates=self.leveling.levelRates
+    local steady=run.phase=="READY" and run.airborne and not run.telemetryRecovery and
+        trim and trim.levelIndicated and not trim.authorityLimited and not trim.coarseSteamTrimReason and
+        rates and rates.at==now and finite(rates.roll) and finite(rates.pitch) and
+        math.abs(rates.roll)<=LEVEL_LEARNING_MAX_RATE and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
+        finite(run.target) and finite(vessel.altitude) and finite(vessel.verticalSpeed) and
+        math.abs(vessel.altitude-run.target)<=1.5 and math.abs(vessel.verticalSpeed)<=0.05
+    self.learning:observeLevelBias(self.leveling.steamBiasApplied,steady,now)
 end
 -- Section: Emergency lift | Latched operator shutdown and verified disarm.
 -- Summary: Write the accepted Kill Lift latch to its persistent record.
@@ -323,6 +337,7 @@ end
 -- Summary: Reset the leveling loops while optionally retaining the applied coarse trim.
 function Flight:resetTrim(preserveCoarse)
     self.leveling:resetTrim(preserveCoarse)
+    self.learning.levelWindow=nil
 end
 
 -- Summary: Verify that chamber sample timestamps are suitable for trim.
@@ -337,7 +352,7 @@ end
 
 -- Summary: Apply the current coarse leveling differential to the provider target map.
 function Flight:applyCoarseSteamTrim(io,base,model,now)
-    return self.leveling:applyCoarseSteamTrim(io,base,model,now)
+    return self.leveling:applyCoarseSteamTrim(io,base,model,now,self.systems.run~=nil)
 end
 
 Flight.PID_LABELS=Settings.PID_LABELS
@@ -1171,6 +1186,8 @@ local SYSTEMS_LIFT_PROGRESS_EPSILON=Dynamics.SYSTEMS_LIFT_PROGRESS_EPSILON
 -- ceiling ramp and can mistake actuator excitation time for envelope delay.
 local SYSTEMS_RECOVERY_RETRY_SECONDS=1.5
 local SYSTEMS_SAMPLE_GAP_SECONDS=3
+local LAUNCH_LEVEL_CLEARANCE_BLOCKS=1
+local LAUNCH_LEVEL_HEIGHT_BLOCKS=2
 local SYSTEMS_ENVELOPE_TIMEOUT_SECONDS=120
 local SYSTEMS_FULL_BOILER_EFFICIENCY=Dynamics.SYSTEMS_FULL_BOILER_EFFICIENCY
 -- Startup boiler gate: START SYSTEMS waits this long for every bulk vent
@@ -1478,6 +1495,8 @@ end
 
 -- Summary: Validate the inputs and bindings needed to begin systems operation.
 function Flight:systemsPreflight(io,now)
+    local powerReason=Thrust.powerBlockReason(io,now)
+    if powerReason then return nil,powerReason end
     if not self.config or not self.vertical.outer or not self.vertical.inner then return nil,"SYSTEMS FLIGHT CONTROL CONFIGURATION UNAVAILABLE" end
     local c=self.config
     if self.tuning.run or self.tuning.review then return nil,"PID TUNING IN PROGRESS" end
@@ -1494,6 +1513,9 @@ function Flight:systemsPreflight(io,now)
         return nil,"VESSEL MASS / GRAVITY UNAVAILABLE"
     end
     if not airPressure(v) then return nil,"VESSEL AIR PRESSURE UNAVAILABLE" end
+    if v.altitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS>c.altitude_ceiling and not self:systemsAirborneAtStart(io) then
+        return nil,"INSUFFICIENT CLEARANCE BELOW ALTITUDE CEILING"
+    end
     local inputFresh,inputReason=systemsInputsReady(self.controls,io,now,stale)
     if not inputFresh then return nil,inputReason or "COCKPIT INPUTS STALE" end
     if type(io.sendSystemsCommand)~="function" or type(io.sendSystemsStop)~="function" then
@@ -1821,7 +1843,6 @@ function Flight:captureSystemsBaseline(io,s,now)
     -- Carrying it into READY adds lift after the braking limiter and can
     -- overpower a negative speed-loop correction through the selected height.
     s.climbStallBoost=0;s.climbStallSince=nil;s.holdDriftSince=nil
-    self:rememberLevelBias(now,true)
     s.reason="HOLDING SELECTED ALTITUDE"
     clearOperationIssue(self,"flight","systems","Core flight systems recovered: stable altitude hold reached")
 end
@@ -1912,8 +1933,6 @@ function Flight:startSystemsAirborne(io,now,prepared)
     s.baseline=copyMaps(maps)
     s.appliedMaps=copyMaps(maps)
     s.acquisitionTimeout=86400
-    s.launchComplete=true
-    s.launchDurationSeconds=0
     s.acquisitionPidActive=false
     s.airborne=true
     s.airborneStart=true
@@ -1939,8 +1958,9 @@ end
 -- Summary: Validate startup and initialize its probe, target and retained-identity state.
 function Flight:startSystems(io,now,prepared)
     if self.systems.run then return false,"START SYSTEMS ALREADY ACTIVE" end
-    local reason
-    if not prepared then prepared,reason=self:systemsPreflight(io,now) end
+    local reason=Thrust.powerBlockReason(io,now)
+    if reason then prepared=nil
+    elseif not prepared then prepared,reason=self:systemsPreflight(io,now) end
     if not prepared then
         self.systemsAvailable=false;self.systemsBlockedReason=reason
         logOperationIssue(self,"flight","systems","START SYSTEMS FAILED: "..tostring(reason))
@@ -1960,6 +1980,7 @@ function Flight:startSystems(io,now,prepared)
     local s=Systems.newRun(prepared,io.vessel.altitude,now)
     s.phase="PROBING"
     s.launchDurationSeconds=self.config.launch_settle_seconds
+    s.launchLevelTarget=math.min(io.vessel.altitude+LAUNCH_LEVEL_HEIGHT_BLOCKS,self.config.altitude_ceiling)
     s.probeTargets=prepared.probeTargets
     s.controlStartTargets=prepared.controlTargets
     s.retainedBulk=prepared.retainedBulk or {}
@@ -2033,7 +2054,7 @@ function Flight:abortRecoveryState(io,now)
     if not maps then return nil,mapReason end
     s.currentTargets=copyMaps(maps);s.coarseTrimApplied=copyMaps(coarse)
     s.appliedMaps=copyMaps(maps);s.pending=nil;s.batchTargets=nil;s.batchStage=nil;s.batchCoarseTrimApplied={}
-    s.telemetryRecovery=nil;s.launchComplete=true;s.launchDurationSeconds=0;s.airborne=true
+    s.telemetryRecovery=nil;s.launchLevelTarget=nil;s.airborne=true
     s.climbStallBoost=0;s.climbStallSince=nil;s.holdDriftSince=nil
     return s
 end
@@ -2141,9 +2162,6 @@ end
 local function enterMainLift(self,io,s,now,resetCoarse)
     s.phase="MAIN_LIFT"
     s.phaseStartedAt=now
-    if not s.launchStartedAt and (s.launchDurationSeconds or 0)>0 then
-        s.launchStartedAt=now
-    end
     s.baseline=copyMaps(s.currentTargets)
     self.baseline=copyMaps(s.currentTargets)
     self.vertical.outer:reset(io.vessel.altitude)
@@ -2826,57 +2844,40 @@ local function cappedCoarseTrim(io,base,capped)
     return applied
 end
 
--- Summary: Apply coarse trim to base targets and cap the result to balanced capacity.
--- Launch skips capacity checks if trim could not produce a map. Active control
--- and legacy hold let the cap report the missing map using its normal error.
-local function finalizeLiftTargets(self,io,base,model,now,skipMissingTrim)
+-- Summary: Bound lift targets and apply steam trim in the order required by the active controller.
+local function finalizeLiftTargets(self,io,base,model,now)
+    if self.systems.run then
+        -- Cap the common demand before allocating paired changes so later
+        -- per-quadrant clipping cannot turn trim into a net lift command.
+        local bounded,reason,limited=self:capBalancedTargets(io,base,model)
+        if not bounded then return nil,reason,limited end
+        return self:applyCoarseSteamTrim(io,bounded,model,now),reason,limited,bounded
+    end
     local trimmed=self:applyCoarseSteamTrim(io,base,model,now)
-    if skipMissingTrim and not trimmed then return trimmed end
     return self:capBalancedTargets(io,trimmed,model)
 end
 
--- Summary: Hold launch ceilings and level the hull while altitude PID is paused.
-local function systemsLaunchSettling(self,io,now,s,balanced)
-    local remaining=math.max(0,(s.launchDurationSeconds or 0)-(now-s.launchStartedAt))
-    if remaining>0 then
-        s.acquisitionPidActive=false;self.vertical.effort=0;self.vertical.verticalTarget=0
-        s.lastPidAt=now;s.lastLiftProgressAt=now
-        if now-s.lastControlAt>=io.config.network.sample_interval_seconds then
-            local launchDt=clamp(now-(s.lastControlAt or now),0.05,3)
-            s.lastControlAt=now
-            -- Keep leveling while the altitude PID is paused: an uneven
-            -- fill pitches the ship hardest during these first seconds.
-            local launchMaps,launchApplied=s.currentTargets,s.coarseTrimApplied
-            local trimmedOk=s.baseline and self:updateTrim(io,s.baseline,launchDt,launchDt,now)
-            if trimmedOk then
-                local base={}
-                for _,q in ipairs(QUADS) do
-                    base[q]={}
-                    for name,value in pairs(s.currentTargets[q] or {}) do
-                        local applied=s.coarseTrimApplied and s.coarseTrimApplied[q] and s.coarseTrimApplied[q][name]
-                        base[q][name]=finite(applied) and value-applied or value
-                    end
-                end
-                local capped=finalizeLiftTargets(self,io,base,balanced,now,true)
-                if capped then
-                    launchMaps,launchApplied=capped,cappedCoarseTrim(io,base,capped)
-                end
-            end
-            self:beginSystemsBatch(io,"control",launchMaps,now,launchApplied)
-            if not self.systems.run or s.telemetryRecovery then return end
-        end
-        s.reason="LAUNCH SETTLING / PID PAUSED: "..string.format("%.1f",remaining).."s"
-        self.reason=s.reason
-        self.systemsSnapshot={active=true,available=false,phase="LAUNCH",pending=s.pending~=nil,
-            complete=false,target=s.target,reason=s.reason,pidActive=false,launchRemainingSeconds=remaining}
-        return
+-- Summary: Release the launch altitude after settled airborne pitch has held for the configured dwell.
+local function captureLaunchPitch(self,io,s,v,now)
+    if not s.launchLevelTarget then return end
+    local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
+    local stable=s.launchAirborne and v.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and trim and
+        not trim.grounded and finite(trim.pitchHeightError) and
+        math.abs(trim.pitchHeightError)<=math.max(0.25,self.config.trim_deadband_blocks) and
+        rates and rates.at==now and finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
+        math.abs(v.verticalSpeed)<=self.config.hover_max_vertical_speed
+    if not stable or (s.launchLevelSampleAt and now-s.launchLevelSampleAt>SYSTEMS_SAMPLE_GAP_SECONDS) then
+        s.launchLevelSince=nil
     end
-    s.launchComplete=true
-    self.vertical.outer:reset(io.vessel.altitude);self.vertical.inner:reset(io.vessel.verticalSpeed)
-    s.dynamics=nil;s.acquisitionMotionSamples=0;s.acquisitionMotionReadyAt=nil
-    s.lastPidAt=now;s.lastControlAt=now;s.lastSystemsUpdateAt=now
-    s.reason="LAUNCH SETTLED; BUILDING LIFT TO TARGET"
-    return
+    s.launchLevelSampleAt=stable and now or nil
+    if not stable then return end
+    s.launchLevelSince=s.launchLevelSince or now
+    if now-s.launchLevelSince<math.max(s.launchDurationSeconds or 0,io.config.network.sample_interval_seconds) then return end
+    s.launchLevelTarget=nil
+    self.vertical.outer:reset(v.altitude)
+    s.acquisitionMotionSamples=0;s.acquisitionMotionReadyAt=nil
+    s.supportCorrectionRemainders={}
+    s.reason="LAUNCH LEVEL; ACQUIRING SEL ALT"
 end
 
 -- Summary: Advance altitude guidance on fresh control intervals, cap provider targets and issue the next batch.
@@ -2897,7 +2898,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     local supportSettled=math.abs(actualRatio-supportTarget)<=supportTolerance and
         not (actualRatio<supportTarget and finite(measuredLiftRate) and
             measuredLiftRate< -supportTolerance/math.max(responseSeconds,1))
-    if s.phase=="MAIN_LIFT" then
+    if s.phase=="MAIN_LIFT" and not s.launchLevelTarget then
         if self:systemsCaptureReady(s,v,now,supportSettled,actualRatio) then
             self:captureSystemsBaseline(io,s,now)
         end
@@ -2939,7 +2940,6 @@ local function systemsActiveControl(self,io,now,s,balanced)
         if s.acquisitionPidActive then
             local trimOk,trimReason=self:updateTrim(io,s.baseline,pidDt,slewDt,now)
             if not trimOk then self:stopSystems(io,trimReason or "SYSTEMS TRIM DATA UNAVAILABLE",now);return end
-            if s.airborne and self.leveling.trimStatus and self.leveling.trimStatus.levelIndicated then self:rememberLevelBias(now) end
         end
     end
     local maps,direction,allAtMaximum,curveTelemetry
@@ -2978,7 +2978,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     end
     s.lastPidAt=now
     local baseMaps=copyMaps(maps)
-    local capped,capReason,capacityLimited=finalizeLiftTargets(self,io,baseMaps,balanced,now)
+    local capped,capReason,capacityLimited,trimBase=finalizeLiftTargets(self,io,baseMaps,balanced,now)
     if not capped then
         balanced.phase="INFEASIBLE";balanced.reason=capReason or "BALANCED PROVIDER FLOOR LIMIT UNAVAILABLE"
         s.balancedReason=balanced.reason;s.reason=balanced.reason
@@ -3004,8 +3004,13 @@ local function systemsActiveControl(self,io,now,s,balanced)
         end
     elseif s.phase~="READY" then s.lastLiftProgressAt=now end
     s.lastLiftRatio=actualRatio
-    local appliedCoarse=cappedCoarseTrim(io,baseMaps,maps)
-    self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
+    local appliedCoarse=cappedCoarseTrim(io,trimBase or baseMaps,maps)
+    local sent=self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
+    if s.phase=="MAIN_LIFT" and sent and self.systems.run==s and not s.telemetryRecovery then
+        captureLaunchPitch(self,io,s,v,now)
+    elseif s.phase=="READY" and sent then
+        self:rememberLevelBias(now,s,io.vessel)
+    end
     self.systemsSnapshot=FlightSnapshot.guidedRun(s,true,s.phase=="READY",{
         liftRatio=actualRatio,desiredLiftRatio=desiredRatio,
         verticalSpeedTarget=self.vertical.verticalTarget or desiredVs,effort=self.vertical.effort,
@@ -3015,6 +3020,12 @@ end
 -- Summary: Advance startup, acquisition, recovery and altitude-hold target batches.
 function Flight:updateSystems(io,now)
     local s=self.systems.run
+    if not s or s.phase~="READY" or s.telemetryRecovery then
+        self.learning.levelWindow=nil
+        if not s or not s.launchAirborne or not s.launchLevelTarget or s.telemetryRecovery then
+            self.leveling.steamBiasDwell=nil
+        end
+    end
     if not s then
         local prepared,reason=self:systemsPreflight(io,now)
         self.systemsAvailable=prepared~=nil;self.systemsBlockedReason=reason
@@ -3033,6 +3044,8 @@ function Flight:updateSystems(io,now)
     end
     local good,fault,abortDetails=self:systemsGuard(io,now,s)
     if not good then
+        self.learning.levelWindow=nil
+        self.leveling.steamBiasDwell=nil
         if TelemetryRecovery.isTransientGuardFault(io,s,now,fault,self) then
             TelemetryRecovery.suspend(self,s,now,fault)
             self:updateSystemsRecovery(io,now,s)
@@ -3041,6 +3054,7 @@ function Flight:updateSystems(io,now)
     end
     local previousUpdateAt=s.lastSystemsUpdateAt
     if finite(previousUpdateAt) and now-previousUpdateAt>SYSTEMS_SAMPLE_GAP_SECONDS then
+        self.learning.levelWindow=nil
         local pending=s.pending and s.pending[QUADS[1]]
         local pendingAckSeconds=pending and finite(pending.sentAt) and now-pending.sentAt or nil
         -- Scheduling gaps suspend integration and retain lift; recovery must
@@ -3070,6 +3084,11 @@ function Flight:updateSystems(io,now)
         end
     end
     self:observeSystemsDynamics(io,s,now)
+    if s.phase=="MAIN_LIFT" and s.launchLevelTarget and
+        io.vessel.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and
+        s.dynamics and finite(s.dynamics.actualRatio) and s.dynamics.actualRatio>=0.9 then
+        s.launchAirborne=true
+    end
     s.warning=systemsWarning(io,s)
     self.reason=s.reason or self.reason
     if (s.phase=="MAIN_LIFT" or s.phase=="READY") and self.controls and
@@ -3080,7 +3099,8 @@ function Flight:updateSystems(io,now)
         if s.target~=self.controls.targets.altitude then s.supportCorrectionRemainders={} end
         s.target=self.controls.targets.altitude
     end
-    local balanced,balancedReason=self:balancedLiftModel(io,s.target,now)
+    local controlTarget=s.phase=="MAIN_LIFT" and s.launchLevelTarget or s.target
+    local balanced,balancedReason=self:balancedLiftModel(io,controlTarget,now)
     self.balancedLift=balanced;s.balancedLift=balanced
     if balanced.phase=="UNAVAILABLE" or balanced.phase=="INFEASIBLE" then
         s.balancedReason=balancedReason or balanced.reason or "BALANCED LIFT CAPACITY UNAVAILABLE"
@@ -3099,9 +3119,6 @@ function Flight:updateSystems(io,now)
     if s.phase=="VENT_IGNITION" then return end
     if s.phase~="MAIN_LIFT" and s.phase~="READY" then
         self:stopSystems(io,"INVALID SYSTEMS PHASE",now);return
-    end
-    if s.phase=="MAIN_LIFT" and s.launchStartedAt and not s.launchComplete then
-        return systemsLaunchSettling(self,io,now,s,balanced)
     end
     if balanced.phase=="UNAVAILABLE" or balanced.phase=="INFEASIBLE" then
         s.reason=s.balancedReason or balanced.reason or "BALANCED LIFT CAPACITY UNAVAILABLE"
@@ -3361,6 +3378,12 @@ function Flight:update(io,now)
     if self.controls then self.controls:update(io,now) end
     self.settingsEntries=Settings.entries(io.config,self.settingsEntries,self.settingsConfig)
     self.settingsConfig=io.config
+    local powerReason=Thrust.powerBlockReason(io,now)
+    if powerReason and (io.config.thrust or {}).enabled==true then
+        -- A power trip takes precedence over this launch's automatic propulsion engagement.
+        if self.systems.run then self.systems.run.propulsionAutoDone=true end
+        self:disablePropulsionForStop(io,now,powerReason)
+    end
     if self.systems.run then self:setSystemsIntent(true)
     elseif not self.emergency.latched then pcall(self.autoResumeSystems,self,io,now) end
     if self.emergency.latched then
@@ -3543,6 +3566,10 @@ function Flight:decorate(snapshot,io,now)
     local bias=self.config and self.config.manual_fore_aft_trim_blocks
     if not finite(bias) then bias=0 end
     trimControl.manualForeAftBias=bias
+    if self.systems.run then trimControl.steamTrimGasPerChamber=true end
+    local savedLevelBias=self.learning.levelBiasSaved
+    trimControl.savedLevelRoll=savedLevelBias and savedLevelBias.roll
+    trimControl.savedLevelPitch=savedLevelBias and savedLevelBias.pitch
     trimControl.manualTargetForeAftHeightDifferenceBlocks=bias
     trimControl.manualTrimMinimum=MANUAL_TRIM_MIN
     trimControl.manualTrimMaximum=MANUAL_TRIM_MAX

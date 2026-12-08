@@ -11,6 +11,11 @@ local steamCount=LiftModel.steamCount
 local QUADS={"FL","FR","BL","BR"}
 local Vertical={}
 
+-- Keep grounded starts near the launch altitude until the airborne pitch capture completes.
+local function controlAltitude(s)
+    return s.launchLevelTarget or s.target
+end
+
 -- Summary: Bind altitude and vertical speed controllers to the live gains.
 function Vertical.new(config)
     return setmetatable({config=config,outer=config and PID.new(config.altitude_pid),
@@ -272,7 +277,7 @@ local function systemsSupportDemand(self,io,s,dt,desiredRatio,actualRatio,now,sl
     local envelopeHorizon=systemsStartupEnvelopeHorizon(lag,state.sampleSeconds)
     if s.phase=="MAIN_LIFT" and startupHorizon and controlRatio>desiredRatio and actualRatio<desiredRatio and
         finite(v.verticalSpeed) and v.verticalSpeed<=(self.config.hover_max_vertical_speed or 0.2) and
-        finite(v.altitude) and finite(s.target) and s.target>v.altitude then
+        finite(v.altitude) and finite(controlAltitude(s)) and controlAltitude(s)>v.altitude then
         -- A forecast may show that the current ceiling is still filling toward
         -- hover support. While actual lift is below demand and the vessel has
         -- not begun a controlled climb, hold the ceiling and let that measured
@@ -366,7 +371,7 @@ local function systemsBrakingBudgets(self,s,demand)
         local altitudeMargin=s.phase=="MAIN_LIFT" and hoverSpeed*response or maxVs*response
         local altitudeScale=s.phase=="MAIN_LIFT" and math.max(hoverSpeed*response,1) or
             math.max(maxVs*response,1)
-        local remaining=(s.target or v.altitude)-projectedY-stoppingDistance-altitudeMargin
+        local remaining=(controlAltitude(s) or v.altitude)-projectedY-stoppingDistance-altitudeMargin
         altitudeBudget=clamp(remaining/altitudeScale,0,1)
         verticalBudget=clamp((maxVs*0.5-rise)/math.max(maxVs*0.5,0.01),0,1)
         local projectedRatio=systemsProjectedSupportRatio(actualRatio,forecastLiftRate,
@@ -378,7 +383,7 @@ local function systemsBrakingBudgets(self,s,demand)
             releaseUrgency=math.max(1-altitudeBudget,1-verticalBudget,measuredLiftUrgency)
         end
         local nominal=systemsStartupNominalSpeed(self.config)
-        local remainingTarget=(s.target or v.altitude)-v.altitude
+        local remainingTarget=(controlAltitude(s) or v.altitude)-v.altitude
         if s.phase=="MAIN_LIFT" and actualRatio<desiredRatio and controlRatio>desiredRatio and
             rise<nominal*0.5 and remainingTarget>maxVs*response then
             -- Linear projection can cross demand while the vessel is still
@@ -425,8 +430,8 @@ local function systemsMotionProgress(self,s,demand,now)
             -- after support is measurably lost for a full response horizon
             -- while the selected target still calls for a meaningful climb.
             local responseHorizon=systemsStartupControlHorizon(self.config,lag,state.sampleSeconds)
-            local meaningfulClimb=finite(s.target) and finite(v.altitude) and
-                s.target-v.altitude>maxVs*math.max(self.config.hover_capture_seconds or 5,1)
+            local meaningfulClimb=finite(controlAltitude(s)) and finite(v.altitude) and
+                controlAltitude(s)-v.altitude>maxVs*math.max(self.config.hover_capture_seconds or 5,1)
             local supportLost=finite(actualRatio) and actualRatio<math.min(0.98,supportTarget-0.02)
             if s.acquisitionMotionReadyAt and meaningfulClimb and supportLost then
                 s.acquisitionMotionLostAt=s.acquisitionMotionLostAt or now
@@ -674,7 +679,7 @@ local function acquisitionBrakingSpeed(config,vessel,s,actualRatio,gravity,horiz
         envelopeHorizon+releaseDelay,gravity,s.lastDesiredRatio)
     local acceleration=systemsStartupAcceleration(config,s.responseLagSeconds,state.sampleSeconds,s.lastAckWaitSeconds)
     local speedLead=math.max(0,vessel.verticalSpeed)*horizon
-    local remaining=math.max(0,s.target-vessel.altitude-projectedRise-speedLead)
+    local remaining=math.max(0,controlAltitude(s)-vessel.altitude-projectedRise-speedLead)
     return math.sqrt(2*acceleration*remaining)
 end
 
@@ -713,7 +718,7 @@ local function acquisitionVerticalDemand(self,io,s,demand,controls)
     local leadVs=v.verticalSpeed+leadAcceleration*leadSeconds
     local leadAltitude=v.altitude+(v.verticalSpeed+0.5*leadAcceleration*leadSeconds)*leadSeconds
     s.holdLeadSeconds=leadSeconds
-    local desiredVs,outerLimited=self.outer:step(s.target,leadAltitude,dt,-maxVs,maxVs)
+    local desiredVs,outerLimited=self.outer:step(controlAltitude(s),leadAltitude,dt,-maxVs,maxVs)
     -- Names the bound that set this sample's climb command, for the displays.
     local limiter=outerLimited and "MAX CLB" or "ALTITUDE PID"
     -- AP handover (AP:disengage sets controls.altitudeHandover): aim for zero
@@ -729,7 +734,7 @@ local function acquisitionVerticalDemand(self,io,s,demand,controls)
     local horizon=systemsStartupControlHorizon(c,lag,state.sampleSeconds)
     local envelopeHorizon=systemsStartupEnvelopeHorizon(lag,state.sampleSeconds)
     local hoverSpeed=c.hover_max_vertical_speed or 0.2
-    local remainingTarget=s.target-v.altitude
+    local remainingTarget=controlAltitude(s)-v.altitude
     local holdApproachActive=s.phase=="READY" and not verticalStop and
         math.abs(remainingTarget)<=math.max(4,maxVs*responseSeconds)
     if not holdApproachActive then s.holdApproach=nil end
@@ -799,7 +804,7 @@ local function acquisitionVerticalDemand(self,io,s,demand,controls)
             outerLimited=true
         end
     end
-    if startupDemand and v.altitude<s.target then
+    if startupDemand and v.altitude<controlAltitude(s) then
         local safeSpeed=acquisitionBrakingSpeed(c,v,s,actualRatio,gravity,horizon,envelopeHorizon)
         if desiredVs>safeSpeed then
             desiredVs=safeSpeed;limiter="BRAKING"
@@ -983,7 +988,7 @@ local function acquisitionSupportDemand(self,io,s,demand)
             -- neutral support without producing the requested motion.
             local normalHoldAcceleration=maxVs/SYSTEMS_STARTUP_SPEED_RAMP_SECONDS
             accelerationLimit=normalHoldAcceleration
-            local holdError=s.target-v.altitude
+            local holdError=controlAltitude(s)-v.altitude
             local brakingClearance=math.max(3,hoverSpeed*responseSeconds)
             if self.verticalTarget~=0 then
                 local direction=self.verticalTarget>0 and 1 or -1
@@ -1238,10 +1243,10 @@ function Vertical:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt,contr
         -- inputs. No integrator or trim state is changed on this fallback.
         s.acquisitionPidActive=false;s.feedForwardReason=feedReason
         s.speedLimiter="NO LIFT OUTPUT DATA"
-        local desired=clamp((s.target-v.altitude)/responseSeconds,-maxVs,maxVs)
+        local desired=clamp((controlAltitude(s)-v.altitude)/responseSeconds,-maxVs,maxVs)
         local lag=s.responseLagSeconds
         local horizon=systemsStartupControlHorizon(c,lag,(s.dynamics or {}).sampleSeconds)
-        if startupDemand and v.altitude<s.target then
+        if startupDemand and v.altitude<controlAltitude(s) then
             local envelopeHorizon=systemsStartupEnvelopeHorizon(lag,state.sampleSeconds)
             desired=math.min(desired,acquisitionBrakingSpeed(c,v,s,actualRatio,gravity,horizon,envelopeHorizon))
         end

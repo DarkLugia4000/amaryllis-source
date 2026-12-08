@@ -45,6 +45,32 @@ def read_json(path):
     return value
 
 
+def read_learning(data):
+    """Read the active vessel calibration, falling back only for older saves."""
+    names = {"hoverOffset": "hover-offset.json", "steamLevelBias": "steam-level-bias.json"}
+    for name in ("vessel-state.json", "persistent-state.json"):
+        state_path = data / name
+        candidates = [path for path in (state_path, data / (name + ".bak")) if path.exists()]
+        if not candidates:
+            continue
+        for path in candidates:
+            try:
+                state = read_json(path)
+            except ValueError:
+                continue
+            sections = state.get("sections")
+            if state.get("schemaVersion") == 1 and isinstance(sections, dict) and isinstance(state.get("previous"), dict):
+                values = {name: sections[key] for key, name in names.items() if key in sections}
+                if not all(isinstance(value, dict) for value in values.values()):
+                    raise ValueError("Saved calibration sections must be JSON objects in " + str(path))
+                steam_seed = data / names["steamLevelBias"]
+                if steam_seed.name not in values and steam_seed.is_file():
+                    values[steam_seed.name] = read_json(steam_seed)
+                return values
+        raise ValueError("No valid vessel state in " + str(state_path))
+    return {name: read_json(data / name) for name in names.values() if (data / name).exists()}
+
+
 def find_core(selection):
     """Resolve a save, computer directory, core folder or config to one unambiguous core."""
     selection = Path(selection).resolve()
@@ -106,9 +132,17 @@ def number(value, label):
 def encoded(value, original):
     """Serialize changed JSON using the destination's existing newline convention."""
     text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    if b"\r\n" in original:
+    if original is not None and b"\r\n" in original:
         text = text.replace("\n", "\r\n")
     return text.encode("utf-8")
+
+
+def read_optional_bytes(path):
+    """Distinguish a missing calibration file from a read failure."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 class ImportPlan:
@@ -122,10 +156,10 @@ class ImportPlan:
         self.originals = {}
         self.backup = None
 
-    def stage(self, relative, data, expected=None):
-        """Retain the exact original bytes for each changed source file."""
-        original = (self.root / relative).read_bytes()
-        if expected is not None and original != expected:
+    def stage(self, relative, data, expected):
+        """Retain the original bytes or absence of each changed source file."""
+        original = read_optional_bytes(self.root / relative)
+        if original != expected:
             raise ValueError("Source changed during preview: " + relative)
         if original != data:
             self.originals[relative] = original
@@ -136,11 +170,13 @@ class ImportPlan:
         if not self.files:
             return
         for name, original in self.originals.items():
-            if (self.root / name).read_bytes() != original:
+            if read_optional_bytes(self.root / name) != original:
                 raise ValueError("Source changed after preview: " + name)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         self.backup = self.root / "output/tuning-imports" / stamp
         for name, original in self.originals.items():
+            if original is None:
+                continue
             backup = self.backup / name
             backup.parent.mkdir(parents=True, exist_ok=True)
             backup.write_bytes(original)
@@ -149,7 +185,7 @@ class ImportPlan:
             for name, data in self.files.items():
                 target = self.root / name
                 # Recheck immediately before replacement as well as before the backup.
-                if target.read_bytes() != self.originals[name]:
+                if read_optional_bytes(target) != self.originals[name]:
                     raise ValueError("Source changed during import: " + name)
                 temporary = target.with_name(target.name + ".tuning-import-" + uuid.uuid4().hex + ".tmp")
                 created = False
@@ -166,8 +202,12 @@ class ImportPlan:
             for name in reversed(written):
                 target = self.root / name
                 # Preserve any newer edit made after this importer wrote its bytes.
-                if target.read_bytes() == self.files[name]:
-                    target.write_bytes(self.originals[name])
+                if read_optional_bytes(target) == self.files[name]:
+                    original = self.originals[name]
+                    if original is None:
+                        target.unlink()
+                    else:
+                        target.write_bytes(original)
             raise
 
 
@@ -240,23 +280,21 @@ def plan_import(root, selection, include_learning=True):
     plan.stage(NAVIGATION, nav_text.encode("utf-8"), nav_raw)
     if include_learning:
         from project import builder_module
-        paths = [source.parent / "data" / name for name in ("hover-offset.json", "level-bias.json")]
-        if any(p.exists() for p in paths):
-            if not all(p.is_file() for p in paths):
-                raise ValueError("Learning import needs both hover-offset.json and level-bias.json; use --no-learning to skip")
-            values = [read_json(path) for path in paths]
+        values = read_learning(source.parent / "data")
+        if values:
             builder = builder_module()
             try:
-                builder.validate_learning(*values)
+                builder.validate_learning(values.get("hover-offset.json"), values.get("steam-level-bias.json"))
             except builder.BuildError as error:
                 raise ValueError(str(error)) from error
-            for path, value in zip(paths, values):
-                relative = CALIBRATION + path.name
-                original = (root / relative).read_bytes()
-                if value != read_json(root / relative):
+            for name, value in values.items():
+                relative = CALIBRATION + name
+                original = read_optional_bytes(root / relative)
+                before = read_json(root / relative) if original is not None else None
+                if value != before:
                     plan.stage(relative, encoded(value, original), original)
-                    plan.changes.append({"setting": "calibration." + path.name,
-                                         "before": read_json(root / relative), "after": value})
+                    plan.changes.append({"setting": "calibration." + name,
+                                         "before": before, "after": value})
     return plan
 
 
@@ -281,7 +319,7 @@ def run(root, selection, apply=False, push=False, include_learning=True):
         if push and git(root, "status", "--porcelain"):
             raise ValueError("Checkout changed during preview; refusing publication")
         plan.apply()
-        if plan.backup:
+        if plan.backup and plan.backup.exists():
             print("Original source backed up to " + str(plan.backup))
         if push and plan.files:
             for name, data in plan.files.items():

@@ -6,6 +6,14 @@ local finite,clamp=Mathx.finite,Mathx.clamp
 local Leveling={manualMinimum=-2,manualMaximum=2}
 local MANUAL_TRIM_MIN,MANUAL_TRIM_MAX=Leveling.manualMinimum,Leveling.manualMaximum
 local QUADS={"FL","FR","BL","BR"}
+local STEAM_FAST_GAIN=16 -- Cubic metres per chamber per block of height error.
+local STEAM_FAST_LIMIT=96 -- Cubic metres per chamber.
+local STEAM_DAMPING_SECONDS=3
+local STEAM_BIAS_DWELL_SECONDS=6
+local STEAM_BIAS_MAX_AXIS_RATE=0.1 -- Blocks per second.
+local STEAM_BIAS_GAIN=3 -- Cubic metres per chamber per second per block of error.
+local STEAM_BIAS_SLEW=24 -- Cubic metres per chamber per second.
+local STEAM_BIAS_LIMIT=8000 -- Cubic metres per chamber, before measured headroom.
 
 -- Summary: Create leveling state with the live altitude-control configuration.
 function Leveling.new(config)
@@ -20,11 +28,83 @@ function Leveling:resetTrim(preserveCoarse)
         integral_limit=c.trim_pid.integral_limit,derivative_filter_seconds=c.trim_pid.derivative_filter_seconds}
     self.rollTrim=PID.new(g);self.pitchTrim=PID.new(g)
     self.trim={FL=0,FR=0,BL=0,BR=0};self.trimStatus=nil;self.levelRates=nil
+    self.steamBiasDwell=nil
+    self.steamBiasBefore=nil
     if not preserveCoarse then
         self.coarseSteamTrim={roll=0,pitch=0}
         self.coarseSteamTrimIntegral={roll=0,pitch=0}
         self.coarseSteamTrimEngaged={roll=false,pitch=false}
+        self.steamBiasApplied=nil
     end
+end
+
+-- Summary: Observe chamber-height rates for fast feedback and reject accumulated dwell after a sample gap.
+local function measureRates(self,roll,pitch,now,maxGap)
+    local rates=self.levelRates
+    local elapsed=rates and finite(now) and finite(rates.at) and now-rates.at or nil
+    if not elapsed or elapsed<0 or elapsed>maxGap then
+        rates={roll=0,pitch=0,lastRoll=roll,lastPitch=pitch,at=now}
+        self.levelRates=rates
+        self.steamBiasDwell=nil
+    elseif elapsed>0 then
+        local filter=self.config.trim_pid.derivative_filter_seconds
+        filter=finite(filter) and filter or 2
+        local alpha=elapsed/(filter+elapsed)
+        rates.roll=rates.roll+alpha*((roll-rates.lastRoll)/elapsed-rates.roll)
+        rates.pitch=rates.pitch+alpha*((pitch-rates.lastPitch)/elapsed-rates.pitch)
+        rates.lastRoll,rates.lastPitch,rates.at=roll,pitch,now
+    end
+    return rates,elapsed
+end
+
+-- Summary: Compute fast steam corrections and advance the slow gas bias only after persistent low-rate error.
+function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
+    local aligned,reason=self:coarseTrimSamplesAligned(io,now)
+    local desired=self.coarseSteamTrimIntegral
+    self.steamBiasBefore=nil
+    if aligned then
+        local rates,elapsed=measureRates(self,axes.roll,axes.pitch,now,3)
+        local dt=elapsed and elapsed>0 and elapsed<=3 and elapsed or 0
+        local errors={roll=-axes.roll,pitch=axes.pitchTarget-axes.pitch}
+        local deadband=self.config.trim_deadband_blocks
+        local applied=self.steamBiasApplied or {roll=desired.roll,pitch=desired.pitch}
+        self.steamBiasApplied=applied
+        self.steamBiasDwell=self.steamBiasDwell or {}
+        self.steamBiasBefore={roll=desired.roll,pitch=desired.pitch,appliedRoll=applied.roll,appliedPitch=applied.pitch}
+        for _,axis in ipairs({"roll","pitch"}) do
+            local error,rate=errors[axis],rates[axis]
+            local direction=error<0 and -1 or 1
+            local demand=direction*math.max(0,math.abs(error)-deadband)
+            local dwell=self.steamBiasDwell[axis]
+            if run and (run.phase=="READY" or (run.launchLevelTarget and run.launchAirborne)) and
+                dt>0 and math.abs(rate)<=STEAM_BIAS_MAX_AXIS_RATE and demand~=0 then
+                if not dwell or dwell.direction~=direction then
+                    dwell={at=now,direction=direction}
+                    self.steamBiasDwell[axis]=dwell
+                end
+                if now-dwell.at>=STEAM_BIAS_DWELL_SECONDS then
+                    local shift=clamp(demand*STEAM_BIAS_GAIN,-STEAM_BIAS_SLEW,STEAM_BIAS_SLEW)*dt
+                    desired[axis]=clamp(desired[axis]+shift,-STEAM_BIAS_LIMIT,STEAM_BIAS_LIMIT)
+                end
+            else
+                self.steamBiasDwell[axis]=nil
+            end
+            local step=STEAM_BIAS_SLEW*dt
+            applied[axis]=applied[axis]+clamp(desired[axis]-applied[axis],-step,step)
+            local fast=STEAM_FAST_GAIN*(demand-STEAM_DAMPING_SECONDS*rate)
+            self.coarseSteamTrim[axis]=applied[axis]+clamp(fast,-STEAM_FAST_LIMIT,STEAM_FAST_LIMIT)
+        end
+    else
+        self.steamBiasDwell=nil
+        self.levelRates=nil
+    end
+    self.trimStatus={active=true,rollHeightError=-axes.roll,pitchHeightError=axes.pitchTarget-axes.pitch,
+        foreAftHeightDifferenceBlocks=2*axes.pitch,manualTargetForeAftHeightDifferenceBlocks=axes.manualBias,
+        levelIndicated=levelSpread<=levelTolerance,levelSpreadBlocks=levelSpread,levelToleranceBlocks=levelTolerance,
+        coarseSteamTrimRoll=self.coarseSteamTrim.roll,coarseSteamTrimPitch=self.coarseSteamTrim.pitch,
+        coarseSteamTrimActive=false,coarseSteamTrimLimited=false,coarseSteamTrimReason=reason,
+        fineAuthorityLimited=false,authorityLimited=false,reason="STEAM TRIM ACTIVE"}
+    return true
 end
 
 -- Height differences are in world blocks, not angles. Symmetric axis mixing
@@ -86,7 +166,9 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
             local ratio=run.dynamics and run.dynamics.actualRatio
             -- Lift carrying nearly all the weight also means the ground no
             -- longer holds the hull's attitude.
-            if v.altitude>=run.groundAltitude+1 or (finite(ratio) and ratio>=0.97) then
+            local lifted=run.launchLevelTarget and run.launchAirborne or
+                not run.launchLevelTarget and (v.altitude>=run.groundAltitude+1 or (finite(ratio) and ratio>=0.97))
+            if lifted then
                 run.airborne=true;self.levelRates=nil
             end
         end
@@ -115,6 +197,19 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
     end
     local levelSpread=highest-lowest
     local levelTolerance=0.5
+    local boostStart=finite(c.level_boost_start_blocks) and c.level_boost_start_blocks>0 and c.level_boost_start_blocks or 0.5
+    -- Report sustained tilt in either controller once leveling has had time to act.
+    local largestTilt=math.max(math.abs(measuredRoll),math.abs(pitchTarget-measuredPitch))
+    if run and run.phase=="READY" and largestTilt>boostStart then
+        self.levelTiltSince=self.levelTiltSince or now
+    else self.levelTiltSince=nil end
+    local levelingWarning=self.levelTiltSince and finite(now) and now-self.levelTiltSince>=120 and
+        "TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING" or nil
+    if run then
+        local updated=self:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
+        self.trimStatus.levelingWarning=levelingWarning
+        return updated
+    end
     local pitchControlMeasurement=axes.pitchInput
     local oldRoll,oldPitch=self.rollTrim.i,self.pitchTrim.i
     local g=self.rollTrim.g;g.kp=c.trim_ceiling_per_block
@@ -174,32 +269,17 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
     local coarseSeconds=finite(slewDt) and slewDt>0 and slewDt or dt
     coarseSeconds=math.min(coarseSeconds,3)
     local coarseFresh,coarseFreshReason=self:coarseTrimSamplesAligned(io,now)
-    -- During MAIN_LIFT the chambers fill unevenly and the trim burner's
-    -- small authority is irrelevant, so steam (bulk vent) leveling responds
-    -- from the deadband and its gain and slew are multiplied by
-    -- climb_trim_boost. HOLDING keeps the original gentle behaviour.
-    local climbing=run~=nil and run.phase=="MAIN_LIFT"
-    local climbBoost=climbing and finite(c.climb_trim_boost) and clamp(c.climb_trim_boost,1,20) or 1
     -- Large-tilt boost: beyond level_boost_start_blocks of tilt, steam leveling
     -- (slew, learned transfer, proportional cap and damping) scales with the
-    -- tilt, up to level_boost_max, per axis. The look-ahead damping scales
-    -- with it, as the MAIN_LIFT boost does.
-    local boostStart=finite(c.level_boost_start_blocks) and c.level_boost_start_blocks>0 and c.level_boost_start_blocks or 0.5
+    -- tilt, up to level_boost_max, per axis.
     local boostMax=finite(c.level_boost_max) and clamp(c.level_boost_max,1,20) or 10
     local function axisBoost(tilt)
         local tiltBoost=math.abs(tilt)>boostStart and clamp(math.abs(tilt)/boostStart,1,boostMax) or 1
-        return math.max(climbBoost,tiltBoost)
+        return tiltBoost
     end
     local rollBoost=axisBoost(measuredRoll)
     local pitchBoost=axisBoost(pitchTarget-measuredPitch)
-    -- A tilt held beyond the boost start for two minutes is reported once leveling has had time to act.
-    local largestTilt=math.max(math.abs(measuredRoll),math.abs(pitchTarget-measuredPitch))
-    if run and run.phase=="READY" and largestTilt>boostStart then
-        self.levelTiltSince=self.levelTiltSince or now
-    else self.levelTiltSince=nil end
-    local levelingWarning=self.levelTiltSince and finite(now) and now-self.levelTiltSince>=120 and
-        "TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING" or nil
-    local coarseThreshold=climbBoost>1 and c.trim_deadband_blocks or fineBlocks
+    local coarseThreshold=fineBlocks
     -- Steam lift answers a vent change only after the envelope fills, so
     -- correcting the present tilt overshoots: the ship swings past level
     -- and the correction chases it (pitch-up, nosedive, repeat). Act on the
@@ -207,20 +287,9 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
     -- the swing and releases the correction while still tilted but recovering.
     -- Rates use the real time between samples; the PID dt can be shorter
     -- than the actual gap when commands wait on slow chamber ACKs.
-    local rates=self.levelRates
-    local elapsed=rates and finite(now) and finite(rates.at) and now-rates.at or nil
-    if not rates or not elapsed or elapsed<0 or elapsed>15 then
-        rates={roll=0,pitch=0,lastRoll=measuredRoll,lastPitch=measuredPitch,at=now};self.levelRates=rates
-    elseif elapsed>0 then
-        local filter=finite(c.trim_pid.derivative_filter_seconds) and c.trim_pid.derivative_filter_seconds or 2
-        local alpha=elapsed/(filter+elapsed)
-        rates.roll=rates.roll+alpha*((measuredRoll-rates.lastRoll)/elapsed-rates.roll)
-        rates.pitch=rates.pitch+alpha*((measuredPitch-rates.lastPitch)/elapsed-rates.pitch)
-        rates.lastRoll,rates.lastPitch,rates.at=measuredRoll,measuredPitch,now
-    end
-    local responseLag=run and run.responseLagSeconds
+    local rates=measureRates(self,measuredRoll,measuredPitch,now,15)
     local lead=clamp(finite(c.level_lead_seconds) and c.level_lead_seconds>0 and c.level_lead_seconds or
-        (finite(responseLag) and responseLag or 5),1,30)
+        5,1,30)
     local predictedRoll=measuredRoll+rates.roll*lead
     local predictedPitchError=(pitchTarget-measuredPitch)-rates.pitch*lead
     -- Use the prediction only to back off: never more correction than the
@@ -311,7 +380,7 @@ end
 -- integer offsets preserve requested total support exactly. A single shared
 -- scale honors the tightest provider/floor/quadrant-capacity bound.
 -- Summary: Apply a symmetric steam-only differential to an untrimmed common-demand map. Equal verified raw-lift capacity in all four quadrants lets paired integer offsets preserve requested total support exactly. A single shared scale honors the tightest provider/floor/quadrant-capacity bound.
-function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
+function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now,aggregate)
     local result={}
     for _,q in ipairs(QUADS) do
         result[q]={}
@@ -327,10 +396,23 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
     local aligned,alignmentReason=self:coarseTrimSamplesAligned(io,now)
     if not aligned then status.coarseSteamTrimReason=alignmentReason end
 
+    -- Restore a candidate slow step when the allocator cannot deliver it.
+    local function rejectBiasStep()
+        local before=self.steamBiasBefore
+        if not aggregate or not before then return end
+        self.coarseSteamTrimIntegral.roll,self.coarseSteamTrimIntegral.pitch=before.roll,before.pitch
+        self.steamBiasApplied.roll,self.steamBiasApplied.pitch=before.appliedRoll,before.appliedPitch
+        self.steamBiasBefore=nil
+    end
+    local function unavailable(message)
+        rejectBiasStep()
+        status.coarseSteamTrimReason=message
+        return result,{}
+    end
     local steamStrength=self.config.verified_gas_lift_strengths and
         self.config.verified_gas_lift_strengths.steam
     if not finite(steamStrength) or steamStrength<=0 then
-        status.coarseSteamTrimReason="VERIFIED STEAM LIFT STRENGTH UNAVAILABLE";return result,{}
+        return unavailable("VERIFIED STEAM LIFT STRENGTH UNAVAILABLE")
     end
     local providers,strengthSums,rawTotals={},{},{ }
     local strengthReference
@@ -340,7 +422,7 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
             local amount=baseMaps[q] and baseMaps[q][name]
             local strength=configuredProviderStrength(self.config,p)
             if not finite(amount) or amount<0 or amount%1~=0 or not finite(strength) or strength<=0 then
-                status.coarseSteamTrimReason="STEAM TRIM TARGET / STRENGTH UNAVAILABLE";return result,{}
+                return unavailable("STEAM TRIM TARGET / STRENGTH UNAVAILABLE")
             end
             rawTotals[q]=rawTotals[q]+amount*strength
             if p.controlRole=="bulk" and p.gasType=="steam" and p.gasTypeValid==true and
@@ -351,10 +433,10 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
                 strengthSums[q]=strengthSums[q]+strength
             end
         end
-        if #providers[q]==0 then status.coarseSteamTrimReason="ACTIVE STEAM AUTHORITY UNAVAILABLE";return result,{} end
+        if #providers[q]==0 then return unavailable("ACTIVE STEAM AUTHORITY UNAVAILABLE") end
         if not strengthReference then strengthReference=strengthSums[q]
-        elseif math.abs(strengthSums[q]-strengthReference)>math.max(1e-7,strengthReference*1e-6) then
-            status.coarseSteamTrimReason="STEAM AUTHORITY DOES NOT BALANCE BY QUADRANT";return result,{}
+        elseif not aggregate and math.abs(strengthSums[q]-strengthReference)>math.max(1e-7,strengthReference*1e-6) then
+            return unavailable("STEAM AUTHORITY DOES NOT BALANCE BY QUADRANT")
         end
     end
 
@@ -365,17 +447,24 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
     for _,q in ipairs(QUADS) do
         local delta=requested[q]
         if math.abs(delta)>1e-9 then
-            local perVent=math.huge
+            local headroom=aggregate and 0 or math.huge
             for _,entry in ipairs(providers[q]) do
                 local p,amount=entry.p,entry.amount
                 local floor=math.max(p.minimumNonzeroTarget,p.minTarget or p.minimumNonzeroTarget)
-                local headroom=delta>0 and (p.maxTarget-amount) or (amount-floor)
-                perVent=math.min(perVent,math.max(0,headroom))
+                local capacity=math.max(0,delta>0 and (p.maxTarget-amount) or (amount-floor))
+                if aggregate then
+                    entry.headroom=math.floor(capacity)
+                    headroom=headroom+entry.headroom
+                else
+                    headroom=math.min(headroom,capacity)
+                end
             end
             if delta>0 and model and finite(model.rawPerQuadrantMaximum) then
-                perVent=math.min(perVent,math.max(0,(model.rawPerQuadrantMaximum-rawTotals[q])/strengthSums[q]))
+                local strength=aggregate and steamStrength or strengthSums[q]
+                local capacity=math.max(0,(model.rawPerQuadrantMaximum-rawTotals[q])/strength)
+                headroom=math.min(headroom,aggregate and math.floor(capacity) or capacity)
             end
-            availableScale=math.min(availableScale,perVent/math.abs(delta))
+            availableScale=math.min(availableScale,headroom/math.abs(delta))
         end
     end
     availableScale=clamp(availableScale,0,1)
@@ -389,8 +478,24 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
     for _,q in ipairs(QUADS) do
         local step=steps[q]
         if step~=0 then
-            for _,entry in ipairs(providers[q]) do
-                result[q][entry.name]=entry.amount+step
+            local eligible=providers[q]
+            if aggregate then
+                -- Spread integer changes evenly, with stable names breaking ties.
+                table.sort(eligible,function(a,b)
+                    if a.headroom==b.headroom then return a.name<b.name end
+                    return a.headroom<b.headroom
+                end)
+                local remaining=math.abs(step)
+                local sign=step<0 and -1 or 1
+                for i,entry in ipairs(eligible) do
+                    local shift=math.min(entry.headroom,math.floor(remaining/(#eligible-i+1)))
+                    result[q][entry.name]=entry.amount+shift*sign
+                    remaining=remaining-shift
+                end
+            else
+                for _,entry in ipairs(eligible) do
+                    result[q][entry.name]=entry.amount+step
+                end
             end
             status.coarseSteamTrimActive=true
         end
@@ -400,10 +505,12 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now)
         -- Back-calculate the slowly learned correction against the shared
         -- provider/headroom scale so a pinned steam allocator cannot wind up.
         local integral=self.coarseSteamTrimIntegral
-        if integral then integral.roll=integral.roll*availableScale;integral.pitch=integral.pitch*availableScale end
+        if aggregate then rejectBiasStep()
+        elseif integral then integral.roll=integral.roll*availableScale;integral.pitch=integral.pitch*availableScale end
     end
-    status.authorityLimited=status.fineAuthorityLimited==true and status.coarseSteamTrimLimited
-    status.reason=status.authorityLimited and "TRIM AUTHORITY EXHAUSTED" or "TRIM PID ACTIVE"
+    self.steamBiasBefore=nil
+    status.authorityLimited=(aggregate or status.fineAuthorityLimited==true) and status.coarseSteamTrimLimited
+    status.reason=status.authorityLimited and "TRIM AUTHORITY EXHAUSTED" or (aggregate and "STEAM TRIM ACTIVE" or "TRIM PID ACTIVE")
     if status.coarseSteamTrimLimited then status.coarseSteamTrimReason="STEAM TRIM SCALED TO AVAILABLE HEADROOM"
     elseif aligned then status.coarseSteamTrimReason=nil end
     local applied={}
@@ -428,6 +535,8 @@ function Leveling:checkpoint(state,copy)
     state.coarseSteamTrim=copy(self.coarseSteamTrim)
     state.coarseSteamTrimIntegral=copy(self.coarseSteamTrimIntegral)
     state.coarseSteamTrimEngaged=copy(self.coarseSteamTrimEngaged)
+    state.steamTrimGasPerChamber=true
+    state.steamBiasApplied=copy(self.steamBiasApplied)
     state.integrals.roll=self.rollTrim and self.rollTrim.i
     state.integrals.pitch=self.pitchTrim and self.pitchTrim.i
 end
@@ -435,10 +544,12 @@ end
 -- Summary: Restore trim allocation and bounded integrals from a restart document.
 function Leveling:restore(state,copy)
     self:resetTrim()
+    if state.steamTrimGasPerChamber~=true then return end
     self.trim=copy(state.trim or self.trim)
     self.coarseSteamTrim=copy(state.coarseSteamTrim or self.coarseSteamTrim)
     self.coarseSteamTrimIntegral=copy(state.coarseSteamTrimIntegral or self.coarseSteamTrimIntegral)
     self.coarseSteamTrimEngaged=copy(state.coarseSteamTrimEngaged or self.coarseSteamTrimEngaged)
+    self.steamBiasApplied=copy(state.steamBiasApplied)
     local integral=state.integrals or {}
     for name,pid in pairs({roll=self.rollTrim,pitch=self.pitchTrim}) do
         if finite(integral[name]) then
