@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 HOME = ROOT / "disk-builder"
 SUITES = ("tests.test_builder", "tests.test_state", "tests.test_displays", "tests.test_flight", "tests.test_route_guidance", "tests.test_propulsion_model",
-          "tests.test_installer", "tests.test_release", "tests.test_tuning_import")
+          "tests.test_installer", "tests.test_release", "tests.test_tuning_import", "tests.test_source_inventory")
 # project.py test AREA...: each test class belongs to exactly one area (whole
 # modules, or single classes from modules that cover several areas). An area run
 # imports only its own modules. RepositoryTests checks that every test class in
@@ -35,7 +35,7 @@ AREAS = {
     # Build and release: the builder, bundling, releases, repository integrity and tuning import.
     "build": ("tests.test_builder", "tests.test_release.ProjectReleaseTests",
               "tests.test_release.RepositoryTests", "tests.test_release.SourceIntegrityTests",
-              "tests.test_tuning_import"),
+              "tests.test_tuning_import", "tests.test_source_inventory"),
 }
 # project.py test --quick: display rendering, source quoting/readability and the
 # repository's compile, bundle round-trip and payload-layout checks. Worker integration
