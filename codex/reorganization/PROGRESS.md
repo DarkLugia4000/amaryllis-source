@@ -4,18 +4,19 @@
 
 ## Resume here
 
-- **Status** Planning documents prepared. Implementation has not started.
-- **Next** Milestone I, phase 1. Check the working tree and branch, preserve the planning files, confirm the baseline revision and establish the isolated branch before editing source.
-- **Candidate baseline** `a7875e389c2ba7406a1bae68ade93fb45c4c84a3` on local main. Only the Git inventory has been measured.
+- **Status** Milestone I, phase 1 in progress. Source, test and per-role package byte baselines are recorded. Navigation timing and peak update/rollback storage remain open.
+- **Next** Time the before-navigation exercises in [Navigation](NAVIGATION.md), measure peak temporary storage, then finish the remaining milestone I review.
+- **Candidate baseline** Source revision `a7875e389c2ba7406a1bae68ade93fb45c4c84a3`; planning commit `4fbe37553c4e739862c82f3626b1304912b69b29`. Current branch `codex/source-reorganization`; documentation commit `5c2f839` and inventory tooling commit `a1febbe` are on top.
 - **Planned branch** `codex/source-reorganization`
 - **Last verified implementation commit** None yet.
-- **Open work** Capture test, storage and performance baselines. Freeze review inventories and navigation checkpoints before restructuring.
+- **Last verified tooling commit** `a1febbe`; `python project.py test vessel ui install build` passed 598 tests with zero failures and errors.
+- **Open work** Capture before-navigation times and peak temporary storage. Complete remaining simulator, runtime, performance and hardware baselines. Freeze the review inventory before restructuring.
 
 ## Milestone tracker
 
 | Milestone | Phases in execution order | Estimate | Status | Evidence |
 |---|---|---|---|---|
-| I. Repository foundations | 1, 2, 5a | 2–3 h | Pending | [Initial inventory](BASELINE.md) |
+| I. Repository foundations | 1, 2, 5a | 2–3 h | In progress | [Baseline](BASELINE.md), [source inventory](INVENTORY.md), [navigation](NAVIGATION.md) |
 | II. Architecture | 6, 7 | 3–5 h | Pending | — |
 | III. Developer experience | 3, 4, 5b | 3–5 h | Pending | — |
 | IV. Consolidation | 8, 9, 10a | 2–4 h | Pending | — |
@@ -49,6 +50,23 @@ Use the model identifier shown in the client. Record unavailable usage metrics a
 - **Status** In progress / blocked / ready for review / verified.
 
 ## Session log
+
+### 2026-12-12 · Session 01 · Milestone I / phase 1
+
+- **Model and reasoning effort** GPT-6 (Codex); reasoning effort unavailable.
+- **Start / end / time zone** 2026-12-12, Europe/Berlin; exact start and end times unavailable.
+- **Active work time** Approximately ten minutes.
+- **Usage** Allowance and token counts unavailable.
+- **Branch and revisions** Source anchor `a7875e389c2ba7406a1bae68ade93fb45c4c84a3`; planning commit `4fbe375`, documentation commit `5c2f839` and inventory tooling commit `a1febbe` are on the current branch. No source architecture implementation commit.
+- **Scope** Capture reproducible source, test and local bundle baselines; update acceptance evidence and leave a complete handoff checkpoint.
+- **Completed** Expanded [baseline](BASELINE.md) with Git and working-tree count scopes, test counts, current role-by-role package payload sizes from the local build manifest, runtime versions and explicit measurement limits. Added focused results to the [acceptance log](ACCEPTANCE.md). The documentation and catalogue tooling have since been committed by the session owner. Generated a local-only installer build in ignored `.cache/baseline-build`; no source or release deployment changes.
+- **Decisions** Anchor source comparison at `a7875e3`; treat `4fbe375` as planning-only. Do not treat the December 1 role-size JSON as current installed-size evidence. Git/catalogue byte totals include all tracked source files; Lua-only bytes exclude JSON and manifests.
+- **Verification** `python project.py check` passed on Python 3.14.7. `python project.py test vessel ui install build` passed 598 tests with zero failures and errors at `a1febbe` (vessel 262, UI 97, install 136, build 103). Native Cobalt 35 passed using ATLauncher delta Java with `cc-tweaked-1.21.1-forge-1.120.2`. Before registration of the new catalogue test module, a build-area run passed 100/101 and the default combined run passed 595/596; both had the same discovery failure. Fresh discovery and both source inventory tool tests passed after registration. Local build passed source-stability, archive and object checks. It did not compile Lua or run in-game acceptance.
+- **Measurements** Source: 112 tracked files / 2,325,454 Git blob bytes; 80 Lua files / 2,277,777 bytes / 40,787 physical lines. Tests: 9 Python modules / 761,510 bytes / 14,278 physical lines / 535 statically counted `test_*` functions and methods. Fresh local build: media 4,026,195 bytes, minimum media capacity 4,042,579 bytes, core 1,758,922 bytes, state 549,140 bytes, library 4,323,418 bytes; all 14 auxiliary role package sizes with and without permanent receiver are in [baseline](BASELINE.md). Peak temporary storage, full suite, simulator, performance, protocol, hardware and navigation timing remain unmeasured.
+- **Uncommitted work** This session edited `codex/reorganization/BASELINE.md`, `PROGRESS.md` and `ACCEPTANCE.md`; concurrent inventory and documentation edits are owned by their respective work.
+- **Blockers or regressions** None observed. The fresh package build was dirty because documentation and catalogue files were present; its source-tree fingerprint and source-stability check passed. It reports `luaCompiled: false` and `inGameAcceptance: false`.
+- **Next action** Complete the before-navigation exercises and measure peak temporary storage; then rerun the inventory generator's `--check` and reconcile any catalogue drift before phase 1 sign-off.
+- **Status** In progress.
 
 ### 2026-12-12 · Session 00 · Planning
 
