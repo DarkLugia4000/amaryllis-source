@@ -4,20 +4,20 @@
 
 ## Resume here
 
-- **Status** Milestone I, phase 1 in progress. Source, test and per-role package byte baselines are recorded. Navigation timing and peak update/rollback storage remain open.
-- **Next** Time the before-navigation exercises in [Navigation](NAVIGATION.md), measure peak temporary storage, then finish the remaining milestone I review.
+- **Status** Milestone II pre-move baseline checks underway. Source, clean local build, simulator fixture and focused installer disk-space gates have recorded results. Live qualification remains open.
+- **Next** Parent is running the full pre-move suite. Once that passes, begin Core moves in Phase 6, one bounded subsystem at a time, and record updated package/import results.
 - **Candidate baseline** Source revision `a7875e389c2ba7406a1bae68ade93fb45c4c84a3`; planning commit `4fbe37553c4e739862c82f3626b1304912b69b29`. Current branch `codex/source-reorganization`; documentation commit `5c2f839` and inventory tooling commit `a1febbe` are on top.
 - **Planned branch** `codex/source-reorganization`
-- **Last verified implementation commit** None yet.
+- **Last verified implementation commit** None yet. Milestone II target base `86a9b42`.
 - **Last verified tooling commit** `a1febbe`; `python project.py test vessel ui install build` passed 598 tests with zero failures and errors.
-- **Open work** Capture before-navigation times and peak temporary storage. Complete remaining simulator, runtime, performance and hardware baselines. Freeze the review inventory before restructuring.
+- **Open work** Parent's full pre-move test run. Navigation timings, live runtime/performance and total update/rollback peak storage remain unmeasured. Python 3.12 CI, Lua compilation and in-game acceptance are outstanding.
 
 ## Milestone tracker
 
 | Milestone | Phases in execution order | Estimate | Status | Evidence |
 |---|---|---|---|---|
-| I. Repository foundations | 1, 2, 5a | 2–3 h | In progress | [Baseline](BASELINE.md), [source inventory](INVENTORY.md), [navigation](NAVIGATION.md) |
-| II. Architecture | 6, 7 | 3–5 h | Pending | — |
+| I. Repository foundations | 1, 2, 5a | 2–3 h | References and inventory delivered; full baseline qualification pending | [Baseline](BASELINE.md), [source inventory](INVENTORY.md), [navigation](NAVIGATION.md) |
+| II. Architecture | 6, 7 | 3–5 h | Ready to begin after full-suite pre-move pass; live qualification pending | [Baseline](BASELINE.md), [acceptance log](ACCEPTANCE.md) |
 | III. Developer experience | 3, 4, 5b | 3–5 h | Pending | — |
 | IV. Consolidation | 8, 9, 10a | 2–4 h | Pending | — |
 | V. Qualification | 10b | 1–3 h | Pending | — |

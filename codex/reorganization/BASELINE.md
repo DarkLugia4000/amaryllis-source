@@ -26,16 +26,17 @@ Record both revisions, OS, Python, Lua/Cobalt and builder versions, fixture hash
 | Production Lua bytes / modules / functions | 2,277,777 / 80 / - | - | Raw source file bytes and module count measured; function count not yet measured. |
 | Test code lines / bytes / named checks | 14,278 / 761,510 / 535 named methods and functions at source baseline | - | The registered post-change four-area run discovered and passed 598 tests; it includes the new inventory tests and is not the pre-change baseline case count. |
 | Substantial duplicate groups / lines | - | - | - |
-| Core package payload bytes | 1,758,922 | - | Current local builder report; includes the bundled core files plus 860 B calibration. |
+| Core package payload bytes | 1,758,922 | - | Clean local builder report at baseline revision; includes the bundled core files plus 860 B calibration. |
 | Installed bytes by computer role and peak update usage | Role package bytes captured below; peak usage - | - | Package byte counts from generated manifests; peak temporary storage is not measured. |
-| Mean / p95 control time, ms | - | - | - |
+| Installer disk-space gate | 2 focused WebUpdateTests passed in 15.843 s | Tests verify insufficient disk/core capacity refusal before writing and capacity accounting against simulated drive contents. Exact-byte fixture thresholds do not measure live update peak space. |
+| Mean / p95 control time, ms | - | - | No controlled in-runtime baseline available. Simulator process wall time must not be used as control-tick CPU time. |
 | Allocated bytes per control update | - | - | - |
 | Payload bytes by message type and send rate | - | - | - |
 | Hardware dispatch and display refresh rates | - | - | - |
 | Persistent writes per scenario | - | - | - |
-| Timed navigation exercises | - | - | - |
+| Timed navigation exercises | - | - | Human unfamiliar with the codebase must complete these in an editor. Agent search times are not comparable to this acceptance measure. |
 | Source, vessel, UI, install, build and combined results | Source check pass; vessel 262; UI 97; install 136; build 103; combined 598 passed | - | `python project.py test vessel ui install build` passed with zero failures and errors on `a1febbe`. |
-| Native scenarios, simulator and supported Python CI | Cobalt 35; simulator and Python 3.12 CI - | - | Cobalt 0.9.9 on ATLauncher delta Java / `cc-tweaked-1.21.1-forge-1.120.2`. |
+| Native scenarios, simulator and supported Python CI | Cobalt 35; flight simulator 12; Python 3.12 CI - | - | Cobalt 0.9.9 on ATLauncher delta Java / `cc-tweaked-1.21.1-forge-1.120.2`. Flight suite is fixed-step simulation, not live performance telemetry. |
 
 ## Phase 1 baseline capture
 
@@ -47,13 +48,14 @@ Captured 2026-12-12 on `codex/source-reorganization`. The source baseline is com
 | Production Lua files / bytes / physical lines | 80 / 2,277,777 / 40,787 | Sum `Path.read_bytes()` lengths and newline counts across `source/**/*.lua`; physical lines count newline characters plus a final unterminated line. The line count agrees with the catalogue. This is a physical-line baseline, not a Lua-aware code/comment split. |
 | Test Python modules / bytes / physical lines | 9 / 761,510 / 14,278 | The nine `tests/test_*.py` modules at the source baseline, excluding the later-added inventory generator test. Counts use raw bytes and physical newlines. |
 | Test methods and functions named `test_*` | 535 | Static AST count of test methods directly in test classes plus top-level test functions. This is not the runner's expanded case count; subtests and generated cases are not expanded. |
-| Local installer build | Builder 3.0.0; media 4,026,195 B; minimum media capacity 4,042,579 B; archive 1,051,776 B | `& "$env:USERPROFILE\AppData\Local\Python\pythoncore-3.14-64\python.exe" project.py build --output .cache/baseline-build` (Python 3.14.7). Local-only output; not published or installed. Report says 69 core files validated, source stable, archive and objects valid; Lua compilation and in-game acceptance are false. Build used 10 saved hover bands. |
+| Clean local installer build at `86a9b42` | Builder 3.0.0; media 4,026,196 B; minimum media capacity 4,042,579 B; archive 1,051,776 B | `& "$env:USERPROFILE\AppData\Local\Python\pythoncore-3.14-64\python.exe" project.py build --output .cache/baseline-milestone-ii` (Python 3.14.7). Clean worktree at start. Local-only output, not installed or published. Report validates 69 core source files, stable source, archive and objects. Lua compilation and in-game acceptance are false. Build uses 10 saved hover bands. |
 | Core payload / state payload / source library | 1,758,922 B / 549,140 B / 4,323,418 B | Core includes its manifest-listed files and 860 B calibration. State is the sum of the state entries in `media/release.json`. Library is the builder report total. |
 | Role package payloads | See per-role table below | Fresh role payload size is the sum of the role's bundled `main.lua`, `config.json` and shared console object listed in `media/library.json`, following `PATHS` in `disk-builder/bundling.py`. `With receiver` adds permanent `/startup.lua` and `/installer.lua` sizes from the archive bootstrap manifest (63,912 B). These are exact packaged bytes, not measured filesystem allocation or peak update/rollback storage. |
 | Historical role payloads | Not used for current figures | `output/analysis/installed-size-audit/installed-sizes.json` (last modified 2026-12-01) records an older bundle and is retained only as historical context. |
 | Runtime and test environment | Windows; Python 3.14.7; Cobalt 0.9.9 | Python executable: `%USERPROFILE%\AppData\Local\Python\pythoncore-3.14-64\python.exe`. Cobalt pin and SHA-256 are in `tests/fixtures/cobalt.json`. This baseline has not run the supported Python 3.12 CI environment. |
+| Maintained flight simulation | 12 tests; 3.790 s host wall time | Owner ran `python -m unittest tests.test_flight.FlightModelTests` using Python 3.14.7. Host wall time is not a measure of per-tick CPU time. |
 
-The recorded code verification command is `python project.py check` (Python 3.14.7, passed). Focused validation subsequently reported by the session owner: UI 97 passed, install 136 passed, and native Cobalt 35 passed using the ATLauncher delta Java runtime and `cc-tweaked-1.21.1-forge-1.120.2`. The complete suite and remaining build, simulator, runtime and hardware measurements remain open; see [acceptance log](ACCEPTANCE.md).
+The source anchor is clean commit `a7875e3`. At clean HEAD `86a9b42`, the owner ran the combined vessel, UI, install and build suites with 598 passed and no failures or errors. Native Cobalt passed 35 scenarios. The local clean build below also passed archive, object and source-stability checks. The build is packaging validation, not Lua compilation or in-game acceptance. A separate `FlightModelTests` simulator run passed 12 tests in 3.790 seconds on Python 3.14.7. That elapsed time is host-side test wall time, not per-tick CPU time. Python 3.12 is not installed locally. Remaining checks are listed in the [acceptance log](ACCEPTANCE.md).
 
 | Installed role | Package payload | With permanent receiver |
 |---|---:|---:|
@@ -77,6 +79,14 @@ The recorded code verification command is `python project.py check` (Python 3.14
 Reproduce the per-role sums by reading `media/library.json` and `media/release.json` from the build directory. For each role, sum the byte counts of its `/packages/<role>/main.lua`, `/packages/<role>/config.json`, and `/packages/common/console.lua` library entries. Translate role names to source package paths using `source/core/avionics/fleet.lua` and the corresponding package `manifest.json`; add the two bootstrap entries `/startup.lua` and `/installer.lua` for the receiver column. The role package file list is fixed by `disk-builder/bundling.py:PATHS`. These numbers describe fresh package bytes; persistent user configuration growth and temporary update/rollback storage remain open measurements.
 
 The source catalogue and this baseline use different byte scopes: catalogue/Git totals include every file in `source`, while the Lua-only byte count excludes JSON and manifests. The physical Lua line total agrees at 40,787. Catalogue comment/code split is a static estimate that excludes full-line comments only; retain its stated parser limits when using it for comparisons.
+
+### Measurements still requiring live or human runs
+
+- **Navigation time** Have a developer unfamiliar with the repository time each exercise in the acceptance table from a fresh editor session. No agent proxy is substituted.
+- **Update and recovery peak storage** Instrument the current ComputerCraft write sequence and account for retained settings, backup and staging files, or observe live core free space at each transition. The installer unit-test filesystem checks capacity per write but does not publish a sequence-wide peak.
+- **Control runtime, allocation, protocol cadence, hardware dispatch and persistent-write rate** Collect from a reproducible live runtime recording or an explicitly instrumented simulator that measures these quantities. Existing flight test duration is not a substitute.
+- **Lua compilation and in-game acceptance** The clean builder report marks both false. Validate the built output in the target Minecraft instance.
+- **Python 3.12 CI** Run the supported CI interpreter when available.
 
 ## Counting and comparison rules
 
