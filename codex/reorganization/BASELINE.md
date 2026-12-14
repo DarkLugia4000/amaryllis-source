@@ -80,6 +80,10 @@ Reproduce the per-role sums by reading `media/library.json` and `media/release.j
 
 The source catalogue and this baseline use different byte scopes: catalogue/Git totals include every file in `source`, while the Lua-only byte count excludes JSON and manifests. The physical Lua line total agrees at 40,787. Catalogue comment/code split is a static estimate that excludes full-line comments only; retain its stated parser limits when using it for comparisons.
 
+### First Core move equivalence evidence
+
+The Phase 6 first slice committed as `cd55832` moved `source/core/avionics/destinations.lua` to `source/core/avionics/navigation/destinations.lua`. A builder mapping retains the installed runtime path `avionics/destinations.lua`. The implementation team compared clean builds before and after the move and reports Core, State, calibration and auxiliary-library manifest outputs byte-identical by path, byte count and digest. Post-move vessel 262, UI 97, install 136, build 103, combined 598 and native Cobalt 35 passed. Source and inventory checks passed. Interim loader regressions were resolved by sharing ID mapping in `project.source_files` and registering source aliases for raw Lua/config-registry test runtimes, including fake `loadfile`.
+
 ### Measurements still requiring live or human runs
 
 - **Navigation time** Have a developer unfamiliar with the repository time each exercise in the acceptance table from a fresh editor session. No agent proxy is substituted.

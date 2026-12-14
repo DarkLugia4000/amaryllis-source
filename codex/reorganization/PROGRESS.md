@@ -4,20 +4,20 @@
 
 ## Resume here
 
-- **Status** Milestone II pre-move baseline checks underway. Source, clean local build, simulator fixture and focused installer disk-space gates have recorded results. Live qualification remains open.
-- **Next** Parent is running the full pre-move suite. Once that passes, begin Core moves in Phase 6, one bounded subsystem at a time, and record updated package/import results.
+- **Status** Phase 6 first Core slice committed as `cd55832`. Post-move vessel, UI, install, build and Cobalt checks all pass, with source and inventory checks clean.
+- **Next** Audit remaining Core modules and package mappings, then select the next bounded Phase 6 slice. Keep runtime performance, peak update storage, navigation timing and Python 3.12 checks open.
 - **Candidate baseline** Source revision `a7875e389c2ba7406a1bae68ade93fb45c4c84a3`; planning commit `4fbe37553c4e739862c82f3626b1304912b69b29`. Current branch `codex/source-reorganization`; documentation commit `5c2f839` and inventory tooling commit `a1febbe` are on top.
 - **Planned branch** `codex/source-reorganization`
-- **Last verified implementation commit** None yet. Milestone II target base `86a9b42`.
-- **Last verified tooling commit** `a1febbe`; `python project.py test vessel ui install build` passed 598 tests with zero failures and errors.
-- **Open work** Parent's full pre-move test run. Navigation timings, live runtime/performance and total update/rollback peak storage remain unmeasured. Python 3.12 CI, Lua compilation and in-game acceptance are outstanding.
+- **Last verified implementation commit** `cd55832`, first Core layout slice.
+- **Last verified tooling commit** `a1febbe`; pre-move `python project.py test vessel ui install build` passed 598 tests with zero failures and errors.
+- **Open work** Audit and move remaining Core modules with package mappings. Navigator separation remains. Navigation timings, live runtime/performance and total update/rollback peak storage remain unmeasured. Python 3.12 CI and in-game acceptance are outstanding.
 
 ## Milestone tracker
 
 | Milestone | Phases in execution order | Estimate | Status | Evidence |
 |---|---|---|---|---|
 | I. Repository foundations | 1, 2, 5a | 2–3 h | References and inventory delivered; full baseline qualification pending | [Baseline](BASELINE.md), [source inventory](INVENTORY.md), [navigation](NAVIGATION.md) |
-| II. Architecture | 6, 7 | 3–5 h | Ready to begin after full-suite pre-move pass; live qualification pending | [Baseline](BASELINE.md), [acceptance log](ACCEPTANCE.md) |
+| II. Architecture | 6, 7 | 3–5 h | Phase 6 first slice verified and committed; Core audit/moves and Navigator separation remain | [Baseline](BASELINE.md), [acceptance log](ACCEPTANCE.md) |
 | III. Developer experience | 3, 4, 5b | 3–5 h | Pending | — |
 | IV. Consolidation | 8, 9, 10a | 2–4 h | Pending | — |
 | V. Qualification | 10b | 1–3 h | Pending | — |
