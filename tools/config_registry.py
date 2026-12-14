@@ -1,5 +1,6 @@
 """Read the flight/thrust settings registry, extract inline fallbacks and render the tuning reference tables."""
 import json
+import importlib.util
 import math
 from pathlib import Path
 import re
@@ -32,6 +33,10 @@ def runtime(root=ROOT):
     from lupa.lua52 import LuaRuntime
     lua = LuaRuntime(unpack_returned_tuples=True)
     lua.globals().package.path = str(root / "source/core/?.lua")
+    project = importlib.util.spec_from_file_location("amaryllis_project", ROOT / "project.py")
+    module = importlib.util.module_from_spec(project)
+    project.loader.exec_module(module)
+    module.register_source_module_aliases(lua, root)
     return lua
 
 

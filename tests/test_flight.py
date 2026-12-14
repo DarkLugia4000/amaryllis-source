@@ -2241,6 +2241,7 @@ assert(transfer().state=="UNKNOWN","a detached bridge clears its observation")
     def test_pid_observation_reanchors_after_a_gap_without_integrating(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        project.register_source_module_aliases(lua)
         lua.execute(r'''
 local PID=require("avionics.pid")
 local controller=PID.new({derivative_filter_seconds=2})
@@ -2254,6 +2255,7 @@ assert(controller.i==4 and controller.d==0 and controller.previous==19)
     def test_settings_publication_observes_runtime_edits_and_replacement(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        project.register_source_module_aliases(lua)
         lua.execute(r'''
 local Settings=require("avionics.flight.settings")
 local config={cockpit={input_stale_seconds=2}}
@@ -2269,6 +2271,7 @@ assert(Settings.entries(replacement,second,config)~=second)
     def test_repeated_settings_publication_stays_within_navigator_budget(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        project.register_source_module_aliases(lua)
         lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
         navigator = project.ROOT / "source/library/packages/navigation/main.lua"
         receiver, _, _ = navigator.read_text(encoding="utf-8").partition("-- Restart requests are authority-bearing messages.")
@@ -2347,6 +2350,7 @@ assert(s.launchLevelTarget==nil and s.target==155)
     def test_level_learning_averages_a_continuous_steady_window(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        project.register_source_module_aliases(lua)
         lua.execute(r'''
 local state=require("avionics.flight.learning").new()
 local saved
@@ -2368,6 +2372,7 @@ assert(saved.pitch==0 and saved.roll==4 and state.levelBiasSaved.pitch==0)
     def test_failed_calibration_writes_retry_at_the_existing_cadence(self):
         lua, _ = support.native_runtime()
         lua.globals().package.path = str(project.ROOT / "source/core/?.lua")
+        project.register_source_module_aliases(lua)
         lua.execute(r'''
 local Learning=require("avionics.flight.learning")
 local state=Learning.new()

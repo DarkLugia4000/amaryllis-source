@@ -22,6 +22,9 @@ import zlib
 
 VERSION = "3.0.0"
 HOME = Path(__file__).resolve().parent
+SOURCE_RUNTIME_PATHS = {
+    "core/avionics/navigation/destinations.lua": "avionics/destinations.lua",
+}
 DEFAULT_OUTPUT = HOME / "Installers"
 _bundle_spec = importlib.util.spec_from_file_location("amaryllis_bundling", HOME / "bundling.py")
 bundling = importlib.util.module_from_spec(_bundle_spec)
@@ -211,7 +214,9 @@ def collect_project(selection, include_learning=True, log=lambda message: None):
         parts = path.relative_to(root / "source").parts
         if parts[0] not in ("core", "library", "calibration"):
             continue
-        destination = Path(*parts[1:]).as_posix()
+        source_path = Path(*parts).as_posix()
+        destination = SOURCE_RUNTIME_PATHS.get(
+            source_path, Path(*parts[1:]).as_posix())
         require(destination not in files, "Project source path collision: " + destination)
         files[destination] = data
     for destination, asset in metadata.get("assetBackedModules", {}).items():

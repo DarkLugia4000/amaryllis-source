@@ -59,23 +59,48 @@ def builder_module():
 
 def source_files():
     """Map editable current sources to their installed core-relative paths."""
+    builder = builder_module()
     result = {}
     for group in ("core", "library", "calibration"):
         for path in sorted((ROOT / "source" / group).rglob("*")):
             if path.is_file():
                 name = path.relative_to(ROOT / "source" / group).as_posix()
-                if name in result:
-                    raise ValueError("Source path collision: " + name)
-                result[name] = path.read_bytes()
+                source_path = f"{group}/{name}"
+                runtime_name = builder.SOURCE_RUNTIME_PATHS.get(source_path, name)
+                if runtime_name in result:
+                    raise ValueError("Source path collision: " + runtime_name)
+                result[runtime_name] = path.read_bytes()
     metadata = json.loads((ROOT / "source/baseline.json").read_bytes())
     for name, asset in metadata.get("assetBackedModules", {}).items():
         if name in result:
             raise ValueError("Asset-backed source is duplicated: " + name)
         result[name] = (HOME / "assets" / asset).read_bytes()
-    notes = builder_module().source_notes
+    notes = builder.source_notes
     result = notes.expand_shared_modules(result, metadata.get("sharedModules", {}))
     notes.validate_package_families(result)
     return result
+
+
+def register_source_module_aliases(lua, root=ROOT):
+    """Preload runtime module IDs whose editable source lives at a different path."""
+    builder = builder_module()
+    install = lua.eval(
+        "function(name, source, chunkname) "
+        "package.preload[name] = function(...) "
+        "return assert(load(source, chunkname))(...) "
+        "end "
+        "end"
+    )
+    for source_path, runtime_path in builder.SOURCE_RUNTIME_PATHS.items():
+        if not source_path.startswith("core/"):
+            continue
+        runtime_name = runtime_path[:-4].replace("/", ".")
+        source_file = root / "source" / Path(source_path)
+        if source_file.is_file():
+            source = source_file.read_text(encoding="utf-8")
+            install(runtime_name, source, "@" + str(source_file))
+        elif not (root / "source" / Path("core") / Path(runtime_path)).is_file():
+            raise FileNotFoundError("Mapped source module is missing: " + str(source_file))
 
 
 def check():

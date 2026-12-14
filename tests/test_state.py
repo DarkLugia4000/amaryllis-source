@@ -612,6 +612,7 @@ def runtime():
  lua=LuaRuntime(unpack_returned_tuples=True)
  lua.globals().CONFIG=table(lua,json.loads((BASE/'avionics/config.json').read_bytes()))
  lua.globals().package.path=(BASE/'?.lua').as_posix()+';'+lua.globals().package.path
+ project.register_source_module_aliases(lua, project.ROOT)
  for path,body in sources().items():
   name='avionics.'+Path(path).stem
   lua.execute('local name,source=...;package.preload[name]=function()return assert(load(source))()end',name,body.decode('utf-8'))
