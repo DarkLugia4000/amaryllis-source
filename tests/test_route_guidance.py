@@ -97,6 +97,7 @@ class Sim:
                                  cross=ap.crossTrack, index=ap.route.index if ap.route else None,
                                  mode=(ap.course.mode if ap.course else None), ok=ok,
                                  final=bool(ap.course and ap.course.final), side=side,
+                                 altitude=g.SIM.controls.targets.altitude,
                                  displayState=self.snapshot(at) if self.snapshot else None))
             if not active:
                 break
@@ -188,14 +189,14 @@ assert(R.glideDistance(.8,1,t)==0 and R.glideLimit(-5,2,t)<2)
     def fly_turn(self, angle, speed, leg=None, minimum=None):
         """Fly two legs joined by a fly-through turn; log speed and whether the arc is active.
 
-        minimum, when given, replaces fly_through_min_percent (percent of the selected speed).
+        minimum, when given, replaces fly_through_min_speed (b/s).
         """
         r = math.radians(angle)
         L = leg or max(3000, speed * 250)
         plant = PlanarPlant(heading=90)
         sim = Sim(self.lua(), plant, [(L, 0, speed), (L + L * math.cos(r), L * math.sin(r), speed)])
         if minimum is not None:
-            sim.lua.globals().SIM.io.config.navigation.autopilot.fly_through_min_percent = minimum
+            sim.lua.globals().SIM.io.config.navigation.autopilot.fly_through_min_speed = minimum
         arcs = []
         step = plant.step
 
@@ -283,10 +284,10 @@ local p120=R.turnPlan(A,B,at(120),10,t);assert(p120.pivot and p120.speed==0)
 assert(p120.reason=='ANGLE' and R.turnReason(p120,t)=='TURN 120 DEG, PIVOT ABOVE 90')
 assert(R.turnReason(p60,t)==nil and p60.reason==nil)
 -- A short following leg limits the lead, so the turn speed falls. Down to
--- fly_through_min_percent (50) of the selected 10 b/s she slows and flies
--- through: a 1000-block leg fits a 60 degree arc at 6.8 b/s.
-local function after(length) local r=math.rad(60);return {x=2000+length*math.cos(r),z=length*math.sin(r),cruiseSpeed=10} end
-assert(t.fly_through_min_percent==50)
+-- fly_through_min_speed (5 b/s) she slows and flies through: a 1000-block leg
+-- fits a 60 degree arc at 6.8 b/s.
+local function after(length,speed) local r=math.rad(60);return {x=2000+length*math.cos(r),z=length*math.sin(r),cruiseSpeed=speed or 10} end
+assert(t.fly_through_min_speed==5)
 local slow=R.turnPlan(A,B,after(1000),10,t)
 assert(not slow.pivot and math.abs(slow.speed-6.80)<.01 and slow.minimumSpeed==5,tostring(slow.speed))
 -- Below it the waypoint stops and pivots: a 200-block leg would need 1.4 b/s. A
@@ -294,41 +295,49 @@ assert(not slow.pivot and math.abs(slow.speed-6.80)<.01 and slow.minimumSpeed==5
 local short=R.turnPlan(A,B,after(200),10,t)
 assert(short.pivot and short.speed==0 and short.reason=='ARC')
 assert(R.turnReason(short,t)=='ARC NEEDS 736 BLOCKS, LEG 200',R.turnReason(short,t))
+-- The minimum is in b/s, whatever the selected speed: at 20 b/s the same arc still
+-- flies through at 6.8 b/s (half the selected speed would have been 10).
+local fast=R.turnPlan(A,B,after(1000,20),20,t)
+assert(not fast.pivot and math.abs(fast.speed-6.80)<.01 and fast.minimumSpeed==5)
+-- Selected slower than the minimum: the selected speed is the floor, so a 3 b/s
+-- route flies through any arc that fits at 3 b/s.
+local slow3=R.turnPlan(A,B,after(600,3),3,t)
+assert(not slow3.pivot and slow3.speed==3 and slow3.minimumSpeed==3)
 -- With no minimum it flies through down to crawl speed, as before.
-t.fly_through_min_percent=0
+t.fly_through_min_speed=0
 short=R.turnPlan(A,B,after(200),10,t);assert(not short.pivot and short.speed<10 and short.speed>=t.crawl_speed)
 local tiny=R.turnPlan(A,B,{x=2000+8,z=14,cruiseSpeed=10},10,t);assert(tiny.pivot and tiny.reason=='ARC')
 local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot and R.turnReason(same,t)=='WAYPOINTS TOO CLOSE')
 """)
 
     def test_turn_too_tight_to_fly_fast_enough_stops_and_pivots(self):
-        # 45 degrees at 20 b/s on 600-block legs fits only at 5.7 b/s, under half the
-        # selected speed: WP1 becomes a stop and pivot, said once in the log, marked in
-        # the snapshot for the ROUTE page, and fly-through is refused there.
+        # 45 degrees at 20 b/s on 400-block legs fits only at 3.8 b/s, under the 5 b/s
+        # fly-through minimum: WP1 becomes a stop and pivot, said once in the log, marked
+        # in the snapshot for the ROUTE page, and fly-through is refused there.
         r = math.radians(45)
         plant = PlanarPlant(heading=90)
-        sim = Sim(self.lua(), plant, [(600, 0, 20), (600 + 600 * math.cos(r), 600 * math.sin(r), 20)])
+        sim = Sim(self.lua(), plant, [(400, 0, 20), (400 + 400 * math.cos(r), 400 * math.sin(r), 20)])
         sim.lua.execute("LOGS={};os.__amaryllisLog=function(m) LOGS[#LOGS+1]=m end")
         log = sim.run(900)
         messages = list(sim.lua.globals().LOGS.values())
         pivots = [m for m in messages if 'STOP AND PIVOT AT WP1' in m]
         self.assertEqual(len(pivots), 1, messages)
-        self.assertRegex(pivots[0], r'^Core autopilot: STOP AND PIVOT AT WP1: ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        self.assertRegex(pivots[0], r'^Core autopilot: STOP AND PIVOT AT WP1: ARC NEEDS 528 BLOCKS, LEG (399|400)$')
         second = [row for row in log if row['index'] == 2]
         self.assertEqual(second[0]['mode'], 'ALIGN', 'stopped at WP1 and pivots')
         self.assertLess(min(row['speed'] for row in log if row['index'] == 1 and row['t'] > 20), 1.5)
         self.assertTrue(self.anchor_handover(log), log[-1])
         # A fresh engage: the snapshot marks WP1 and refuses fly-through.
-        sim = Sim(self.lua(), PlanarPlant(heading=90), [(600, 0, 20), (600 + 600 * math.cos(r), 600 * math.sin(r), 20)])
+        sim = Sim(self.lua(), PlanarPlant(heading=90), [(400, 0, 20), (400 + 400 * math.cos(r), 400 * math.sin(r), 20)])
         sim.run(1)
         snap = sim.lua.eval("""function(at) local e=SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1]
             return e.forcedStop,e.forcedReason end""")
         forced, why = snap(1)
         self.assertTrue(forced)
-        self.assertRegex(why, r'^ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        self.assertRegex(why, r'^ARC NEEDS 528 BLOCKS, LEG (399|400)$')
         ok, message = sim.lua.eval('function() return SIM.ap:setWaypointStop(false,1) end')()
         self.assertFalse(ok)
-        self.assertRegex(message, r'^CANNOT FLY THROUGH WP1: ARC NEEDS 1055 BLOCKS, LEG (599|600)$')
+        self.assertRegex(message, r'^CANNOT FLY THROUGH WP1: ARC NEEDS 528 BLOCKS, LEG (399|400)$')
         self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(true,1) end')()[0], 'stop stays available')
         # A gentle turn on long legs still flies through and is not marked.
         sim = Sim(self.lua(), PlanarPlant(heading=90), [(3000, 0, 20), (6000, 600, 20)])
@@ -336,6 +345,22 @@ local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot an
         self.assertIsNone(sim.lua.eval(
             'function(at) return SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1].forcedStop end')(1))
         self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(false,1) end')()[0])
+
+    def test_stop_and_pivot_holds_the_arrival_altitude_until_aligned(self):
+        # A 120 degree turn stops and pivots at WP1 (Y 160). The next leg is at Y 200:
+        # through the pivot's ALIGN the altitude target stays at the Y she arrived with,
+        # and changes to Y 200 only once she sets off along the new leg.
+        r = math.radians(120)
+        sim, log = self.fly(PlanarPlant(heading=90),
+                            [(1000, 0, 10, 160), (1000 + 1000 * math.cos(r), 1000 * math.sin(r), 10, 200)])
+        pivot = [row for row in log if row['index'] == 2 and row['mode'] == 'ALIGN']
+        self.assertTrue(pivot, 'WP1 stops and pivots')
+        self.assertTrue(all(row['altitude'] == 160 for row in pivot), {row['altitude'] for row in pivot})
+        leg = [row for row in log if row['index'] == 2 and row['mode'] == 'TRACK']
+        # The update in which ALIGN settles still holds; the next one targets the leg's Y.
+        self.assertTrue(len(leg) > 1 and all(row['altitude'] == 200 for row in leg[1:]), 'the new leg flies at its own Y')
+        self.assertTrue(all(row['altitude'] == 160 for row in log if row['index'] == 1))
+        self.assertTrue(self.anchor_handover(log), log[-1])
 
     def test_aligned_start_reaches_cruise_tracks_the_line_and_anchors(self):
         sim, log = self.fly(PlanarPlant(heading=90), [(2000, 0, 10)])

@@ -127,8 +127,9 @@ end
 -- Turn radius is speed / turn rate; the turn starts radius * tan(angle / 2) before
 -- the waypoint. The lead may use at most half of either leg, which lowers the turn
 -- speed on short legs. Turns above the pivot angle stop and pivot (reason ANGLE),
--- as do turns whose fitted speed falls below fly_through_min_percent of the
--- selected speed, and never below crawl speed (reason ARC). Coincident waypoints
+-- as do turns whose fitted speed falls below fly_through_min_speed (b/s; the
+-- selected speed when that is lower, and never below crawl speed; reason ARC).
+-- A fly-through is accepted at any arc speed from that minimum up. Coincident waypoints
 -- pivot (reason SHORT). The plan carries the shorter leg (legLength, blocks) and
 -- the shorter leg a fly-through at the minimum speed needs (neededLength).
 function R.turnPlan(start,entry,nextEntry,cruise,tuning)
@@ -144,7 +145,9 @@ function R.turnPlan(start,entry,nextEntry,cruise,tuning)
     local speed=selected
     local half=math.tan(math.rad(angle)/2)
     if half>1e-6 then speed=math.min(speed,rate*maximumLead/half) end
-    local minimum=math.max(tuning.crawl_speed,(tuning.fly_through_min_percent or 0)/100*selected)
+    -- The lowest fly-through speed: fly_through_min_speed, or the selected speed when
+    -- she is to fly slower than that anyway, never below crawl speed.
+    local minimum=math.max(tuning.crawl_speed,math.min(tuning.fly_through_min_speed or 0,selected))
     local reason=angle>tuning.pivot_angle_deg and "ANGLE" or speed<minimum and "ARC" or nil
     local pivot=reason~=nil
     return {angle=angle,pivot=pivot,speed=pivot and 0 or speed,maximumLead=maximumLead,half=half,rate=rate,
@@ -424,6 +427,11 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     local aborted=route.altitudeAbort==route.index
     local altitudeTarget=entryY
     if cruiseY and not (s.approachIndex==route.index and not aborted) then altitudeTarget=cruiseY end
+    -- Stop and pivot: she holds the Y she flew in at (s.pivotHold, taken as she
+    -- reached the waypoint) until the pivot's ALIGN settles; the next leg's altitude
+    -- applies once she sets off along it.
+    if s.pivotHold and (s.pivotHold.index~=route.index or s.mode~="ALIGN") then s.pivotHold=nil end
+    if s.pivotHold then altitudeTarget=s.pivotHold.y end
     if finite(altitudeTarget) then controls.targets.altitude=altitudeTarget end
     if not s.climbGateOpen and (not cruiseY or altitudeTarget~=cruiseY or
         (finite(v.altitude) and v.altitude>=cruiseY-tuning.cruise_depart_margin)) then s.climbGateOpen=true end
@@ -490,8 +498,11 @@ function R.update(ap,io,now,controls,v,tuning,AP)
             return R.wait(ap,io,now,controls,v,entry,AP)
         end
         if nextEntry then
-            -- Sharp turn: stop at the waypoint, pivot, then fly the next leg.
+            -- Sharp turn: stop at the waypoint, pivot, then fly the next leg. The pivot
+            -- keeps the altitude target she arrived with (see s.pivotHold above).
+            local heldY=controls.targets and controls.targets.altitude
             route.index=route.index+1
+            s.pivotHold=finite(heldY) and {index=route.index,y=heldY} or nil
             ap.cruiseSpeed=nextEntry.cruiseSpeed
             ap.start={x=p.x,z=p.z}
             AP.log(ap,"WAYPOINT "..tostring(entry.name).."; ALIGNING FOR "..tostring(nextEntry.name))

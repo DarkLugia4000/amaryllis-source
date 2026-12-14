@@ -5,6 +5,16 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Autopilot fly-through turns: the lowest fly-through speed is a fixed
+  Fly-through minimum speed (5 b/s by default, the route's selected speed when
+  that is lower) in place of 50% of the selected speed. A turn whose arc can be
+  flown at that speed or faster flies through; turns over the pivot angle (90
+  degrees) and arcs that fit only slower still stop and pivot. The navigator's
+  TURNS settings show the new value; a stored percentage is dropped on load.
+- Autopilot stop and pivot: she holds the altitude target she arrived with
+  until the pivot's alignment settles, then takes the next leg's altitude as she
+  sets off along it.
+
 - Core update: a disassembled vessel lifts the systems lock. W on core's web
   setup screen and Tools > Update core proceed while the saved systems intent
   says running when core's flight software published a DISASSEMBLED assembly

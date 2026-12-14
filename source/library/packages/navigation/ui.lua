@@ -1013,7 +1013,7 @@ local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENE
 local autopilotSettingGroups={
     ALIGNMENT={'align_settle_seconds','align_tolerance_deg','realign_heading_deg','cruise_depart_margin'},
     STEERING={'lookahead_seconds','lookahead_min_blocks','lookahead_max_blocks','intercept_limit_deg','predict_seconds'},
-    TURNS={'turn_rate_deg_s','pivot_angle_deg','fly_through_min_percent'},
+    TURNS={'turn_rate_deg_s','pivot_angle_deg','fly_through_min_speed'},
     ['SPEED / TRACKING']={'speed_lead','crawl_speed','quality_heading_deg','quality_heading_limit_deg',
         'quality_offset_blocks','quality_offset_limit_blocks'},
     ['APPROACH / ARRIVAL']={'arrival_radius','glide_deceleration','final_approach_speed','glide_response_seconds',

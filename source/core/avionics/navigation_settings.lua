@@ -39,7 +39,9 @@ field("autopilot","align_tolerance_deg","Alignment tolerance deg",4,1,15,.5)
 field("autopilot","realign_heading_deg","Realign heading error deg",60,20,120,5)
 field("autopilot","turn_rate_deg_s","Planned turn rate deg/s",.45,.2,2,.05)
 field("autopilot","pivot_angle_deg","Pivot above turn angle deg",90,30,150,5)
-field("autopilot","fly_through_min_percent","Fly-through minimum % of speed",50,0,100,5)
+-- Lowest fly-through turn speed in b/s (route_guidance.lua R.turnPlan); a turn
+-- whose arc fits only slower stops and pivots. 0 leaves only the crawl-speed floor.
+field("autopilot","fly_through_min_speed","Fly-through minimum speed b/s",5,0,30,.5)
 field("autopilot","crawl_speed","Tracking crawl speed b/s",1,.2,3,.1)
 field("autopilot","glide_deceleration","Approach glide deceleration b/s^2",.75,.1,1.2,.05)
 field("autopilot","final_approach_speed","Final approach speed b/s",1,.3,3,.1)

@@ -201,11 +201,13 @@ For an intermediate waypoint the turn angle between the legs decides:
   worst-case offset after 10-90 degree turns at 10-28 b/s (7.7 blocks, from 14.0
   with 0.6 deg/s and 5 s).
 - **Stop and pivot**, when the angle exceeds `pivot_angle_deg` (reason ANGLE) or
-  the capped turn speed falls below `fly_through_min_percent` of the selected
-  speed, never below `crawl_speed` (reason ARC): brake to the waypoint, ALIGN,
-  continue. Slowing for a turn is accepted down to that minimum. The core logs
+  the capped turn speed falls below `fly_through_min_speed` (5 b/s; the selected
+  speed when that is lower, never below `crawl_speed`; reason ARC): brake to the
+  waypoint, ALIGN, continue. Slowing for a turn is accepted down to that minimum.
+  Through the pivot she holds the altitude target she arrived with; the next
+  leg's altitude applies once ALIGN settles and she sets off. The core logs
   `STOP AND PIVOT AT <name>: <reason>` once per waypoint; `R.turnReason` words
-  it (`TURN 120 DEG, PIVOT ABOVE 90`, `ARC NEEDS 1055 BLOCKS, LEG 600`: the
+  it (`TURN 120 DEG, PIVOT ABOVE 90`, `ARC NEEDS 528 BLOCKS, LEG 400`: the
   shorter leg a fly-through at the minimum speed needs, and the shorter leg the
   route has). `R.turnCheck` plans any upcoming waypoint as guidance will; the AP
   snapshot marks those that pivot with `forcedStop` and `forcedReason`,
@@ -336,7 +338,7 @@ navigation section, and a ship's saved values are kept through updates.
 | `realign_heading_deg` | 60 | Heading error that returns to ALIGN below 2 b/s |
 | `turn_rate_deg_s` | 0.45 | Planned turn rate for waypoint arcs (new installations; existing ones keep their stored value) |
 | `pivot_angle_deg` | 90 | Sharper turns stop and pivot |
-| `fly_through_min_percent` | 50 | Lowest fly-through turn speed, percent of the selected speed; turns that fit only slower stop and pivot |
+| `fly_through_min_speed` | 5 | Lowest fly-through turn speed in b/s (the selected speed when that is lower); turns that fit only slower stop and pivot |
 | `crawl_speed` | 1 | Lowest tracking speed and smallest fly-through turn speed |
 | `glide_deceleration` | 0.75 | Approach glide deceleration, b/s² |
 | `final_approach_speed` | 1 | Speed the glide reaches at the arrival radius, b/s |
