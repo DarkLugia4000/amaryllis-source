@@ -246,7 +246,7 @@
       "path": "web-setup.lua"
     },
     {
-      "adler32": "4F2DF5FB",
+      "adler32": "532CF63D",
       "bytes": 12899,
       "path": "release.json"
     },
@@ -256,7 +256,7 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-1e04ac33832b",
+  "releaseId": "amaryllis-8196e318dce6",
   "schemaVersion": 1,
   "web": [
     {

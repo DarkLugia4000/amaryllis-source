@@ -20,7 +20,7 @@
     }
   ],
   "calibration": {
-    "capturedDate": "2026-12-08",
+    "capturedDate": "2026-12-14",
     "files": [
       {
         "adler32": "58B0B7AB",
@@ -330,7 +330,7 @@
   ],
   "libraryId": "f37878f72a70567c58eec489a515e8954e45441cf8744444dcb4573d78d816ba",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-1e04ac33832b",
+  "releaseId": "amaryllis-8196e318dce6",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "df79436208cd123ea6bb9787d849e9f8c2ad5d60",
+    "commit": "2ee668cfcc73ea0cadb7e71a376035226d6ef707",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "aa921953407a405d5f010aff582adb4375cf0fbab745924ec06a6eb029b85b78"
+    "sourceTreeSHA256": "a6501450419bd5ff29da37e05c3779ea02f08f64fbc28089ef7ed280a23a47d6"
   },
   "state": [
     {
