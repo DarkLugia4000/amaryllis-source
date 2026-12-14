@@ -5,6 +5,23 @@ Version entries describe the changes recorded for each release. See the
 
 ## Unreleased
 
+- Navigator ROUTE page: once she is in final approach to the current waypoint
+  (AP - FINAL), its AT WP choice is locked. The button keeps its mark, is
+  disabled, and a touch shows FINAL APPROACH TO <name> in place of the page
+  title; core refuses the change with the same reason. A new checkbox setting,
+  Change AT WP in final approach (NAV AUTOPILOT ADVANCED > TURNS, off by
+  default), keeps the choice changeable.
+
+- Navigator ROUTE page: a waypoint guidance stops and pivots at (a turn over
+  90 degrees, or an arc that fits only below the fly-through minimum speed)
+  keeps a working AT WP button with two choices. Pivot, a bar followed by a
+  triangle, is the default: she stops, turns and continues on her own at the
+  altitude she arrived with. Pause is stop and wait: she descends to the
+  waypoint's Y on the approach as at any stop, the anchor holds her, and
+  CONTINUE flies on. Touching the button switches the choice and shows why she
+  stops there in place of the page title. Core accepts the pivot choice
+  (logged STOP AND PIVOT AT <name>) where it refused fly-through before.
+
 - Autopilot fly-through turns: the lowest fly-through speed is a fixed
   Fly-through minimum speed (5 b/s by default, the route's selected speed when
   that is lower) in place of 50% of the selected speed. A turn whose arc can be

@@ -397,7 +397,8 @@ function R.update(ap,io,now,controls,v,tuning,AP)
             s.stopIndex=route.index;plan.pivot=true;plan.speed=0
         elseif s.lateIndex~=route.index then
             s.lateIndex=route.index
-            AP.log(ap,"STOP AT "..tostring(entry.name).." CHOSEN TOO LATE TO STOP; FLYING THROUGH")
+            -- A turn that pivots anyway still stops here; she turns and continues on her own.
+            AP.log(ap,"STOP AT "..tostring(entry.name).." CHOSEN TOO LATE TO STOP; "..(plan.pivot and "PIVOTING" or "FLYING THROUGH"))
         end
     end
     s.turnPlan=plan

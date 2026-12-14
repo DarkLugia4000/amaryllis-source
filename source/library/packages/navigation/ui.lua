@@ -611,9 +611,15 @@ end
 -- Summary: Paint a waypoint's stop mark in one 5x7 character cell at x, y.
 -- Reads stop: true paints pause (two bars 2 pixels wide, 1 apart) for stop and
 -- wait; otherwise play (a triangle 4 pixels wide pointing right) for fly through.
-local function stopMark(f,x,y,stop,color)
-    if stop then
+-- Marks: 'stop' (pause: two 2x7 bars 1 pixel apart; stop and wait), 'pivot' (a 1x7
+-- bar, a gap, then a 3-column triangle pointing right; stop, turn and continue on
+-- its own) and anything else play (4-column triangle pointing right; fly through).
+local function stopMark(f,x,y,mark,color)
+    if mark=='stop' then
         f:rect(x,y,2,7,color);f:rect(x+3,y,2,7,color)
+    elseif mark=='pivot' then
+        f:rect(x,y,1,7,color)
+        for k=0,2 do f:line(x+2+k,y+1+k,x+2+k,y+5-k,color) end
     else
         for k=0,3 do f:line(x+k,y+k,x+k,y+6-k,color) end
     end
@@ -627,9 +633,13 @@ end
 -- upcoming waypoint before the last showing its choice (stopMark): pause on a white
 -- fill for stop and wait, play in a gray outline for fly through; touching it sends
 -- the other choice (ap_waypoint_stop with index). A waypoint core marks forcedStop
--- (its turn stops and pivots: too sharp, or its arc too long for the legs) shows
--- stop on a disabled button; touching it shows core's forcedReason in yellow in
--- place of the page title for UNAVAILABLE_NOTICE_SECONDS. The current waypoint reads
+-- (its turn stops and pivots: too sharp, or its arc too long for the legs) toggles
+-- between pivot (bar and triangle in a gray outline: stop, turn, continue on its
+-- own) and stop and wait (pause on a white fill); touching it also shows core's
+-- forcedReason in yellow in place of the page title for UNAVAILABLE_NOTICE_SECONDS.
+-- A waypoint core marks choiceLocked (final approach to it, unless the
+-- final_choice_override setting is on) keeps its mark on a disabled button and
+-- names lockReason the same way when touched. The current waypoint reads
 -- WAIT while she waits, the last END. Touching a row selects it
 -- (self.routeSelected) for DIRECT TO (ap_direct) and DETAILS (UI:waypointDetails;
 -- the current waypoint when none is selected). CONTINUE (ap_continue) is enabled
@@ -679,18 +689,24 @@ function UI:routeView(f,s)
             f:text(204,y+6,passed and '--' or waiting and 'WAIT' or remainingTime(time[i]),tone,1,50)
             if i==count then f:center(258,y+6,toggleW,'END','gray')
             elseif waiting then f:center(258,y+6,toggleW,'WAIT','purple')
-            elseif e.forcedStop==true and not passed then
-                -- Guidance stops here whatever is chosen: stop shown, button disabled, reason on touch.
-                f:button(258,y,toggleW,19,'',{type='ap_waypoint_stop',index=i,stop=false},false)
-                f.regions[#f.regions].unavailable={label='ROUTE:'..i,text=tostring(e.name or i)..' STOPS: '..tostring(e.forcedReason or 'TURN')}
-                stopMark(f,258+math.floor((toggleW-5)/2),y+6,true,'gray')
             elseif not passed then
+                -- Guidance stops at a forced waypoint whatever is chosen: the choice is between
+                -- turning and continuing on its own (pivot) and waiting for CONTINUE (stop).
+                local forced=e.forcedStop==true
                 local stop=e.stop==true
+                local locked=e.choiceLocked==true
                 local action={type='ap_waypoint_stop',index=i,stop=not stop}
-                self:button(f,258,y,toggleW,19,'',action,s,true,stop)
+                self:button(f,258,y,toggleW,19,'',action,s,not locked,stop)
+                if locked then
+                    -- Final approach: the choice stays as it is; touching it says why.
+                    f.regions[#f.regions].unavailable={label='ROUTE:'..i,text=tostring(e.lockReason or 'FINAL APPROACH')}
+                elseif forced then
+                    -- Touching it also says why she stops here, in place of the page title.
+                    f.regions[#f.regions].notice={label='ROUTE:'..i,text=tostring(e.name or i)..' STOPS: '..tostring(e.forcedReason or 'TURN')}
+                end
                 -- The mark takes the colour a text label would: gray when filled or unavailable.
-                local active=allowed(s,action) and true or false
-                stopMark(f,258+math.floor((toggleW-5)/2),y+6,stop,(stop or not active) and 'gray' or 'white')
+                local active=not locked and allowed(s,action) and true or false
+                stopMark(f,258+math.floor((toggleW-5)/2),y+6,stop and 'stop' or forced and 'pivot' or 'play',(stop or not active) and 'gray' or 'white')
             end
         end
     end
@@ -1013,7 +1029,7 @@ local settingParents={TARGET='GENERAL',PID='GENERAL',NAV='GENERAL',DISPLAY='GENE
 local autopilotSettingGroups={
     ALIGNMENT={'align_settle_seconds','align_tolerance_deg','realign_heading_deg','cruise_depart_margin'},
     STEERING={'lookahead_seconds','lookahead_min_blocks','lookahead_max_blocks','intercept_limit_deg','predict_seconds'},
-    TURNS={'turn_rate_deg_s','pivot_angle_deg','fly_through_min_speed'},
+    TURNS={'turn_rate_deg_s','pivot_angle_deg','fly_through_min_speed','final_choice_override'},
     ['SPEED / TRACKING']={'speed_lead','crawl_speed','quality_heading_deg','quality_heading_limit_deg',
         'quality_offset_blocks','quality_offset_limit_blocks'},
     ['APPROACH / ARRIVAL']={'arrival_radius','glide_deceleration','final_approach_speed','glide_response_seconds',
@@ -1420,6 +1436,8 @@ function UI:touch(x,y,s)
                 if r.unavailable then self.unavailableNotice={label=r.unavailable.label,text=r.unavailable.text,at=os.clock()} end
                 return nil
             end
+            -- A region's notice (a forced-stop AT WP's reason) shows as the touch is taken.
+            if r.notice then self.unavailableNotice={label=r.notice.label,text=r.notice.text,at=os.clock()} end
             local action=self:activate(r.action,s or {})
             if action and not action.localAction and action.type~='page' and action.type~='display_setting' and not allowed(s or {},action) then return nil end
             return action

@@ -297,10 +297,21 @@ function AP:engage(io,controls,now,usePlaylist)
     io.thrust:resetSpeedLoop();io.thrust:resetHeadingLoop()
     log(self,"ENGAGED: "..AP.label(destination));return true,"AUTOPILOT ENGAGED"
 end
--- Summary: Choose fly-through or stop-and-wait for one upcoming waypoint of the active route.
+-- Summary: Whether a waypoint's AT WP choice is locked by the final approach to it.
+-- True with a reason while she is in final approach (course guidance's final mode,
+-- shown as AP - FINAL) to that waypoint, the current one, unless the navigation
+-- setting final_choice_override is on.
+function AP:waypointChoiceLocked(index)
+    local route=self.route
+    if not self.active or not route or index~=route.index or not (self.course and self.course.final) then return false end
+    if (NavigationSettings.values(self.config,"autopilot").final_choice_override or 0)>=.5 then return false end
+    return true,"FINAL APPROACH TO "..tostring(route.entries[index].name)
+end
+-- Summary: Choose fly-through (or the pivot) or stop-and-wait for one upcoming waypoint of the active route.
 -- Reads stop (boolean) and a route index: the current or a later waypoint before
 -- the last (the last always ends on the anchor). Sets that waypoint's entry.stop;
--- waypoints start without one (fly through). Route guidance reads the current
+-- waypoints start without one (fly through, or stop and pivot where the turn
+-- plan pivots). Route guidance reads the current
 -- entry's stop each update; the checkpoint keeps the flags. Returns true and a
 -- message, or false and why it was refused.
 function AP:setWaypointStop(stop,index)
@@ -310,14 +321,18 @@ function AP:setWaypointStop(stop,index)
     if not finite(index) or index%1~=0 or index<route.index or index>=#route.entries then
         return false,"CHOOSE AN UPCOMING WAYPOINT BEFORE THE LAST"
     end
-    -- A turn guidance will stop and pivot at (too sharp, or its arc too long for
-    -- the legs at the minimum fly-through speed) cannot be set to fly through.
+    local locked,why=self:waypointChoiceLocked(index)
+    if locked then return false,why end
+    -- At a turn guidance will stop and pivot at (too sharp, or its arc too long for
+    -- the legs at the minimum fly-through speed), false chooses the pivot: she stops,
+    -- turns and continues on her own; true waits there for CONTINUE.
+    local pivots=false
     if not stop then
-        local plan,why=RouteGuidance.turnCheck(self,index,NavigationSettings.values(self.config,"autopilot"))
-        if plan and plan.pivot then return false,"CANNOT FLY THROUGH "..tostring(route.entries[index].name)..": "..why end
+        local plan=RouteGuidance.turnCheck(self,index,NavigationSettings.values(self.config,"autopilot"))
+        pivots=plan~=nil and plan.pivot==true
     end
     route.entries[index].stop=stop
-    local message=(stop and "STOP AND WAIT" or "FLY THROUGH").." AT "..tostring(route.entries[index].name)
+    local message=(stop and "STOP AND WAIT" or pivots and "STOP AND PIVOT" or "FLY THROUGH").." AT "..tostring(route.entries[index].name)
     log(self,message)
     return true,message
 end
@@ -770,6 +785,9 @@ function AP:snapshot(io,controls,now)
         for i=route.index or 1,#route.entries-1 do
             local plan,turnWhy=RouteGuidance.turnCheck(self,i,tuning)
             if plan and plan.pivot then route.entries[i].forcedStop=true;route.entries[i].forcedReason=turnWhy end
+            -- The final approach locks the current waypoint's choice (AP:waypointChoiceLocked).
+            local locked,lockWhy=self:waypointChoiceLocked(i)
+            if locked then route.entries[i].choiceLocked=true;route.entries[i].lockReason=lockWhy end
         end
     end
     return {active=self.active,state=self:reportedState(io),displayState=self:displayState(io),reason=reason,available=ready and not self.active,

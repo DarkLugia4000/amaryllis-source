@@ -326,11 +326,15 @@ waypoints are gray and the current one is purple with **>**. **AT WP** on each
 upcoming waypoint before the last is a button showing its choice: play for fly
 through (every waypoint starts this way), pause on a white fill for stop and
 wait. Touching it switches. A waypoint whose turn she cannot fly through
-(sharper than 90 degrees, or an arc too long for its legs at half the
-waypoint's speed; **NAV AUTOPILOT ADVANCED > TURNS**) shows a gray pause
-that cannot be switched: touching it shows why in yellow at the top of the
-page, for example `WP3 STOPS: ARC NEEDS 1055 BLOCKS, LEG 600`. She stops
-there, turns, and continues by herself. At a pause
+(sharper than 90 degrees, or an arc too long for its legs at the fly-through
+minimum speed, 5 b/s; **NAV AUTOPILOT ADVANCED > TURNS**) starts on pivot, a
+bar followed by a play triangle: she stops there, turns, and continues by
+herself at the altitude she arrived with. Touching it switches between pivot
+and pause, and shows why she stops there in yellow at the top of the page, for
+example `WP3 STOPS: ARC NEEDS 528 BLOCKS, LEG 400`. Once she is in final
+approach to a waypoint (**AP - FINAL**), its AT WP is locked and a touch shows
+`FINAL APPROACH TO <name>`; **Change AT WP in final approach** under **NAV
+AUTOPILOT ADVANCED > TURNS** keeps it changeable. At a pause
 waypoint she glides to a stop and the anchor holds her there (**AP -
 WAITING**); **CONTINUE** releases the anchor and flies the next leg. Marked too
 late to stop, she flies through that waypoint. Touch a row, then **DIRECT TO**

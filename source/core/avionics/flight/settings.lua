@@ -30,6 +30,7 @@ field("STRAFE SETTINGS","lateral_response_seconds","Strafe response delay s",{"c
 for _,f in ipairs(NavigationSettings.fields) do
     field(f.group=="anchor" and "NAV ANCHOR" or "NAV AUTOPILOT","nav_"..f.group.."_"..f.key,
         f.label,{"navigation",f.group,f.key},f.min,f.max,f.step)
+    FIELDS[#FIELDS].toggle=f.toggle
 end
 registeredField("PROPULSION","primary_max_rpm","Maximum primary RPM",{"thrust","primary_max_rpm"},1)
   registeredField("PROPULSION","lateral_max_rpm","Maximum lateral RPM",{"thrust","lateral_max_rpm"},1)

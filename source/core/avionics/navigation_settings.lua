@@ -5,8 +5,9 @@
 -- config keeps supported tuning values through updates; retired AP fields are removed.
 local N={fields={}}
 local autopilotKeys={}
-local function field(group,key,label,default,min,max,step)
-    N.fields[#N.fields+1]={group=group,key=key,label=label,default=default,min=min,max=max,step=step}
+-- toggle: the field holds 1 (on) or 0 (off) and the navigator shows it as a checkbox.
+local function field(group,key,label,default,min,max,step,toggle)
+    N.fields[#N.fields+1]={group=group,key=key,label=label,default=default,min=min,max=max,step=step,toggle=toggle}
     if group=='autopilot' then
         autopilotKeys[key]=true
     end
@@ -42,6 +43,9 @@ field("autopilot","pivot_angle_deg","Pivot above turn angle deg",90,30,150,5)
 -- Lowest fly-through turn speed in b/s (route_guidance.lua R.turnPlan); a turn
 -- whose arc fits only slower stops and pivots. 0 leaves only the crawl-speed floor.
 field("autopilot","fly_through_min_speed","Fly-through minimum speed b/s",5,0,30,.5)
+-- Final approach lock (autopilot.lua AP:setWaypointStop): 0 locks the current
+-- waypoint's AT WP choice once she is in final approach to it; 1 keeps it changeable.
+field("autopilot","final_choice_override","Change AT WP in final approach",0,0,1,1,true)
 field("autopilot","crawl_speed","Tracking crawl speed b/s",1,.2,3,.1)
 field("autopilot","glide_deceleration","Approach glide deceleration b/s^2",.75,.1,1.2,.05)
 field("autopilot","final_approach_speed","Final approach speed b/s",1,.3,3,.1)
@@ -83,6 +87,9 @@ function N.ensure(config)
         local v=values[f.key]
         if type(v)~="number" or v~=v or v<f.min or v>f.max then
             return false,"navigation."..f.group.."."..f.key.." is out of range"
+        end
+        if f.toggle and values[f.key]~=0 and values[f.key]~=1 then
+            return false,"navigation."..f.group.."."..f.key.." must be 0 (off) or 1 (on)"
         end
     end
     ap=config.navigation.autopilot

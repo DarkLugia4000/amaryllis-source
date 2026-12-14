@@ -210,10 +210,17 @@ For an intermediate waypoint the turn angle between the legs decides:
   it (`TURN 120 DEG, PIVOT ABOVE 90`, `ARC NEEDS 528 BLOCKS, LEG 400`: the
   shorter leg a fly-through at the minimum speed needs, and the shorter leg the
   route has). `R.turnCheck` plans any upcoming waypoint as guidance will; the AP
-  snapshot marks those that pivot with `forcedStop` and `forcedReason`,
-  `AP:setWaypointStop(false, i)` refuses them (`CANNOT FLY THROUGH <name>:
-  <reason>`), and the navigator ROUTE page shows their AT WP as a disabled stop
-  that names the reason in place of the page title when touched.
+  snapshot marks those that pivot with `forcedStop` and `forcedReason`. On those
+  `AP:setWaypointStop(false, i)` chooses the pivot (logged `STOP AND PIVOT AT
+  <name>`) and `true` chooses stop and wait. The navigator ROUTE page shows their
+  AT WP as pivot (a bar and a triangle) or stop (pause), toggled by touch, and
+  names the reason in place of the page title when touched.
+- **Final approach lock.** Once she is in final approach to the current waypoint
+  (guidance mode FINAL, AP - FINAL), its choice is locked: `AP:setWaypointStop`
+  refuses it (`FINAL APPROACH TO <name>`), the snapshot marks the entry
+  `choiceLocked` with `lockReason`, and the ROUTE page shows its AT WP disabled,
+  naming the reason when touched. `final_choice_override` (navigator TURNS,
+  checkbox, off by default) lifts the lock.
 - **Stop and wait**, on an intermediate waypoint whose `entry.stop` is set
   (navigator ROUTE page, opened from WAYPOINT n/m: the row's AT WP button set to pause; action
   `ap_waypoint_stop` with `index`, `AP:setWaypointStop`). A new route starts with
@@ -339,6 +346,7 @@ navigation section, and a ship's saved values are kept through updates.
 | `turn_rate_deg_s` | 0.45 | Planned turn rate for waypoint arcs (new installations; existing ones keep their stored value) |
 | `pivot_angle_deg` | 90 | Sharper turns stop and pivot |
 | `fly_through_min_speed` | 5 | Lowest fly-through turn speed in b/s (the selected speed when that is lower); turns that fit only slower stop and pivot |
+| `final_choice_override` | 0 | 1 keeps the current waypoint's AT WP choice changeable in final approach (checkbox) |
 | `crawl_speed` | 1 | Lowest tracking speed and smallest fly-through turn speed |
 | `glide_deceleration` | 0.75 | Approach glide deceleration, b/s² |
 | `final_approach_speed` | 1 | Speed the glide reaches at the arrival radius, b/s |

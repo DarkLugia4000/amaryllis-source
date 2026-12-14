@@ -1349,7 +1349,7 @@ for _,f in ipairs(NAVSET.fields) do if f.group=='autopilot' then
  if ({cruise_altitude_enabled=true,cruise_altitude=true,speed_ramp=true})[f.key] then assert(not seen[key],key)
  else assert(seen[key],key..' is in no group');count=count+1 end
 end end
-assert(count==27)
+assert(count==28)
 -- BACK climbs the hierarchy.
 ui.settingsView='APPROACH / ARRIVAL';assert(ui:draw(s));tap(region('view','NAV AUTOPILOT ADVANCED'))
 assert(ui.settingsView=='NAV AUTOPILOT ADVANCED');assert(ui:draw(s));tap(region('view','NAV AUTOPILOT'))
@@ -1504,15 +1504,33 @@ local function region(kind,field,value)
   if (a.type==kind or a.localAction==kind) and (field==nil or a[field]==value) then return r end
  end
 end
--- WP3's AT WP shows stop (two gray bars) on a disabled button; WP4's still toggles.
+-- WP3's AT WP shows pivot (white bar and triangle) on an enabled button: she stops,
+-- turns and continues on her own. WP4's still toggles fly through.
 local function px(x,y) return ui.previous[y+1]:byte(x+1) end
 local x,y=258+23,58+2*21+6
-assert(px(x,y)==7 and px(x+1,y+6)==7 and px(x+3,y)==7 and px(x+4,y+6)==7 and px(x+2,y+3)~=7,'pause bars')
-local forced=region('ap_waypoint_stop','index',3);assert(forced and not forced.enabled)
+assert(px(x,y)==0 and px(x,y+6)==0 and px(x+1,y+3)~=0,'pivot bar')
+assert(px(x+2,y+1)==0 and px(x+2,y+5)==0 and px(x+4,y+3)==0 and px(x+4,y+2)~=0,'pivot triangle')
+local forced=region('ap_waypoint_stop','index',3);assert(forced and forced.enabled and forced.action.stop==true)
 assert(region('ap_waypoint_stop','index',4).enabled)
--- Touching it sends nothing and shows why in place of the page title.
-assert(ui:touch(forced.x+5,forced.y+5,s)==nil);assert(ui:draw(s))
+-- Touching it chooses stop and wait and shows why she stops here in place of the page title.
+local chosen=ui:touch(forced.x+5,forced.y+5,s)
+assert(chosen and chosen.type=='ap_waypoint_stop' and chosen.index==3 and chosen.stop==true)
+assert(ui:draw(s))
 assert(hasText('WP3 STOPS: ARC NEEDS 1055 BLOCKS, LEG 600') and not hasText('ROUTE  WAYPOINT 2/6'))
+-- Chosen: pause bars (gray on the white fill); touching it again goes back to the pivot.
+entries[3].stop=true;assert(ui:draw(s))
+assert(px(x,y)==7 and px(x+1,y+6)==7 and px(x+3,y)==7 and px(x+4,y+6)==7 and px(x+2,y+3)~=7,'pause bars')
+forced=region('ap_waypoint_stop','index',3);assert(forced.action.stop==false)
+-- Final approach to the current waypoint (WP2) locks its choice: disabled, mark kept,
+-- and a touch names the reason in place of the page title.
+entries[2].stop=true;entries[2].choiceLocked=true;entries[2].lockReason='FINAL APPROACH TO WP2'
+ui.unavailableNotice=nil;assert(ui:draw(s))
+local locked=region('ap_waypoint_stop','index',2);assert(locked and not locked.enabled)
+local ly=58+21+6
+assert(px(x,ly)==7 and px(x+3,ly)==7,'pause kept')
+assert(ui:touch(locked.x+5,locked.y+5,s)==nil);assert(ui:draw(s))
+assert(hasText('FINAL APPROACH TO WP2') and not hasText('ROUTE  WAYPOINT 2/6'))
+assert(region('ap_waypoint_stop','index',3).enabled,'later waypoints stay open')
 -- The notice ends after UNAVAILABLE_NOTICE_SECONDS.
 ui.unavailableNotice.at=os.clock()-UI.UNAVAILABLE_NOTICE_SECONDS-1;assert(ui:draw(s))
 assert(hasText('ROUTE  WAYPOINT 2/6') and not hasText('WP3 STOPS') and ui.unavailableNotice==nil)

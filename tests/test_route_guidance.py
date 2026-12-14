@@ -327,7 +327,7 @@ local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot an
         self.assertEqual(second[0]['mode'], 'ALIGN', 'stopped at WP1 and pivots')
         self.assertLess(min(row['speed'] for row in log if row['index'] == 1 and row['t'] > 20), 1.5)
         self.assertTrue(self.anchor_handover(log), log[-1])
-        # A fresh engage: the snapshot marks WP1 and refuses fly-through.
+        # A fresh engage: the snapshot marks WP1; its choice is the pivot or stop and wait.
         sim = Sim(self.lua(), PlanarPlant(heading=90), [(400, 0, 20), (400 + 400 * math.cos(r), 400 * math.sin(r), 20)])
         sim.run(1)
         snap = sim.lua.eval("""function(at) local e=SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1]
@@ -335,10 +335,11 @@ local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot an
         forced, why = snap(1)
         self.assertTrue(forced)
         self.assertRegex(why, r'^ARC NEEDS 528 BLOCKS, LEG (399|400)$')
+        self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(true,1) end')()[0], 'stop and wait')
         ok, message = sim.lua.eval('function() return SIM.ap:setWaypointStop(false,1) end')()
-        self.assertFalse(ok)
-        self.assertRegex(message, r'^CANNOT FLY THROUGH WP1: ARC NEEDS 528 BLOCKS, LEG (399|400)$')
-        self.assertTrue(sim.lua.eval('function() return SIM.ap:setWaypointStop(true,1) end')()[0], 'stop stays available')
+        self.assertTrue(ok)
+        self.assertEqual(message, 'STOP AND PIVOT AT WP1', 'false chooses the pivot')
+        self.assertFalse(sim.lua.eval('function() return SIM.ap.route.entries[1].stop end')())
         # A gentle turn on long legs still flies through and is not marked.
         sim = Sim(self.lua(), PlanarPlant(heading=90), [(3000, 0, 20), (6000, 600, 20)])
         sim.run(1)
@@ -726,6 +727,59 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
             self.assertIsNone(change()[0], y)
         self.assertEqual(list(g.LOGS.values()), ['Core autopilot: ARRIVED: WP2; RUN COMPLETE'])
         self.assertEqual(g.SIM.controls.targets.altitude, 120, 'altitude hold keeps the destination Y')
+
+    def test_sharp_turn_pivots_at_cruise_or_waits_at_its_own_y_when_chosen(self):
+        # WP1 (Y 140) turns 120 degrees: guidance stops there either way. Left on the
+        # pivot she stops, turns and continues at cruise Y 250 with no wait; chosen to
+        # stop and wait, she descends to Y 140 on the approach and waits for CONTINUE.
+        r = math.radians(120)
+        entries = [(3000, 0, 10, 140), (3000 + 3000 * math.cos(r), 3000 * math.sin(r), 10, 120)]
+        sim, rows, messages, _ = self.cruise_flight(entries)
+        self.assertNotIn('WAITING', {row['state'] for row in rows})
+        self.assertTrue(any('STOP AND PIVOT AT WP1: TURN 120 DEG, PIVOT ABOVE 90' in m for m in messages), messages)
+        self.assertEqual({row['target'] for row in rows if row['index'] == 1 and row['altitude'] >= 225}, {250})
+        pivot = [row for row in rows if row['index'] == 2 and row['state'] == 'ALIGN']
+        self.assertTrue(pivot and {row['target'] for row in pivot} == {250}, 'the pivot stays at cruise Y')
+        sim, rows, messages, _ = self.cruise_flight(entries, stops=(1,))
+        waiting = [row for row in rows if row['state'] == 'WAITING']
+        self.assertTrue(waiting and {row['index'] for row in waiting} == {1}, 'she waits at WP1')
+        self.assertEqual({row['target'] for row in waiting}, {140}, 'at its own Y')
+        self.assertIn('Core autopilot: APPROACH WP1: ALTITUDE TO Y 140.0', messages)
+
+    def test_final_approach_locks_the_current_waypoint_choice(self):
+        # A 120 degree turn at WP1: she glides in and enters final approach. From then
+        # WP1's AT WP choice is locked (core refuses it, the snapshot marks it) unless
+        # final_choice_override is on. The override is a checkbox setting.
+        r = math.radians(120)
+        sim = Sim(self.lua(), PlanarPlant(heading=90), [(1000, 0, 10), (1000 + 1000 * math.cos(r), 1000 * math.sin(r), 10), (0, 3000, 10)])
+        choose = sim.lua.eval('function(stop) return SIM.ap:setWaypointStop(stop,1) end')
+        snap = sim.lua.eval("""function(at) local e=SIM.ap:snapshot(SIM.io,SIM.controls,at).route.entries[1]
+            return e.choiceLocked,e.lockReason end""")
+        sim.run(1)
+        self.assertTrue(choose(True)[0], 'open before final approach')
+        self.assertIsNone(snap(1)[0])
+        seen = []
+        step = sim.plant.step
+
+        def hooked(*args):
+            if sim.ap.course and sim.ap.course.final and sim.ap.route.index == 1 and not seen:
+                at = (len(sim.log) + 1) * sim.dt
+                seen.append((tuple(choose(False)), tuple(snap(at))))
+                sim.lua.globals().SIM.io.config.navigation.autopilot.final_choice_override = 1
+                seen.append((tuple(choose(True)), tuple(snap(at))))
+                sim.lua.globals().SIM.io.config.navigation.autopilot.final_choice_override = 0
+            return step(*args)
+        sim.plant.step = hooked
+        sim.run(400)
+        self.assertTrue(seen, 'she reached final approach to WP1')
+        (refused, locked), (allowed, open_) = seen
+        self.assertEqual(refused, (False, 'FINAL APPROACH TO WP1'))
+        self.assertEqual(locked, (True, 'FINAL APPROACH TO WP1'))
+        self.assertTrue(allowed[0], 'the override lifts the lock')
+        self.assertIsNone(open_[0])
+        entry = sim.lua.eval("""function() for _,e in ipairs(require('avionics.flight.settings').entries(SIM.io.config)) do
+            if e.key=='nav_autopilot_final_choice_override' then return e.toggle,e.value,e.group end end end""")()
+        self.assertEqual(tuple(entry), (True, 0, 'NAV AUTOPILOT'))
 
     def test_wait_altitude_status_ends_once_reached(self):
         # Waiting at a stop waypoint: the descent status shows until she is within 5
