@@ -2483,6 +2483,26 @@ class LevelingBoostTests(unittest.TestCase):
         lua.globals().CONFIG = table(lua, self.config)
         lua.execute(modes.fixture_source() + "\n" + LEVELING_HARNESS + body)
 
+    def test_large_pitch_error_builds_bias_early_and_pauses_when_bow_moves(self):
+        self.run_case(r"""
+local io,f=setup()
+f.systems.run={phase="READY",airborne=true}
+io.nodeFresh=function() return true end
+local baseline={FL={probe=100},FR={probe=100},BL={probe=100},BR={probe=100}}
+local function step(now,pitch)
+    io.nodes=nodes({FL=160+pitch,FR=160+pitch,BL=160-pitch,BR=160-pitch})
+    for _,q in ipairs({"FL","FR","BL","BR"}) do io.nodes[q].lastSeen=now end
+    assert(f:updateTrim(io,baseline,1,1,now))
+    return f.leveling.coarseSteamTrimIntegral.pitch
+end
+for now=11,14 do assert(step(now,10)==0) end
+local bias=step(15,10)
+assert(bias==-24,"large steady error should use the shorter dwell and respect the slew cap")
+assert(step(16,9)==bias,"bow motion should pause bias growth")
+assert(step(17,1)==bias,"keep the existing bias on approach to level")
+assert(step(18,-1)==bias,"crossing level should not immediately reverse the bias")
+""")
+
     def test_shared_steam_trim_keeps_fast_feedback_separate_from_slow_bias(self):
         self.run_case(r"""
 local io,f=setup()

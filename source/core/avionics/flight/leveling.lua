@@ -12,6 +12,11 @@ local STEAM_DAMPING_SECONDS=3
 local STEAM_BIAS_DWELL_SECONDS=6
 local STEAM_BIAS_MAX_AXIS_RATE=0.1 -- Blocks per second.
 local STEAM_BIAS_GAIN=3 -- Cubic metres per chamber per second per block of error.
+-- Half the fore/aft height difference. On Amaryllis these are roughly 4 and 2 degrees.
+local PITCH_RECOVERY_ENTER=8
+local PITCH_RECOVERY_EXIT=4
+local PITCH_RECOVERY_DWELL_SECONDS=3
+local PITCH_RECOVERY_GAIN_MULTIPLIER=1.5
 local STEAM_BIAS_SLEW=24 -- Cubic metres per chamber per second.
 local STEAM_BIAS_LIMIT=8000 -- Cubic metres per chamber, before measured headroom.
 
@@ -79,11 +84,26 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
             if run and (run.phase=="READY" or (run.launchLevelTarget and run.launchAirborne)) and
                 dt>0 and math.abs(rate)<=STEAM_BIAS_MAX_AXIS_RATE and demand~=0 then
                 if not dwell or dwell.direction~=direction then
-                    dwell={at=now,direction=direction}
+                    dwell={at=now,direction=direction,recovering=false}
                     self.steamBiasDwell[axis]=dwell
                 end
-                if now-dwell.at>=STEAM_BIAS_DWELL_SECONDS then
-                    local shift=clamp(demand*STEAM_BIAS_GAIN,-STEAM_BIAS_SLEW,STEAM_BIAS_SLEW)*dt
+                local gain=STEAM_BIAS_GAIN
+                local dwellSeconds=STEAM_BIAS_DWELL_SECONDS
+                if axis=="pitch" and run.phase=="READY" then
+                    local threshold=dwell.recovering and PITCH_RECOVERY_EXIT or PITCH_RECOVERY_ENTER
+                    dwell.recovering=math.abs(error)>=threshold
+                    if dwell.recovering then
+                        -- Positive projected error along the current demand keeps the boost
+                        -- engaged. Reduce it as pitch motion closes the gap to level.
+                        local projected=direction*(error-STEAM_DAMPING_SECONDS*rate)
+                        local weight=clamp((projected-PITCH_RECOVERY_EXIT)/
+                            (PITCH_RECOVERY_ENTER-PITCH_RECOVERY_EXIT),0,1)
+                        gain=gain*(1+(PITCH_RECOVERY_GAIN_MULTIPLIER-1)*weight)
+                        dwellSeconds=dwellSeconds-(dwellSeconds-PITCH_RECOVERY_DWELL_SECONDS)*weight
+                    end
+                end
+                if now-dwell.at>=dwellSeconds then
+                    local shift=clamp(demand*gain,-STEAM_BIAS_SLEW,STEAM_BIAS_SLEW)*dt
                     desired[axis]=clamp(desired[axis]+shift,-STEAM_BIAS_LIMIT,STEAM_BIAS_LIMIT)
                 end
             else
