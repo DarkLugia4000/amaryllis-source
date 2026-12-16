@@ -31,9 +31,9 @@
       "path": "objects/24a1e35a75a7b010a3865c5f196cf3094bd7139d34cf3c923a5d1cfac6bf007a"
     },
     {
-      "adler32": "AF2AAFAD",
-      "bytes": 1744275,
-      "path": "objects/296ce4724de7e0027ad3bf23ca16fac82430a835288209c619953290a0506b71"
+      "adler32": "35430BD6",
+      "bytes": 1745508,
+      "path": "objects/26078618bd24d05783a77a1c5185508a1dc291d757576025b59ab7e103b41ac9"
     },
     {
       "adler32": "5586B7E4",
@@ -246,7 +246,7 @@
       "path": "web-setup.lua"
     },
     {
-      "adler32": "B632F6F6",
+      "adler32": "08DEF58B",
       "bytes": 12899,
       "path": "release.json"
     },
@@ -256,7 +256,7 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-bc5b56c7d591",
+  "releaseId": "amaryllis-d55b99b4b6d2",
   "schemaVersion": 1,
   "web": [
     {
