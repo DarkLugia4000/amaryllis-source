@@ -311,8 +311,8 @@ the start, as before. On, route guidance sets the altitude target each update:
   margin.
 - **Abort** (`ap_altitude_abort`, `AP:abortAltitudeChange`, offered while
   `altitudeChange.abortable`). On an approach: the target returns to cruise
-  (`route.altitudeAbort`) and the anchor finishes the change vertically after
-  arrival. Anchored (waiting or after final arrival): the target becomes her
+  (`route.altitudeAbort`) and stays there through the anchored stop.
+  During a change already in progress while anchored, the target becomes her
   present Y (`route.altitudeHold`, or `ap.arrivalAltitude` with `arrivalHeld`).
   Both are checkpointed and validated on restore.
 
@@ -405,7 +405,7 @@ cascade. Results with the defaults:
 | Cancel at 10 b/s on a 20 degree arc, turning 0.5 deg/s | HANDOVER; hands over 15 s later at -0.05 b/s, heading locked in SEL |
 | Handover flag on a READY hold climbing 0.58 b/s towards 275 (gas lag 2 s) | vertical command 0, integral held; levels at 269.3, 3.0 blocks above the flag point |
 | Cruise 250 from Y 160, WP1 STOP at Y 140, destination Y 120, 10 b/s, 2 b/s vertical | speed 0 until Y 226; descent starts 156 blocks out; arrives at Y 183, anchor finishes; climbs to 226 before leaving WP1; ARRIVED only at Y 120 |
-| ABORT DESCENT on the final approach | target back to 250 until the anchor holds her, then 120 vertically |
+| ABORT DESCENT on the final approach | target back to 250 and held there through anchored arrival |
 
 These check guidance logic against an approximate plant, not physical flight.
 
@@ -445,8 +445,8 @@ Record each run on a debug disk.
 11. **Cruise altitude** from low ground to a low destination over high ground.
     Expect a climb in place to within 25 of cruise, cruise en route, the descent
     from the start of the approach glide, and the anchor finishing it. Repeat
-    with ABORT DESCENT on the approach (back to cruise, vertical descent once
-    anchored) and once anchored (holds her height).
+    with ABORT DESCENT on the approach (holds cruise through anchored arrival)
+    and during a descent already in progress while anchored (holds her height).
 
 Afterwards compare `cross_track` and the heading response with the simulation,
 and adjust `predict_seconds`, `lookahead_seconds` and `turn_rate_deg_s` first.

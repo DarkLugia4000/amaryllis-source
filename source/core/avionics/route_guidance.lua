@@ -1,4 +1,5 @@
 local Mathx = require("avionics.mathx")
+local NavigationSettings = require("avionics.navigation_settings")
 -- Section: Course guidance | Look-ahead steering, scheduled speed and waypoint turns.
 -- Course route guidance. The autopilot
 -- module keeps engagement, safety checks, suspension and checkpoints; this module
@@ -313,7 +314,9 @@ function R.wait(ap,io,now,controls,v,entry,AP)
     -- anchor holds her position while the lift finishes the change.
     local route=ap.route
     local hold=route.altitudeHold and route.altitudeHold.index==route.index and route.altitudeHold.y or nil
-    local target=hold or R.entryAltitude(ap,entry)
+    local aborted=route.altitudeAbort==route.index
+    local cruiseY=aborted and R.cruiseAltitude(ap.config,NavigationSettings.values(ap.config,"autopilot"))
+    local target=hold or cruiseY or R.entryAltitude(ap,entry)
     if finite(target) then controls.targets.altitude=target end
     ap.altitudeStatus=nil
     -- Within ALTITUDE_REACHED_BLOCKS the change is done for this wait and its
@@ -321,7 +324,7 @@ function R.wait(ap,io,now,controls,v,entry,AP)
     if finite(target) and finite(v.altitude) and math.abs(v.altitude-target)<=AP.ALTITUDE_REACHED_BLOCKS then
         s.waitReachedIndex=route.index
     end
-    if not hold and finite(target) and finite(v.altitude) and math.abs(v.altitude-target)>AP.ALTITUDE_REACHED_BLOCKS and
+    if not hold and not cruiseY and finite(target) and finite(v.altitude) and math.abs(v.altitude-target)>AP.ALTITUDE_REACHED_BLOCKS and
         s.waitReachedIndex~=route.index then
         ap.altitudeStatus={phase="ANCHORED",target=target,direction=v.altitude>target and "DESCENT" or "CLIMB",abortable=true}
     end
@@ -413,8 +416,8 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     -- altitude, except on the approach to a stopping point (the destination, or a
     -- waypoint stopping here), where the entry's Y applies from the moment the
     -- approach glide begins (latched per index in s.approachIndex) unless the
-    -- pilot aborted that change (route.altitudeAbort), which keeps cruise until the
-    -- anchor holds her. Leaving (after ALIGN, CONTINUE or DIRECT TO) waits at speed 0
+    -- pilot aborted that change (route.altitudeAbort), which keeps cruise through
+    -- the anchored stop. Leaving (after ALIGN, CONTINUE or DIRECT TO) waits at speed 0
     -- (s.climbGate) until she is within cruise_depart_margin below cruise.
     local cruiseY=R.cruiseAltitude(ap.config,tuning)
     local entryY=R.entryAltitude(ap,entry)
@@ -516,10 +519,10 @@ function R.update(ap,io,now,controls,v,tuning,AP)
             local ok,issue=io.positionAnchor:engage(io,now,entry)
             if not ok then return ap:suspend(now,issue) end
         end
-        -- The anchor holds her over the destination while the lift finishes any
-        -- altitude change, including one aborted on the approach (now vertical).
-        if finite(entryY) then controls.targets.altitude=entryY end
-        ap.arrivalAltitude=entryY;ap.arrivalHeld=nil;ap.arrivalDone=nil;ap.altitudeStatus=nil
+        -- Use the same cruise target through arrival when the approach was aborted.
+        local arrivalY=aborted and cruiseY or entryY
+        if finite(arrivalY) then controls.targets.altitude=arrivalY end
+        ap.arrivalAltitude=arrivalY;ap.arrivalHeld=nil;ap.arrivalDone=nil;ap.altitudeStatus=nil
         ap.active=false;ap.state="ARRIVAL";ap.reason=nil;ap.primaryIdle=false
         -- Preserve present attitude for the anchor's translation. The old aim
         -- heading may point back at the route after an overshoot.

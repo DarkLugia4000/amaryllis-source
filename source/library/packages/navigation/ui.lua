@@ -473,7 +473,7 @@ local function wrapStatus(f,text,y)
 end
 -- Summary: The AP page's cruise altitude status line for core's altitudeChange.
 -- CLIMB_TO_CRUISE: climbing before leaving; APPROACH / ANCHORED: changing to a
--- stopping point's Y; ABORTED: back at cruise until anchored.
+-- stopping point's Y. ABORTED keeps cruise through the anchored stop.
 local function altitudeMessage(change)
     local y=number(change.target,1)
     if change.phase=='CLIMB_TO_CRUISE' then return 'CLIMBING TO CRUISE Y '..y end

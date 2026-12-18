@@ -2880,6 +2880,32 @@ local function captureLaunchPitch(self,io,s,v,now)
     s.reason="LAUNCH LEVEL; ACQUIRING SEL ALT"
 end
 
+-- Summary: Retain the acknowledged lift split after a steady airborne hover.
+local function captureLiftShares(self,io,s,v,now)
+    if s.liftShares then return end
+    local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
+    local eligible=s.phase=="READY" or (s.launchLevelTarget and s.launchAirborne)
+    local stable=eligible and s.airborne and not s.pending and not s.telemetryRecovery and
+        trim and not trim.grounded and not trim.authorityLimited and not trim.coarseSteamTrimReason and
+        finite(trim.pitchHeightError) and finite(trim.rollHeightError) and
+        math.abs(trim.pitchHeightError)<=self.config.trim_deadband_blocks and
+        math.abs(trim.rollHeightError)<=self.config.trim_deadband_blocks and
+        rates and rates.at==now and finite(rates.pitch) and finite(rates.roll) and
+        math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and math.abs(rates.roll)<=LEVEL_LEARNING_MAX_RATE and
+        finite(v.verticalSpeed) and math.abs(v.verticalSpeed)<=self.config.hover_max_vertical_speed and
+        finite(v.altitude) and math.abs(v.altitude-(s.launchLevelTarget or s.target))<=1.5
+    local shares=stable and LiftModel.captureShares(io)
+    if not shares then s.liftShareSince=nil;s.liftShareSampleAt=nil;return end
+    if not s.liftShareSampleAt or now-s.liftShareSampleAt>SYSTEMS_SAMPLE_GAP_SECONDS then
+        s.liftShareSince=now
+    end
+    s.liftShareSampleAt=now
+    if now-s.liftShareSince>=math.max(io.config.network.sample_interval_seconds,
+        s.launchLevelTarget and (s.launchDurationSeconds or 0) or (self.config.hover_capture_seconds or 5)) then
+        s.liftShares=shares
+    end
+end
+
 -- Summary: Advance altitude guidance on fresh control intervals, cap provider targets and issue the next batch.
 local function systemsActiveControl(self,io,now,s,balanced)
     local c=self.config;local v=io.vessel
@@ -3005,6 +3031,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     elseif s.phase~="READY" then s.lastLiftProgressAt=now end
     s.lastLiftRatio=actualRatio
     local appliedCoarse=cappedCoarseTrim(io,trimBase or baseMaps,maps)
+    captureLiftShares(self,io,s,v,now)
     local sent=self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
     if s.phase=="MAIN_LIFT" and sent and self.systems.run==s and not s.telemetryRecovery then
         captureLaunchPitch(self,io,s,v,now)

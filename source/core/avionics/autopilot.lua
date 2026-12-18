@@ -722,8 +722,8 @@ function AP:altitudeSnapshot(io)
 end
 -- Summary: ABORT DESCENT / ABORT CLIMB: return to cruise on an approach, or hold her height when anchored.
 -- On an approach (phase APPROACH) the route keeps cruise altitude for this waypoint
--- (route.altitudeAbort) and the anchor finishes the change vertically once she
--- arrives. Anchored (waiting, or after final arrival) the altitude target becomes
+-- (route.altitudeAbort) and holds cruise through the anchored stop.
+-- Anchored (waiting, or after final arrival) the altitude target becomes
 -- her present Y (route.altitudeHold, or the arrival Y). Returns true and a
 -- message, or false when no abortable change is in progress.
 function AP:abortAltitudeChange(io,controls)
@@ -734,7 +734,7 @@ function AP:abortAltitudeChange(io,controls)
         local cruiseY=RouteGuidance.cruiseAltitude(self.config,NavigationSettings.values(self.config,"autopilot"))
         self.route.altitudeAbort=self.route.index;self.altitudeStatus=nil
         if controls and cruiseY then controls.targets.altitude=cruiseY end
-        log(self,string.format("%s ABORTED; CRUISE Y %.1f UNTIL ANCHORED",word,cruiseY or 0))
+        log(self,string.format("%s ABORTED; HOLDING CRUISE Y %.1f",word,cruiseY or 0))
         return true,word.." ABORTED"
     end
     local y=io.vessel.altitude

@@ -1406,6 +1406,54 @@ end
 
 
 class FlightModelTests(unittest.TestCase):
+    def test_captured_lift_split_through_simulated_climb_and_descent(self):
+        """Drive the lift plant with the production share allocator and check both directions."""
+        persistence.PersistenceTests.setUpClass()
+        lua=persistence.PersistenceTests().runtime(False)
+        lua.execute(r"""
+local model=require("avionics.flight.lift_model")
+local config={verified_gas_lift_strengths={steam=1}}
+local initial={FL=2250,FR=2250,BL=2750,BR=2750}
+local io={nodes={}}
+local run={currentTargets={},coarseTrimApplied={}}
+for q,lift in pairs(initial) do
+    io.nodes[q]={balloon={lift=lift,liftValid=true},
+        providers={steam={controlRole="bulk",gasTypeValid=true,gasType="steam"}}}
+    run.currentTargets[q]={steam=lift}
+    run.coarseTrimApplied[q]={steam=(lift-2500)}
+end
+run.liftShares=assert(model.captureShares(io))
+function altitudeStep(wanted)
+    local oldTotal=0
+    for _,targets in pairs(run.currentTargets) do oldTotal=oldTotal+targets.steam end
+    local step=math.floor(math.min(30,math.abs(wanted-oldTotal)/4)+0.5)
+    local direction=wanted>=oldTotal and 1 or -1
+    local maps={}
+    for q,targets in pairs(run.currentTargets) do
+        maps[q]={steam=targets.steam-run.coarseTrimApplied[q].steam+direction*step}
+    end
+    model.shareAltitudeStep(config,io,run,maps,direction)
+    local fore,aft=0,0
+    for q,targets in pairs(maps) do
+        targets.steam=targets.steam+run.coarseTrimApplied[q].steam
+        if q=="FL" or q=="FR" then fore=fore+targets.steam else aft=aft+targets.steam end
+    end
+    run.currentTargets=maps
+    return fore,aft
+end
+""")
+        plant=Plant(mass=10000,constant_pressure=1)
+        for target in (260,240):
+            crossed=False
+            for _ in range(240):
+                requested=plant.mass*(1+0.013*(target-plant.altitude)-0.07*plant.vertical_speed)
+                fore,aft=lua.globals().altitudeStep(requested)
+                self.assertAlmostEqual(aft/(fore+aft),0.55,delta=0.005)
+                plant.step(fore+aft,0,.5)
+                crossed=crossed or (plant.vertical_speed>0.1 if target==260 else plant.vertical_speed<-.1)
+            self.assertTrue(crossed)
+            self.assertAlmostEqual(plant.altitude,target,delta=0.5)
+
     def test_pressure_reference_points(self):
         for y,want in [(280,.41979029080811425),(300,.306447),(306,.237081),(310,.1805098250474892),(320,0)]:
             self.assertAlmostEqual(pressure(y),want,places=6)

@@ -313,10 +313,10 @@ at cruise, and changes to each stopping point's Y from the start of its approach
 glide; the anchor holds her while the change finishes. Destinations below the
 terrain on the way can then be entered at their own Y. The navigation screen
 shows the climb or descent beside the destination; **ABORT DESCENT** (or
-**ABORT CLIMB**) on the approach returns her to cruise and the change finishes
-vertically once anchored; once anchored it holds her present height. She reports
-**ARRIVED** within 5 blocks of the destination Y; the run is then complete and
-altitude hold finishes the last blocks. Turn it off to fly each leg at its waypoint's
+**ABORT CLIMB**) on the approach returns her to cruise and keeps that target
+through the anchored stop. During an altitude change already in progress while
+anchored, the action holds her present height. She reports **ARRIVED** once
+anchored and within 5 blocks of the active altitude target. Turn it off to fly each leg at its waypoint's
 Y, as before.
 
 While a route runs, touch **WAYPOINT n/m** on the navigation screen to open the

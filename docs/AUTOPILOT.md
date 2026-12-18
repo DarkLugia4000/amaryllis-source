@@ -34,7 +34,7 @@ The speed request respects the lowest applicable limit from cruise speed, the ap
 
 Cruise altitude is enabled by default at **Y250**, bounded by the configured flight limits. After engaging or restarting a leg through **ALIGN**, **DIRECT TO** or **CONTINUE**, forward travel waits until the vessel reaches the departure margin below cruise Y. The shipped margin is 25 blocks. With cruise altitude disabled, AP uses the current waypoint's Y.
 
-On the approach to a final destination or a stop-and-wait waypoint, the target changes to its Y when the stopping glide begins. **ABORT CLIMB** or **ABORT DESCENT** during the approach defers the change until the anchor holds the destination. Using the same action once anchored holds the current Y. An automatic pivot between legs normally stays at cruise altitude when cruise altitude is enabled.
+On the approach to a final destination or a stop-and-wait waypoint, the target changes to its Y when the stopping glide begins. **ABORT CLIMB** or **ABORT DESCENT** during the approach restores cruise altitude through the anchored stop. Using the same action during an altitude change already in progress while anchored holds the current Y. An automatic pivot between legs normally stays at cruise altitude when cruise altitude is enabled.
 
 ## Waypoint routes
 

@@ -798,13 +798,18 @@ local d,target=wait(160);assert(d=='DESCENT' and target==140)
 assert(wait(146)=='DESCENT','more than 5 blocks above')
 assert(wait(144.5)==nil,'within 5 blocks: done')
 for _,y in ipairs({146,150,136,140.3}) do local d2,t2=wait(y);assert(d2==nil and t2==140,y) end
+-- An approach abort stays in force after the stop hands over to the anchor.
+ap.config.navigation={autopilot={cruise_altitude_enabled=1,cruise_altitude=250}}
+ap.route.altitudeAbort=1
+local abortedDirection,abortedTarget=wait(245)
+assert(abortedDirection==nil and abortedTarget==250)
 -- The next wait (another waypoint) starts fresh.
 ap.route.index=2;local e2={name='WP2',x=900,z=0,altitude=200}
 local controls={targets={}};R.wait(ap,io,1,controls,{altitude=160,position={x=900,z=0},heading=90},e2,AP)
 assert(ap.altitudeStatus and ap.altitudeStatus.direction=='CLIMB')
 """)
 
-    def test_abort_descent_keeps_cruise_until_anchored(self):
+    def test_abort_descent_keeps_cruise_through_anchored_arrival(self):
         sim, rows, messages, aborted = self.cruise_flight(
             [(3000, 0, 10, 120)], abort_on=lambda r: r['phase'] == 'APPROACH' and r['altitude'] < 245)
         at, result = aborted[0]
@@ -813,12 +818,12 @@ assert(ap.altitudeStatus and ap.altitudeStatus.direction=='CLIMB')
         flying = [r for r in after if r['state'] != 'ARRIVAL']
         self.assertTrue(flying and {r['target'] for r in flying} == {250}, 'back to cruise')
         self.assertTrue(all(r['phase'] == 'ABORTED' and not r['abortable'] for r in flying))
-        self.assertIn('Core autopilot: DESCENT ABORTED; CRUISE Y 250.0 UNTIL ANCHORED', messages)
-        # Anchored over the destination: the descent is now vertical.
+        self.assertIn('Core autopilot: DESCENT ABORTED; HOLDING CRUISE Y 250.0', messages)
+        # Arrival hands off to the anchor at the same cruise target.
         g = sim.lua.globals()
         self.assertFalse(sim.ap.active)
-        self.assertEqual((g.SIM.controls.targets.altitude, sim.ap.arrivalAltitude), (120, 120))
-        self.assertGreater(g.ALTITUDE, 200, 'she arrived high and descends in place')
+        self.assertEqual((g.SIM.controls.targets.altitude, sim.ap.arrivalAltitude), (250, 250))
+        self.assertTrue(g.SIM.io.positionAnchor.active)
 
     def test_altitude_abort_when_anchored_holds_height_and_other_rules(self):
         self.lua().execute("""

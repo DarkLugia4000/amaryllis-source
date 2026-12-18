@@ -302,4 +302,51 @@ function LiftModel.capSeededSupport(io,maps,supportRatio,config)
 end
 
 
+-- Summary: Capture the fraction of total raw lift supplied by each settled chamber.
+function LiftModel.captureShares(io)
+    local shares,total={},0
+    for _,q in ipairs(QUADS) do
+        local node=io.nodes and io.nodes[q]
+        local balloon=node and node.balloon
+        if not balloon or balloon.liftValid~=true or not finite(balloon.lift) or balloon.lift<=0 then
+            return nil
+        end
+        shares[q]=balloon.lift
+        total=total+balloon.lift
+    end
+    if not finite(total) then return nil end
+    for _,q in ipairs(QUADS) do shares[q]=shares[q]/total end
+    return shares
+end
+
+-- Summary: Share the next altitude increment without exceeding any provider's planned step.
+-- The acknowledged untrimmed maps anchor the increment, so existing trim is applied once.
+function LiftModel.shareAltitudeStep(config,io,run,maps,direction)
+    if not run.liftShares or direction==0 then return end
+    local entries,available={},{}
+    local total=math.huge
+    for _,q in ipairs(QUADS) do
+        entries[q]={}
+        available[q]=0
+        for name,provider in pairs(io.nodes[q].providers) do
+            if provider.controlRole=="bulk" then
+                local strength=LiftModel.providerStrength(config,provider)
+                local applied=run.coarseTrimApplied and run.coarseTrimApplied[q]
+                local base=run.currentTargets[q][name]-(applied and applied[name] or 0)
+                local delta=maps[q][name]-base
+                if not finite(strength) or strength<=0 or delta*direction<0 then return end
+                entries[q][name]={base=base,delta=delta}
+                available[q]=available[q]+math.abs(delta)*strength
+            end
+        end
+        total=math.min(total,available[q]/run.liftShares[q])
+    end
+    for _,q in ipairs(QUADS) do
+        local fraction=available[q]>0 and math.min(1,total*run.liftShares[q]/available[q]) or 0
+        for name,entry in pairs(entries[q]) do
+            maps[q][name]=entry.base+direction*math.floor(math.abs(entry.delta)*fraction+0.5)
+        end
+    end
+end
+
 return LiftModel

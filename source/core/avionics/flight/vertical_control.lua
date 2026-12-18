@@ -634,6 +634,7 @@ local function systemsProviderTargets(self,io,s,demand,now,trim)
         end
         if fastBoost[q]==nil then fastBoost[q]=0 end
     end
+    LiftModel.shareAltitudeStep(self.config,io,s,maps,direction)
     local anyBoost=false
     for _,boost in pairs(fastBoost) do if boost>0 then anyBoost=true;break end end
     return maps,direction,allAtMaximum,{curve=anyBoost and "ALTITUDE-AWARE FAST SLEW" or "CONSERVATIVE FEEDBACK",
