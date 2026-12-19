@@ -26,16 +26,6 @@
       "path": "objects/241da5da391868067abe5bf6c578fd655c0cc960b15dacd315252b9d50dc37f4"
     },
     {
-      "adler32": "414ABCF0",
-      "bytes": 289476,
-      "path": "objects/24a1e35a75a7b010a3865c5f196cf3094bd7139d34cf3c923a5d1cfac6bf007a"
-    },
-    {
-      "adler32": "35430BD6",
-      "bytes": 1745508,
-      "path": "objects/26078618bd24d05783a77a1c5185508a1dc291d757576025b59ab7e103b41ac9"
-    },
-    {
       "adler32": "5586B7E4",
       "bytes": 260031,
       "path": "objects/2dc97310e2c7c3512cffc77f3f024cad2da76ce565a65d5a0bffcd770040ecbd"
@@ -121,6 +111,11 @@
       "path": "objects/81fd00dacc1c1e169c9e78d0bb463a421f09ddc62d098f3576a2207667d2f2c3"
     },
     {
+      "adler32": "B5369097",
+      "bytes": 1762585,
+      "path": "objects/827f8fda695f5d205395b756b36040bba91e7ba5bd1e8e70d07957b3ea216c01"
+    },
+    {
       "adler32": "EAE1FEF7",
       "bytes": 900,
       "path": "objects/8aa0aa217bd30865b64f4a6a6822a69d9f0e986aa971b6dfa86c500729ff5f0f"
@@ -149,11 +144,6 @@
       "adler32": "3BE5A8D8",
       "bytes": 564,
       "path": "objects/99615b92ccf9d2e4eb7d34c2aafd44e96d610dbb306380acacbe315d93cf3b2d"
-    },
-    {
-      "adler32": "CF07F5E1",
-      "bytes": 9832,
-      "path": "objects/ad744411a65b87a26f2c29d854bbb03a98e71d7143578893d08fa8da1df8cfa7"
     },
     {
       "adler32": "6176A2F0",
@@ -196,6 +186,11 @@
       "path": "objects/db677d378237dc99493ec87e75c573c9759b395cddcf6ab00cabcea5b8285df1"
     },
     {
+      "adler32": "2D73C0F8",
+      "bytes": 290344,
+      "path": "objects/df221f087bd232f834eb0ff91ca27aed89a6978965a2b2f63c20699b06754a7e"
+    },
+    {
       "adler32": "53766B86",
       "bytes": 11060,
       "path": "objects/e51a5275a58be38e192ad527a75b1fde93b5b8127d5aef19990ac8bf6c674f15"
@@ -226,7 +221,12 @@
       "path": "objects/f9755509227d5a71e66b8345450cb59edafbc88084ea3334bcdec9925322814b"
     },
     {
-      "adler32": "CF07F5E1",
+      "adler32": "AA1CF4B9",
+      "bytes": 9832,
+      "path": "objects/ff064ab8de25df510efa0d4e2763a793642d0fa1353bdaf5f4e93141b94d5bd1"
+    },
+    {
+      "adler32": "AA1CF4B9",
       "bytes": 9832,
       "path": "library.json"
     },
@@ -241,12 +241,12 @@
       "path": "download.lua"
     },
     {
-      "adler32": "855B3822",
-      "bytes": 51073,
+      "adler32": "308A2F84",
+      "bytes": 51800,
       "path": "web-setup.lua"
     },
     {
-      "adler32": "08DEF58B",
+      "adler32": "C551F636",
       "bytes": 12899,
       "path": "release.json"
     },
@@ -256,12 +256,12 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-d55b99b4b6d2",
+  "releaseId": "amaryllis-3879cdad6c8b",
   "schemaVersion": 1,
   "web": [
     {
-      "adler32": "C621C32C",
-      "bytes": 54859,
+      "adler32": "DE15C86A",
+      "bytes": 54877,
       "path": "update-recovery.lua"
     },
     {

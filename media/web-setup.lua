@@ -255,7 +255,7 @@ local function systemsRunning()
     for _,path in ipairs({"/avionics/data/vessel-state.json","/avionics/data/vessel-state.json.bak"}) do
         local state=readJSONFile(path)
         local intent=state and type(state.sections)=="table" and state.sections.systemsIntent
-        if type(intent)=="table" then return intent.active==true end
+        if type(intent)=="table" then return intent.active==true,type(intent.paused)=="table" end
     end
     local legacy=readJSONFile("/avionics/data/systems-intent.json")
     return legacy~=nil and legacy.active==true
@@ -277,8 +277,18 @@ local function vesselDisassembled()
 end
 -- The systems lock applies while the saved intent says systems run; a fresh
 -- DISASSEMBLED reading from core's flight software lifts it.
+-- Summary: Hold core updates while systems run on an assembled vessel.
 local function systemsLocked()
-    return systemsRunning() and not vesselDisassembled()
+    local running,paused=systemsRunning()
+    if not running or vesselDisassembled() then return false end
+    if not paused then return true end
+    local runtime=type(os)=="table" and os.__amaryllisRuntime
+    local now=os.clock()
+    local systems=type(runtime)=="table" and runtime.running~=false and
+        runtime.identityValid==true and type(runtime.publishedAt)=="number" and
+        now>=runtime.publishedAt and now-runtime.publishedAt<=2 and
+        type(runtime.snapshot)=="table" and runtime.snapshot.systemsStartup
+    return not (type(systems)=="table" and systems.phase=="PAUSED" and systems.pauseVerified==true)
 end
 -- Downloads and checks the new release files and every core payload object
 -- (in memory), builds the new file set (Setup.updatePlan: programs, merged
@@ -292,7 +302,7 @@ end
 -- reason when preparation fails; on success core restarts after a key.
 -- Summary: Download the new release, record the update and boot core into the new web setup.
 local function startCoreUpdate(id,release,latest)
-    if systemsLocked() then return nil,"STOP SYSTEMS before updating core" end
+    if systemsLocked() then return nil,"PAUSE or STOP SYSTEMS before updating core" end
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(2,release.installedLabel.." -> "..latest.label,GRAY)
     local ok,recovery,record=pcall(function()
@@ -354,7 +364,7 @@ local function startCoreUpdate(id,release,latest)
         for _,target in ipairs(targets) do
             if target.path:sub(1,1)~="/" then target.path="/"..target.path end
         end
-        if systemsLocked() then error("STOP SYSTEMS before updating core",0) end
+        if systemsLocked() then error("PAUSE or STOP SYSTEMS before updating core",0) end
         local prepared=Recovery.prepare({id=id,base=latest.base,releaseId=nextRelease.releaseId,from=release.installedId,
             fromLabel=release.installedLabel,toLabel=releaseLabel(nextRelease),view=view,
             files=targets,replace={CORE_MEDIA},startup=assert(plan.startup,"Release lacks core's startup"),
@@ -365,7 +375,7 @@ local function startCoreUpdate(id,release,latest)
     os.pullEvent("key")
     if systemsLocked() then
         recovery.cancel(record)
-        return nil,"STOP SYSTEMS before updating core"
+        return nil,"PAUSE or STOP SYSTEMS before updating core"
     end
     os.reboot()
 end
@@ -430,7 +440,7 @@ local function coreScreen(Setup,release,id,releaseBase,latest)
         elseif event=="char" and a:lower()=="q" then return
         elseif event=="char" and a:lower()=="w" and latest then
             if state.imported~=true then notice="Import assignments before updating core"
-            elseif systemsLocked() then notice="STOP SYSTEMS before updating core"
+            elseif systemsLocked() then notice="PAUSE or STOP SYSTEMS before updating core"
             elseif confirm(latest.fromLocal and "Install published build over local core?" or "Update core to "..latest.label.."?") then
                 local _,issue=startCoreUpdate(id,release,latest)
                 local lines=wrap(tostring(issue),term.getSize()-1)
@@ -750,7 +760,7 @@ local function updateCommand(Setup,release,id,latest)
     if state.imported~=true then
         return message("UPDATE NOT STARTED",{"Import assignments before updating core."},RED)
     end
-    if systemsLocked() then return message("UPDATE NOT STARTED",{"STOP SYSTEMS before updating core."},RED) end
+    if systemsLocked() then return message("UPDATE NOT STARTED",{"PAUSE or STOP SYSTEMS before updating core."},RED) end
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(3,"Installed  "..release.installedLabel)
     line(4,(latest.fromLocal and "Published  " or "Newest     ")..latest.label)

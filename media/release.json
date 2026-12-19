@@ -20,7 +20,7 @@
     }
   ],
   "calibration": {
-    "capturedDate": "2026-12-16",
+    "capturedDate": "2026-12-19",
     "files": [
       {
         "adler32": "58B0B7AB",
@@ -40,9 +40,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "35430BD6",
-      "bytes": 1745508,
-      "object": "26078618bd24d05783a77a1c5185508a1dc291d757576025b59ab7e103b41ac9",
+      "adler32": "B5369097",
+      "bytes": 1762585,
+      "object": "827f8fda695f5d205395b756b36040bba91e7ba5bd1e8e70d07957b3ea216c01",
       "path": "/avionics/main.lua"
     },
     {
@@ -52,9 +52,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "CF07F5E1",
+      "adler32": "AA1CF4B9",
       "bytes": 9832,
-      "object": "ad744411a65b87a26f2c29d854bbb03a98e71d7143578893d08fa8da1df8cfa7",
+      "object": "ff064ab8de25df510efa0d4e2763a793642d0fa1353bdaf5f4e93141b94d5bd1",
       "path": "/installer/library.json"
     },
     {
@@ -208,9 +208,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "414ABCF0",
-      "bytes": 289476,
-      "object": "24a1e35a75a7b010a3865c5f196cf3094bd7139d34cf3c923a5d1cfac6bf007a",
+      "adler32": "2D73C0F8",
+      "bytes": 290344,
+      "object": "df221f087bd232f834eb0ff91ca27aed89a6978965a2b2f63c20699b06754a7e",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -328,9 +328,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "02a673767eb6a2c2f2eb42adefa4e1aedca5d59e03ab671a7300f9af2d572843",
+  "libraryId": "115d27420b1dc99b3ef1a5497d1babd8943580b72059dbe498e4f0018641cade",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-d55b99b4b6d2",
+  "releaseId": "amaryllis-3879cdad6c8b",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "fd3ea462c888ae2c0a2e12b28cf704c84f817614",
+    "commit": "7db57527086e599a514e92d0c2c8fba4b481e2a7",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "d2b80717ff81b0a6ee8766cd6fe77c861de7522e668997802b6c1903f4b1e7b1"
+    "sourceTreeSHA256": "aa3212c0cba4c5089526b29f091754aa79c2a211b61eac92232bf3f7429a1dbf"
   },
   "state": [
     {
