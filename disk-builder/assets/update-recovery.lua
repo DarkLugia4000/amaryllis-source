@@ -696,7 +696,7 @@ function Recovery.prepare(spec)
         copySet(3,"new","data",spec.startup)
         -- Backups: every installed file the transaction replaces or removes.
         copySet(4,"old","old",previousStartup)
-        if spec.admit and not spec.admit() then error("STOP SYSTEMS before updating core",0) end
+        if spec.admit and not spec.admit() then error("PAUSE or STOP SYSTEMS before updating core",0) end
         -- The launcher and both startups stay on core for every later boot.
         view:step(5)
         writeVerified(LAUNCHER,spec.launcher)
@@ -704,7 +704,7 @@ function Recovery.prepare(spec)
         writeVerified(NEXT_STARTUP,spec.startup)
         record.phase="READY"
         saveRecord(record)
-        if spec.admit and not spec.admit() then error("STOP SYSTEMS before updating core",0) end
+        if spec.admit and not spec.admit() then error("PAUSE or STOP SYSTEMS before updating core",0) end
         writeStartup(STUB)
     end)
     if not ok then

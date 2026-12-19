@@ -1,7 +1,7 @@
 # Course route guidance
 
 Course route guidance steers Amaryllis along each leg by heading and schedules her speed from one
-continuous law. It lives in `source/core/avionics/route_guidance.lua`.
+continuous law. It lives in `source/core/avionics/navigation/route_guidance.lua`.
 `autopilot.lua` keeps engagement, safety checks, suspension, checkpoints and the
 anchor handover, and hands each validated vessel sample to this module.
 

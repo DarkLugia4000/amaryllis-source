@@ -1261,7 +1261,7 @@ CORE_PROGRAMS = {
 class Drive:
     """One disk drive with a disk in it: ComputerCraft's disk ID, mount path and label,
     and the disk's capacity in bytes."""
-    def __init__(self, name="left", id=5, mount="/disk", label=None, capacity=4_000_000):
+    def __init__(self, name="left", id=5, mount="/disk", label=None, capacity=4_500_000):
         self.name, self.id, self.mount, self.label, self.capacity = name, id, mount, label, capacity
 
 
@@ -1424,7 +1424,7 @@ class WebUpdateTests(unittest.TestCase):
         self.assertEqual((transaction["transaction"], transaction["coreID"]), (record["transaction"], 0))
         core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
         staged = files["/disk/amaryllis-update/new/avionics/main.lua"]
-        self.assertEqual(len(staged), core_main["bytes"])
+        self.assertEqual(len(staged.encode("utf-8")), core_main["bytes"])
         self.assertEqual(f"{zlib.adler32(staged.encode()):08X}", core_main["adler32"])
         self.assertEqual(files["/disk/amaryllis-update/old/avionics/main.lua"], before["/avionics/main.lua"])
         self.assertEqual(files["/disk/amaryllis-update/old/avionics/config.json"], before["/avionics/config.json"])
@@ -1448,7 +1448,7 @@ class WebUpdateTests(unittest.TestCase):
         applied = self.boot(network, files, [drive])
         self.assertTrue(applied.lua.globals().REBOOTED)
         core_main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
-        self.assertEqual(len(applied.files["/avionics/main.lua"]), core_main["bytes"])
+        self.assertEqual(len(applied.files["/avionics/main.lua"].encode("utf-8")), core_main["bytes"])
         self.assertEqual(applied.files["/startup.lua"], UPDATE_STUB, "recovery stays active through the first restart")
         done = self.until_complete(network, files, drive)
         final = done.files
@@ -1798,7 +1798,7 @@ return h.readAll()""")
         network.pop(0)
         core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
         running = Computer(network, 0, dict(core.files), base=BASE2, command="update")
-        self.assertIn("STOP SYSTEMS before updating core", running.text())
+        self.assertIn("PAUSE or STOP SYSTEMS before updating core", running.text())
         self.assertNotIn(UPDATE_RECORD, running.files)
 
     def test_local_update_is_named_by_its_commit_and_offers_the_published_build(self):
@@ -1920,9 +1920,35 @@ return table.concat(printed,"|").."|waited:"..tostring(waited)""")
         network, core, _, _ = self.imported()
         core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
         rerun = Computer(network, 0, dict(core.files), base=BASE2).key("w")
-        self.assertIn("STOP SYSTEMS before updating core", rerun.text())
+        self.assertIn("PAUSE or STOP SYSTEMS before updating core", rerun.text())
         self.assertNotIn("/installer/update/record.json", rerun.files)
         self.assertNotIn("recovery", rerun.files["/startup.lua"])
+
+    def test_core_update_admits_only_a_fresh_verified_pause(self):
+        network, core, _, _ = self.imported()
+        state = json.loads(INTENT_RUNNING)
+        state["sections"]["systemsIntent"]["paused"] = {"nodes": {}}
+        core.files["/avionics/data/vessel-state.json"] = json.dumps(state)
+
+        def prepare(verified, age):
+            def setup(computer):
+                attach([Drive()])(computer)
+                computer.lua.execute(
+                    "os.__amaryllisRuntime={running=true,identityValid=true,publishedAt=os.clock()-...,"
+                    "snapshot={systemsStartup={phase='PAUSED',pauseVerified=" +
+                    ("true" if verified else "false") + "}}}", age)
+            return setup
+
+        for verified, age in ((False, 0), (True, 3), (True, 0)):
+            panel = Computer(network, 0, dict(core.files), base=BASE2, command="update",
+                             prepare=prepare(verified, age))
+            network.pop(0)
+            if verified and age == 0:
+                self.assertIn("(y/n)", panel.text())
+                panel.key("y")
+                self.assertIn("CORE UPDATE READY", panel.text())
+            else:
+                self.assertIn("PAUSE or STOP SYSTEMS before updating core", panel.text())
 
     def test_disassembled_vessel_lifts_the_systems_lock(self):
         """A fresh DISASSEMBLED reading in core's published runtime snapshot lets W and the
@@ -1938,19 +1964,19 @@ return table.concat(printed,"|").."|waited:"..tostring(waited)""")
         network, core, _, _ = self.imported()
         core.files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
         panel = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=runtime("DISASSEMBLED"))
-        self.assertNotIn("STOP SYSTEMS before updating core", panel.text())
+        self.assertNotIn("PAUSE or STOP SYSTEMS before updating core", panel.text())
         self.assertIn("(y/n)", panel.text())
         panel.key("y")
         self.assertIn("CORE UPDATE READY", panel.text())
         network.pop(0)
         w = Computer(network, 0, dict(core.files), base=BASE2, prepare=runtime("DISASSEMBLED")).key("w")
-        self.assertNotIn("STOP SYSTEMS before updating core", w.text())
+        self.assertNotIn("PAUSE or STOP SYSTEMS before updating core", w.text())
         self.assertIn("(y/n)", w.text())
         for name, prepare in (("assembled", runtime("ASSEMBLED")), ("stale", runtime("DISASSEMBLED", age=3)),
                               ("stopped", runtime("DISASSEMBLED", running=False))):
             network.pop(0)
             held = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=prepare)
-            self.assertIn("STOP SYSTEMS before updating core", held.text(), name)
+            self.assertIn("PAUSE or STOP SYSTEMS before updating core", held.text(), name)
             self.assertNotIn(UPDATE_RECORD, held.files, name)
 
     def test_update_rechecks_the_systems_lock_while_it_can_still_cancel(self):
@@ -1996,7 +2022,7 @@ end
                     self.assertIn("CORE UPDATE READY", candidate.text())
                     candidate.lua.execute("lockNow()")
                     candidate.key("enter")
-                self.assertIn("STOP SYSTEMS before updating core", candidate.text())
+                self.assertIn("PAUSE or STOP SYSTEMS before updating core", candidate.text())
                 self.assertFalse(candidate.lua.globals().REBOOTED)
                 self.assertNotIn(UPDATE_RECORD, candidate.files)
                 self.assertEqual(program_files(candidate.files), on_core(files))

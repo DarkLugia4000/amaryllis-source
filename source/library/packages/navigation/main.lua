@@ -136,7 +136,7 @@ local priority={emergency_kill_lift=true,systems_stop=true,systems_stop_confirm=
     altitude_disengage=true,ap_disengage=true,anchor_cancel=true,tuning_stop=true,
     propulsion_disable=true,tuning_cancel=true,maintenance_cancel=true,systems_stop_cancel=true}
 local shortLife={emergency_kill_lift=true,disarm_lift_kill=true,restart_systems=true,
-    start_systems=true,recover_systems=true,level_reset=true,systems_stop=true,systems_stop_confirm=true,
+    start_systems=true,pause_systems=true,resume_systems=true,recover_systems=true,level_reset=true,systems_stop=true,systems_stop_confirm=true,
     maintenance_confirm=true,maintenance_override=true,tuning_confirm=true,altitude_engage=true,
     anchor_engage=true,ap_engage=true,ap_saved_engage=true,ap_route_engage=true,ap_continue=true,ap_direct=true,ap_handover_skip=true,ap_altitude_abort=true,propulsion_enable=true,ap_current=true,ap_route_new=true,destination_save=true}
 local function coalesceKey(action)

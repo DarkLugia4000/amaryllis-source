@@ -71,8 +71,8 @@ The main controls are under **SETTINGS → NAV / ANCHOR → AUTOPILOT SETTINGS**
 
 | Source | Responsibility |
 | --- | --- |
-| [autopilot.lua](../source/core/avionics/autopilot.lua) | Navigation drafts, active route, engagement and recovery, pilot handover and snapshots. |
-| [route_guidance.lua](../source/core/avionics/route_guidance.lua) | Leg geometry, alignment, steering, turn arcs, glide limits, cruise altitude and waypoint transitions. |
+| [autopilot.lua](../source/core/avionics/navigation/autopilot.lua) | Navigation drafts, active route, engagement and recovery, pilot handover and snapshots. |
+| [route_guidance.lua](../source/core/avionics/navigation/route_guidance.lua) | Leg geometry, alignment, steering, turn arcs, glide limits, cruise altitude and waypoint transitions. |
 | [anchor.lua](../source/core/avionics/anchor.lua) | Horizontal brake, coast, return and hold at an X/Z point. |
 | [thrust.lua](../source/core/avionics/thrust.lua) and [flight.lua](../source/core/avionics/flight.lua) | Execute guidance through the heading, speed, lateral thrust and altitude controllers. |
 | [navigation_settings.lua](../source/core/avionics/navigation_settings.lua) | Authoritative settings, defaults and bounds. |

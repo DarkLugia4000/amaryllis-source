@@ -2097,6 +2097,16 @@ assert(not ui:systemItems(s)[1].enabled)
 s.propulsionPower={state='ON',level=5}
 assert(ui:draw(s) and hasText('ENABLE PROPULSION') and enabled('propulsion_enable'))
 assert(ui:systemItems(s)[1].enabled)
+s.systemsStartup={active=true,phase='READY',pauseAvailable=true}
+local pause=ui:systemItems(s)[1]
+assert(pause.label=='PAUSE SYSTEMS' and pause.action.type=='pause_systems' and pause.enabled)
+s.systemsStartup={active=true,phase='PAUSING'}
+assert(ui:systemItems(s)[1].label=='PAUSING SYSTEMS' and not ui:systemItems(s)[1].enabled)
+s.systemsStartup={active=true,phase='PAUSED',pauseVerified=true}
+local resume=ui:systemItems(s)[1]
+assert(resume.label=='RESUME SYSTEMS' and resume.action.type=='resume_systems' and resume.enabled)
+assert(ui:systemItems(s)[2].action.type=='systems_stop' and ui:systemItems(s)[2].enabled)
+assert(ui:draw(s) and hasText('SYSTEMS PAUSED'))
 """)
 
     def test_fault_code_separators_render_as_word_spaces(self):

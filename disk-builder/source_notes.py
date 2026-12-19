@@ -1509,6 +1509,10 @@ SUMMARIES.update({
     '/avionics/flight.lua#captureLaunchPitch': 'Release the launch altitude after settled airborne pitch has held for the configured dwell.',
     '/avionics/flight.lua#captureLiftShares': 'Capture measured chamber lift shares after a stable airborne leveling dwell.',
     '/avionics/flight.lua#Flight:seedLevelBias': 'Initialize leveling from the saved bias in the active allocator units.',
+    '/avionics/flight.lua#Flight:verifySystemsPause': 'Verify the paused chamber bindings, provider settings and activation.',
+    '/avionics/flight.lua#Flight:requestSystemsPause': 'Settle the airborne vessel before releasing lift leases.',
+    '/avionics/flight.lua#Flight:updateSystemsPause': 'Verify and persist the retained gas handoff before publishing pause.',
+    '/avionics/flight.lua#Flight:resumePausedSystems': 'Adopt the still-applied lift of a verified paused vessel.',
     '/avionics/flight.lua#finalizeLiftTargets': 'Apply balanced capacity limits and allocate the permitted steam trim.',
     '/avionics/flight.lua#systemsActiveControl': 'Advance altitude guidance on fresh control intervals, cap provider targets and issue the next batch.',
 })

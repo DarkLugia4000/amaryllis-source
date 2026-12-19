@@ -4,7 +4,7 @@
 
 ## Resume here
 
-- **Status** Phase 6 first Core slice committed as `cd55832`. Post-move vessel, UI, install, build and Cobalt checks all pass, with source and inventory checks clean.
+- **Status** Phase 6 remains in progress. The navigation module move is uncommitted; source, inventory, focused loader/navigation, vessel and Cobalt checks pass.
 - **Next** Audit remaining Core modules and package mappings, then select the next bounded Phase 6 slice. Keep runtime performance, peak update storage, navigation timing and Python 3.12 checks open.
 - **Candidate baseline** Source revision `a7875e389c2ba7406a1bae68ade93fb45c4c84a3`; planning commit `4fbe37553c4e739862c82f3626b1304912b69b29`. Current branch `codex/source-reorganization`; documentation commit `5c2f839` and inventory tooling commit `a1febbe` are on top.
 - **Planned branch** `codex/source-reorganization`
@@ -50,6 +50,18 @@ Use the model identifier shown in the client. Record unavailable usage metrics a
 - **Status** In progress / blocked / ready for review / verified.
 
 ## Session log
+
+### 2026-12-17 · Navigation Core slice · Milestone II / phase 6
+
+- **Model and reasoning effort** GPT-6 Luna; reasoning effort unavailable. Usage and exact session times unavailable.
+- **Scope** Move autopilot and route guidance into the navigation source directory while retaining the existing runtime module IDs. Keep anchor separate.
+- **Completed** Moved the two Lua files byte-identically, added builder path mappings, updated the test fixture and documentation links, and regenerated the inventory. All eight packaged Core/State files remain byte-identical to the prior build.
+- **Decisions** Preserve runtime paths and historical fingerprints so both source and bundled loading retain their existing contracts.
+- **Verification** Focused loader/navigation checks passed 100 tests. Source and inventory checks passed. Vessel passed 267/267 and native Cobalt passed 35/35.
+- **Measurements** Source file contents and packaged Core/State bytes unchanged for this slice.
+- **Uncommitted work** Navigation move, builder mapping, test fixture, documentation and inventory changes remain available for review. No commit made.
+- **Next action** Review the verified navigation move before committing. Continue the broader Phase 6 audit afterward.
+- **Status** In progress.
 
 ### 2026-12-12 · Session 01 · Milestone I / phase 1
 

@@ -2531,6 +2531,68 @@ class LevelingBoostTests(unittest.TestCase):
         lua.globals().CONFIG = table(lua, self.config)
         lua.execute(modes.fixture_source() + "\n" + LEVELING_HARNESS + body)
 
+    def test_systems_pause_waits_for_all_releases_and_survives_core_reload(self):
+        self.run_case(r"""
+local io,f=setup()
+local Flight=require("avionics.flight")
+Flight.assemblyGate=function() return true end
+Flight.chamberStoredGas=function() return 100 end
+local saved
+f.storage={writeJson=function(_,value) saved=value;return true end}
+local run={uuid="ship",phase="READY",airborne=true,boots={},currentTargets={}}
+f.systems.run=run
+f.config.hover_capture_seconds=1
+io.config.thrust.enabled=false
+f.controls={targets={}}
+io.nodes={}
+io.vessel={valid=true,uuid="ship",at=10,altitude=160,forwardSpeed=0,verticalSpeed=0}
+io.nodeFresh=function() return true end
+io.sendSystemsStop=function(_,q,zero)
+    assert(not zero,"pause must retain main lift")
+    io.nodes[q].systemsStage=nil
+    io.nodes[q].armed=false
+    return true
+end
+for id,q in ipairs({"FL","FR","BL","BR"}) do
+    io.nodes[q]={id=id,boot=q,statusSeq=1,armed=true,systemsStage="control",
+        bindingFingerprintValid=true,bindingFingerprint=q,providers={steam={
+            present=true,targetValid=true,targetAmount=100,signalValid=true,signalStrength=15}}}
+    run.boots[q]=q;run.currentTargets[q]={steam=100}
+end
+assert(f:requestSystemsPause(io,10))
+local function step(now)
+    io.vessel.at=now
+    f.leveling.trimStatus={levelIndicated=true}
+    f.leveling.levelRates={at=now,pitch=0,roll=0}
+    return f:updateSystemsPause(io,now)
+end
+assert(not step(10))
+assert(step(11) and not saved and f.systems.run==run)
+for _,q in ipairs({"FL","FR","BL"}) do io.nodes[q].statusSeq=2 end
+assert(step(12) and not saved)
+io.nodes.BR.statusSeq=2
+assert(step(13) and saved.active and saved.paused and not f.systems.run)
+local restarted=Flight.new(CONFIG)
+restarted.storage={readJson=function() return saved end,
+    writeJson=function(_,value) saved=value;return true end}
+assert(restarted:systemsIntent() and restarted.systemsPaused)
+restarted.startSystems=function() error("paused systems must not auto-resume") end
+restarted:autoResumeSystems(io,14)
+assert(restarted:verifySystemsPause(io,14,restarted.systemsPaused))
+io.nodes.BR.providers.steam.targetAmount=99
+assert(not restarted:verifySystemsPause(io,14,restarted.systemsPaused))
+io.nodes.BR.providers.steam.targetAmount=100
+restarted.systemsAirborneAtStart=function() return true end
+restarted.systemsPreflight=function() return {} end
+restarted.startSystemsAirborne=function(self,live)
+    assert(live.nodes.BR.providers.steam.targetAmount==100)
+    self.systems.run={phase="READY"}
+    return true
+end
+assert(restarted:resumePausedSystems(io,14))
+assert(not restarted.systemsPaused and not saved.paused and saved.active)
+""")
+
     def test_large_pitch_error_builds_bias_early_and_pauses_when_bow_moves(self):
         self.run_case(r"""
 local io,f=setup()

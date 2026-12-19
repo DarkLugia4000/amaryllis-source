@@ -481,7 +481,7 @@ from tests.test_builder import LuaRuntime, table
 BASE=ROOT/'source/core'
 def sources():
  names=['controls.lua','autopilot.lua','anchor.lua','flight.lua','control_presets.lua','remote_ap.lua']
- return {'/avionics/'+name:(BASE/'avionics'/name).read_bytes()for name in names}
+ return {'/avionics/'+name:(BASE/'avionics'/('navigation' if name=='autopilot.lua' else '')/name).read_bytes()for name in names}
 def fixture_source():
  """Load the isolated flight/control fixture used by the persistence cases."""
  return (ROOT/'tests/fixtures/flight-control.lua').read_text(encoding='utf-8')

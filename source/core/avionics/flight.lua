@@ -757,13 +757,17 @@ function Flight:systemsIntent()
     self.systemsIntentLoaded=true;self.systemsIntentActive=false
     if self.storage and type(self.storage.readJson)=="function" then
         local ok,value=pcall(self.storage.readJson,SYSTEMS_INTENT_PATH)
-        if ok and type(value)=="table" and value.schemaVersion==1 then self.systemsIntentActive=value.active==true end
+        if ok and type(value)=="table" and value.schemaVersion==1 then
+            self.systemsIntentActive=value.active==true
+            if self.systemsIntentActive and type(value.paused)=="table" then self.systemsPaused=value.paused end
+        end
     end
     return self.systemsIntentActive
 end
 -- Summary: Persist a change to the operator's systems-running intent.
 function Flight:setSystemsIntent(active)
     active=active==true
+    if not active then self.systemsPaused=nil;self.systemsPauseJob=nil end
     if self.systemsIntentLoaded and self.systemsIntentActive==active then return end
     self.systemsIntentLoaded=true;self.systemsIntentActive=active
     if self.storage and type(self.storage.writeJson)=="function" then
@@ -779,7 +783,7 @@ function Flight:autoResumeSystems(io,now)
     if self.systems.run or self.shutdownJob or self.stopReview or self.emergency.latched or
         self.tuning.run or self.tuning.review or self.maintenance.job or
         (self.restart and (self.restart.job or self.restart.saved)) then return end
-    if not self:systemsIntent() then return end
+    if not self:systemsIntent() or self.systemsPaused then return end
     if self.nextAutoResumeAt and now<self.nextAutoResumeAt then return end
     self.nextAutoResumeAt=now+5
     local ok,reason
@@ -796,6 +800,137 @@ function Flight:autoResumeSystems(io,now)
         self.lastAutoResumeLog=text
         emitCoreLog(text,"core.systems")
     end
+end
+
+-- Summary: Check a sample's age against the supplied freshness limit.
+local function freshAt(now,at,limit)
+    return finite(at) and now>=at and now-at<=limit
+end
+
+-- Summary: Verify the same chamber bindings, provider settings and activation after lease release.
+function Flight:verifySystemsPause(io,now,record,after)
+    if type(record.nodes)~="table" or type(record.uuid)~="string" or
+        not io.vessel or io.vessel.uuid~=record.uuid then return false end
+    for _,q in ipairs(QUADS) do
+        local saved,n=record.nodes[q],io.nodes and io.nodes[q]
+        if type(saved)~="table" or type(saved.providers)~="table" or not n or
+            not next(saved.providers) or not io:nodeFresh(q,now) or n.id~=saved.id or n.boot~=saved.boot or
+            n.bindingFingerprintValid~=true or n.bindingFingerprint~=saved.binding or
+            n.armed~=false or n.systemsStage~=nil or n.operationBusy==true or
+            (after and (not finite(n.statusSeq) or n.statusSeq<=after[q])) then return false end
+        for name,value in pairs(saved.providers) do
+            local p=(n.providers or {})[name]
+            if type(value)~="table" or not p or p.present~=true or p.targetValid~=true or
+                p.signalValid~=true or p.targetAmount~=value.target or p.signalStrength~=value.signal then return false end
+        end
+        for name in pairs(n.providers or {}) do if not saved.providers[name] then return false end end
+    end
+    return true
+end
+
+-- Summary: Settle at the current altitude before releasing the lift leases.
+function Flight:requestSystemsPause(io,now)
+    local s,v=self.systems.run,io.vessel
+    if not self.storage or type(self.storage.writeJson)~="function" then return false,"SYSTEMS STORAGE UNAVAILABLE" end
+    if self.systemsPauseJob or not s or s.phase~="READY" or not s.airborne or s.telemetryRecovery or not self.controls or
+        not v or not finite(v.altitude) or not Flight.assemblyGate(io,now) then
+        return false,"PAUSE NEEDS AIRBORNE SYSTEMS READY"
+    end
+    if io.autopilot then io.autopilot:cancel(io,self.controls,"PAUSING SYSTEMS",false) end
+    if io.positionAnchor then io.positionAnchor:cancel(self.controls,"PAUSING SYSTEMS") end
+    self:cancelLateral(true)
+    self:disablePropulsionForStop(io,now,"PAUSING SYSTEMS")
+    self.controls.targets.altitude=v.altitude
+    s.propulsionAutoDone=true
+    self.systemsPauseJob={run=s,deadline=now+120,altitude=v.altitude}
+    return true,"PAUSING SYSTEMS"
+end
+
+-- Summary: Verify and persist the retained gas handoff before publishing pause.
+function Flight:updateSystemsPause(io,now)
+    local job=self.systemsPauseJob
+    if not job then return false end
+    local s,v=self.systems.run,io.vessel
+    local reason
+    if s~=job.run or not Flight.assemblyGate(io,now) or now>=job.deadline or
+        (s and s.telemetryRecovery) then reason="SYSTEMS PAUSE DID NOT COMPLETE" end
+    if not reason and job.record and self:verifySystemsPause(io,now,job.record,job.after) then
+        local ok,saved=pcall(self.storage.writeJson,SYSTEMS_INTENT_PATH,
+            {schemaVersion=1,active=true,paused=job.record})
+        if self.systemsPauseJob~=job then return true end
+        if ok and saved==true then
+            self.systemsPaused=job.record;self.systemsPauseJob=nil
+            self.systems.run=nil;self.enabled=false;self.available=false
+            return true
+        end
+        reason="SYSTEMS PAUSE COULD NOT BE SAVED"
+    end
+    if not reason and not job.record then
+        local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
+        local velocity=v and v.linearVelocity
+        local horizontalStill=not velocity or (finite(velocity.x) and finite(velocity.z) and
+            velocity.x^2+velocity.z^2<=0.25^2)
+        local stable=v and v.valid==true and horizontalStill and freshAt(now,v.at,io.config.network.sensor_stale_seconds) and
+            finite(v.verticalSpeed) and math.abs(v.verticalSpeed)<=0.05 and
+            finite(v.altitude) and math.abs(v.altitude-job.altitude)<=1.5 and
+            finite(v.forwardSpeed) and math.abs(v.forwardSpeed)<=0.25 and
+            not (io.config.thrust or {}).enabled and trim and trim.levelIndicated and
+            not trim.authorityLimited and not trim.coarseSteamTrimReason and rates and
+            freshAt(now,rates.at,io.config.network.sensor_stale_seconds) and
+            finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
+            finite(rates.roll) and math.abs(rates.roll)<=LEVEL_LEARNING_MAX_RATE
+        job.since=stable and (job.since or now) or nil
+        if job.since and now-job.since>=self.config.hover_capture_seconds and not s.pending then
+            local record,after={nodes={},uuid=s.uuid},{}
+            for _,q in ipairs(QUADS) do
+                local n=io.nodes[q]
+                if not n or not io:nodeFresh(q,now) or n.boot~=s.boots[q] or
+                    not finite(n.statusSeq) or n.systemsStage~="control" or
+                    not n.bindingFingerprintValid or not Flight.chamberStoredGas(n) then return false end
+                local providers={}
+                for name,p in pairs(n.providers) do
+                    if not p.signalValid or not finite(p.signalStrength) or
+                        (p.signalStrength>1 and p.targetAmount~=(s.currentTargets[q] or {})[name]) then return false end
+                    providers[name]={target=p.targetAmount,signal=p.signalStrength}
+                end
+                record.nodes[q]={id=n.id,boot=n.boot,binding=n.bindingFingerprint,providers=providers}
+                after[q]=n.statusSeq
+            end
+            job.record=record;job.after=after;job.deadline=now+10
+            for _,q in ipairs(QUADS) do
+                if self.systemsPauseJob~=job then return true end
+                if not io:sendSystemsStop(q) then reason="SYSTEMS PAUSE HANDOFF FAILED";break end
+            end
+        end
+    end
+    if reason then
+        self.systemsPauseJob=nil
+        if self.systems.run==job.run and job.record then TelemetryRecovery.suspend(self,s,now,reason) end
+        self.reason=reason
+        return false
+    end
+    return job.record~=nil
+end
+
+-- Summary: Adopt the still-applied lift of a verified paused vessel.
+function Flight:resumePausedSystems(io,now)
+    local record=self.systemsPaused
+    if not record or not Flight.assemblyGate(io,now) or not self:verifySystemsPause(io,now,record) or
+        not self:systemsAirborneAtStart(io) then return false,"PAUSED LIFT READBACK UNAVAILABLE" end
+    local prepared,reason=self:systemsPreflight(io,now)
+    if not prepared then return false,reason end
+    local ok,saved=pcall(self.storage.writeJson,SYSTEMS_INTENT_PATH,{schemaVersion=1,active=true})
+    if not ok or saved~=true then return false,"SYSTEMS RESUME COULD NOT BE SAVED" end
+    local started,why=self:startSystemsAirborne(io,now,prepared)
+    if not started then
+        pcall(self.storage.writeJson,SYSTEMS_INTENT_PATH,{schemaVersion=1,active=true,paused=record})
+        return false,why
+    end
+    -- Adopted provider ceilings already contain the corrections in use at pause.
+    -- Treat them as the new baseline and build only residual trim.
+    self:resetTrim()
+    self.systemsPaused=nil;self:cancelLateral(false)
+    return true,"RESUMING SYSTEMS"
 end
 -- Section: Flight lifecycle | Operator actions, runtime gates and cached presentation.
 -- Summary: Accept the matching stop confirmation and start probe-preserving main-lift shutdown.
@@ -955,6 +1090,20 @@ end
 -- Summary: Dispatch operator actions through their lifecycle and hardware guards.
 function Flight:request(io,action,now)
     if type(action)~="table" or type(action.type)~="string" then return false,"INVALID ACTION" end
+    if action.type=="pause_systems" or action.type=="resume_systems" then
+        self:systemsIntent()
+        local allowed,why=routeAuthority(io,"CORE IDENTITY UNVERIFIED",true)
+        if not allowed then return false,why end
+        if self.emergency.latched or self.shutdownJob or self.stopReview or
+            (self.restart and (self.restart.job or self.restart.saved)) then return false,"SYSTEMS OPERATION IN PROGRESS" end
+        if action.type=="pause_systems" then return self:requestSystemsPause(io,now) end
+        return self:resumePausedSystems(io,now)
+    end
+    if (self.systemsPaused or self.systemsPauseJob) and action.type~="systems_stop" and
+        action.type~="systems_stop_confirm" and action.type~="systems_stop_cancel" and
+        action.type~="emergency_kill_lift" and action.type~="debug_mode" then
+        return false,"RESUME OR STOP SYSTEMS FIRST"
+    end
     if action.type=="debug_mode" then
         if not io.debugRecorder or io.debugRecorder.workerAvailable==false then return false,"DEBUG RECORDER UNAVAILABLE" end
         local ok,why=io.debugRecorder:request(action.enabled)
@@ -1473,9 +1622,6 @@ function Flight:isFloorOnlyTargets(io,maps,parkFine,preserveExistingFine,allowTr
     return true
 end
 
-local function freshAt(now,at,limit)
-    return finite(at) and now>=at and now-at<=limit
-end
 -- Section: Systems control | Startup, measured dynamics and bounded provider demand.
 -- Summary: Resolve and validate the selected startup altitude.
 function Flight:systemsTarget(io)
@@ -3032,6 +3178,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     s.lastLiftRatio=actualRatio
     local appliedCoarse=cappedCoarseTrim(io,trimBase or baseMaps,maps)
     captureLiftShares(self,io,s,v,now)
+    if self.systemsPauseJob and self:updateSystemsPause(io,now) then return end
     local sent=self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
     if s.phase=="MAIN_LIFT" and sent and self.systems.run==s and not s.telemetryRecovery then
         captureLaunchPitch(self,io,s,v,now)
@@ -3434,6 +3581,19 @@ function Flight:update(io,now)
     end
     if self.stopReview and now>self.stopReview.expires then self.stopReview=nil end
     if self.shutdownJob then self:updateShutdown(io,now);self.available=false;return end
+    local handlingPause=self:updateSystemsPause(io,now)
+    if self.systemsPaused then
+        local verified=Flight.assemblyGate(io,now) and self:verifySystemsPause(io,now,self.systemsPaused)
+        self.systemsSnapshot={active=true,available=false,phase="PAUSED",pauseVerified=verified==true,
+            reason=not verified and "PAUSED LIFT READBACK UNAVAILABLE" or nil}
+        self.available=false
+        return
+    end
+    if handlingPause then
+        self.systemsSnapshot={active=true,available=false,phase="PAUSING",pending=true}
+        self.available=false
+        return
+    end
     self.maintenanceSnapshot=self:maintenanceState(io,now)
     local assembled,assemblyReason,assembly=Flight.assemblyGate(io,now)
     self.assembly=assembly
@@ -3459,6 +3619,12 @@ function Flight:update(io,now)
     if self.tuning.run then self.available=false;return end
     if self.systems.run then
         self:updateSystems(io,now);self.available=false
+        if self.systemsPauseJob and self.systemsSnapshot then
+            self.systemsSnapshot.phase="PAUSING"
+        elseif self.systemsSnapshot and self.systems.run and self.systems.run.phase=="READY" and
+            self.systems.run.airborne and not self.systems.run.telemetryRecovery then
+            self.systemsSnapshot.pauseAvailable=true
+        end
         return
     end
     self:updateSystems(io,now)

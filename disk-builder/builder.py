@@ -23,7 +23,9 @@ import zlib
 VERSION = "3.0.0"
 HOME = Path(__file__).resolve().parent
 SOURCE_RUNTIME_PATHS = {
+    "core/avionics/navigation/autopilot.lua": "avionics/autopilot.lua",
     "core/avionics/navigation/destinations.lua": "avionics/destinations.lua",
+    "core/avionics/navigation/route_guidance.lua": "avionics/route_guidance.lua",
 }
 DEFAULT_OUTPUT = HOME / "Installers"
 _bundle_spec = importlib.util.spec_from_file_location("amaryllis_bundling", HOME / "bundling.py")

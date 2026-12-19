@@ -42,7 +42,7 @@ function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
     -- the rebooted core is waiting to restore its checkpoint. Derive the
     -- START/STOP state from that lifecycle rather than an old idle snapshot.
     local restarting=snapshot.systemsRestart.active and not view.killLatched and not view.shuttingDown
-    snapshot.systemsStartup.active=run~=nil or restarting
+    snapshot.systemsStartup.active=run~=nil or restarting or snapshot.systemsStartup.phase=="PAUSED"
     if snapshot.systemsStartup.active then snapshot.systemsStartup.available=false end
     if not run and restarting then
         snapshot.systemsStartup.phase="RESTARTING"

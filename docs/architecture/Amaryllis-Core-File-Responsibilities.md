@@ -25,7 +25,7 @@ not by itself establish which tasks are running.
 | File | Responsibility |
 |---|---|
 | [avionics/anchor.lua](../../source/core/avionics/anchor.lua) | Digital anchor. Captures a horizontal position and calculates the forward/lateral corrections needed to hold it. |
-| [avionics/autopilot.lua](../../source/core/avionics/autopilot.lua) | Autopilot route execution: destination validation, engagement, heading/speed guidance, approach, arrival, per-waypoint stop choices, CONTINUE and DIRECT TO, the pilot-cancel handover (settle altitude, speed and rotation, then hand over), cancellation and recovery checkpoints. |
+| [avionics/autopilot.lua](../../source/core/avionics/navigation/autopilot.lua) | Autopilot route execution: destination validation, engagement, heading/speed guidance, approach, arrival, per-waypoint stop choices, CONTINUE and DIRECT TO, the pilot-cancel handover (settle altitude, speed and rotation, then hand over), cancellation and recovery checkpoints. |
 | [avionics/cockpit_timing.lua](../../source/core/avionics/cockpit_timing.lua) | Bounded timing records for cockpit sampling, transmission, receipt and consumption, plus worker delays. Used to locate input latency. |
 | [avionics/common/console.lua](../../source/core/avionics/common/console.lua) | Core's console: the package console with Panel Home and remote fleet status inserted by the builder. Generated from packages/common/console.lua; edit the package copy. |
 | [avionics/config.json](../../source/core/avionics/config.json) | Core configuration: controller gains, operating limits, input tuning, networking, commissioning and hardware discovery settings. |
@@ -68,7 +68,7 @@ not by itself establish which tasks are running.
 | [avionics/telemetry_recovery.lua](../../source/core/avionics/telemetry_recovery.lua) | Classifies telemetry interruptions, validates vessel/provider identity and applied target maps, and coordinates retained-lift control recovery. |
 | [avionics/thrust.lua](../../source/core/avionics/thrust.lua) | Central propulsion controller: controller discovery and authority, speed/heading/manual-acceleration loops, lateral/yaw mixing, direction interlocks, command renewal and learned speed feedforward. |
 | [avionics/propulsion_model.lua](../../source/core/avionics/propulsion_model.lua) | Measured main-propulsion chain (output, bearing thrust lag, hull acceleration and drag) and the release end-speed forecast used by selected-zero braking. |
-| [avionics/route_guidance.lua](../../source/core/avionics/route_guidance.lua) | Course guidance: alignment, look-ahead pursuit, fly-through turn arcs, approach glide, cruise altitude (departure climb, approach altitude change), waits on the anchor at waypoints and lateral trim. |
+| [avionics/route_guidance.lua](../../source/core/avionics/navigation/route_guidance.lua) | Course guidance: alignment, look-ahead pursuit, fly-through turn arcs, approach glide, cruise altitude (departure climb, approach altitude change), waits on the anchor at waypoints and lateral trim. |
 | [avionics/vessel_sources.lua](../../source/core/avionics/vessel_sources.lua) | Samples and calibrates fallback sensors, selects fresh sources for individual vessel fields and composes the resulting vessel telemetry. |
 
 ## Saved operating data and backups

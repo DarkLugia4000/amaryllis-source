@@ -167,6 +167,8 @@ function UI:header(f,s)
     elseif disassembled(s) then status='DISASSEMBLED';tone='purple'
     elseif ap.active then status='AP - '..tostring(ap.displayState or ap.state or 'ALIGN');tone='purple'
     elseif (s.emergencyLift or {}).latched then status='KILL ARMED';tone='red'
+    elseif system.phase=='PAUSED' then status='SYSTEMS PAUSED';tone='yellow'
+    elseif system.phase=='PAUSING' then status='PAUSING SYSTEMS';tone='yellow'
     elseif system.active and system.phase=='READY' then status='SYSTEMS ONLINE';tone='green'
     elseif system.active and system.phase=='SUSPENDED' then status='LIFT RECOVERY';tone='yellow'
     elseif launchStep(system) then status='SYS LAUNCHING';tone='yellow'
@@ -1247,7 +1249,17 @@ end
 function UI:systemItems(s)
     local sys=s.systemsStartup or {};local restart=s.systemsRestart or {};local kill=s.emergencyLift or {}
     local powerOff=live(s) and (s.propulsionPower or {}).state=='OFF'
-    return {{label='START SYSTEMS',action={type='start_systems'},enabled=sys.available==true and not sys.active and not kill.latched and not powerOff},
+    local first={label='START SYSTEMS',action={type='start_systems'},
+        enabled=sys.available==true and not sys.active and not kill.latched and not powerOff}
+    if sys.phase=='PAUSED' then
+        first={label='RESUME SYSTEMS',action={type='resume_systems'},
+            enabled=sys.pauseVerified==true and not kill.latched}
+    elseif sys.phase=='PAUSING' then
+        first={label='PAUSING SYSTEMS',action={type='pause_systems'},enabled=false}
+    elseif sys.phase=='READY' and sys.pauseAvailable==true then
+        first={label='PAUSE SYSTEMS',action={type='pause_systems'},enabled=not kill.latched}
+    end
+    return {first,
         {label='STOP SYSTEMS',action={type='systems_stop'},enabled=sys.active or sys.phase=='ABORTED' or (s.altitudeControl or {}).enabled},
         {label='RESTART SYSTEMS',action={type='restart_systems'},enabled=restart.available==true and not kill.latched},
         {label=kill.latched and 'DISARM KILL' or 'KILL LIFT',action=kill.latched and {type='disarm_lift_kill'} or localAction('kill_review'),
