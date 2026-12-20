@@ -1630,3 +1630,8 @@ SUMMARIES.update({
  '/installer/first_boot.lua#registryTask': 'Answer registry requests from assigned computers and broadcast the fleet registry every 5 s.',
  '/installer/first_boot.lua#screenTask': 'Redraw every 0.5 s, handle the S, Y and N keys and count down once every package is installed.',
 })
+
+SUMMARIES.update({
+    '/packages/navigation/ui.lua#controllerIssues': 'Classify live heading and altitude controller issues for Navigator.',
+    '/packages/navigation/ui.lua#UI:currentIssues': 'Draw the shared live issue rows on Flight or Settings.',
+})

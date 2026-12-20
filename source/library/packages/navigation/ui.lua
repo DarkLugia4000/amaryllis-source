@@ -156,6 +156,57 @@ local function localAction(kind,fields)
     local a=fields or {};a.localAction=kind
     return a
 end
+-- Summary: Classify live controller faults for both status and issue views.
+local function controllerIssues(s)
+    local result={}
+    if not live(s) or disassembled(s) then return result end
+    local function add(axis,tone,detail)
+        result[#result+1]={axis=axis,tone=tone,detail=tostring(detail)}
+    end
+    local sys=s.systemsStartup or {}
+    local hc=(s.thrust or {}).headingControl or {}
+    local trim=s.trimControl or {}
+    local lift=s.balancedLift or {}
+    local alt=s.altitudeControl or {}
+    local thrust=(s.settings or {}).thrust or {}
+    local poweredOff=(s.propulsionPower or {}).state=='OFF'
+    if sys.active and poweredOff then
+        add('HDG','red','DRIVETRAIN FAIL: PROPULSION POWER LINK OFF')
+    elseif sys.phase=='READY' and thrust.enabled~=false then
+        if hc.state=='UNAVAILABLE' then add('HDG','red',hc.reason or 'HEADING CONTROL UNAVAILABLE')
+        elseif hc.state=='SATURATED' or hc.state=='WAITING' or hc.saturated then
+            add('HDG','yellow',hc.reason or ('HEADING CONTROL '..(hc.state or 'SATURATED')))
+        end
+    end
+    if sys.phase=='ABORTED' or sys.phase=='SUSPENDED' then
+        add('ALT','red',sys.reason or ('LIFT CONTROL '..sys.phase))
+    elseif sys.active and sys.phase~='PAUSED' then
+        if lift.phase=='INFEASIBLE' or (lift.phase=='UNAVAILABLE' and sys.phase=='READY') then
+            add('ALT','red',lift.reason or 'LIFT CAPACITY UNAVAILABLE')
+        end
+        for _,id in ipairs({'FL','FR','BL','BR'}) do
+            local node=(s.nodes or {})[id] or {}
+            local status=node.status or node
+            local liftFailed=(status.liftControlState or node.liftControlState)=='FAULT'
+            local detail=false
+            for _,fault in ipairs(node.faults or {}) do
+                local message=tostring(fault)
+                local upper=message:upper()
+                if liftFailed or upper:find('GAS',1,true) or upper:find('BOILER',1,true) then
+                    add('ALT',liftFailed and 'red' or 'yellow',id..': '..message)
+                    detail=true
+                end
+            end
+            if liftFailed and not detail then add('ALT','red',id..': LIFT FAULT') end
+        end
+        if trim.coarseSteamTrimReason then add('ALT','yellow',trim.coarseSteamTrimReason) end
+        if trim.authorityLimited then add('ALT','yellow','TRIM AUTHORITY LIMITED') end
+        if lift.targetUnreachable then add('ALT','yellow',lift.reason or 'TARGET ALTITUDE UNREACHABLE') end
+        if alt.saturated then add('ALT','yellow','ALTITUDE CONTROL SATURATED') end
+    end
+    return result
+end
+
 -- Summary: Paint the same vessel, page and status positions on every screen.
 -- Reads the active page and systems snapshot, paints shared positions and records the dropdown hit area.
 function UI:header(f,s)
@@ -197,6 +248,18 @@ end
 -- Summary: Place current errors or the empty-state status on the shared bottom line.
 function UI:status(f,s)
     local text,tone=issue(self,s)
+    if self.page=='FLIGHT' and not (s.emergencyLift or {}).latched then
+        local chosen
+        for _,entry in ipairs(controllerIssues(s)) do
+            if not chosen or (chosen.tone~='red' and entry.tone=='red') then chosen=entry end
+        end
+        if chosen then
+            tone=chosen.tone
+            text=chosen.axis..(tone=='red' and ' FAIL: CHECK CTL' or ' WARNING: CHECK CTL')
+            f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
+                action=localAction('flight_issues',{open=true}),enabled=true}
+        end
+    end
     -- Present machine-code separators as word spacing while preserving the original fault in telemetry.
     text=tostring(text):gsub('_',' '):gsub(':([^%s])',': %1')
     f:line(3,178,338,178);f:text(5,184,text,tone,1,330)
@@ -355,11 +418,42 @@ function UI:flight(f,s,now)
             f:text(x,92,(i==1 and 'L ' or 'R ')..number(live(s) and requested['primary-'..side] and requested['primary-'..side]*100,0),tone,1,45)
         end
     end
-    f:line(3,105,178,105);f:text(5,113,'HEADING CONTROL','cyan')
-    local hc=thrust.headingControl or {};f:text(5,127,live(s) and (hc.state or hc.reason or '--') or 'UNAVAILABLE','white',1,174)
-    f:text(5,146,'HDG '..number(vessel(s,'heading'),1),'white')
-    f:text(105,146,'TGT '..number((s.targets or {}).heading,1),'yellow')
-    f:text(5,159,'ALT '..number(vessel(s,'altitude'),1)..' V/S '..number(vessel(s,'verticalSpeed'),2,true),'white',1,174)
+    f:line(3,105,178,105)
+    local sys=s.systemsStartup or {}
+    local hc=thrust.headingControl or {}
+    local alt=s.altitudeControl or {}
+    local launch=launchStep(sys)
+    local altitudePage=self.flightController=='ALT' or (not self.flightController and launch)
+    f:text(5,113,altitudePage and 'ALTITUDE CONTROL' or 'HEADING CONTROL','cyan')
+    local switch=localAction('flight_controller',{view=altitudePage and 'HDG' or 'ALT'})
+    f:button(147,109,14,13,'<',switch,true)
+    f:button(163,109,14,13,'>',switch,true)
+    if altitudePage then
+        local requestedVs=alt.verticalSpeedTarget
+        local status=launch or (sys.phase=='PAUSED' and 'PAUSED') or
+            (sys.phase=='SUSPENDED' and 'RECOVERY') or (sys.phase=='PAUSING' and 'PAUSING') or
+            (sys.phase=='ABORTED' and 'ABORTED') or (sys.phase~='READY' and 'OFF') or
+            (finite(requestedVs) and math.abs(requestedVs)>=0.01 and
+                (requestedVs>0 and 'ASCENDING' or 'DESCENDING')) or 'HOLDING'
+        f:text(5,127,live(s) and status or 'UNAVAILABLE','white',1,174)
+        f:text(5,146,'ALT '..number(vessel(s,'altitude'),1),'white',1,95)
+        f:text(101,146,(sys.launchTarget and 'LAUNCH ' or 'TGT ')..
+            number(live(s) and (sys.launchTarget or alt.target or (s.targets or {}).altitude),1),'yellow',1,77)
+        f:text(5,159,'V/S '..number(vessel(s,'verticalSpeed'),2,true),'white',1,95)
+        f:text(101,159,'REQ '..number(live(s) and requestedVs,2,true),'yellow',1,77)
+        if live(s) and sys.launchTarget then
+            f:text(5,169,'SEL '..number((s.targets or {}).altitude,1),'yellow',1,95)
+        end
+    else
+        local disabled=(s.settings or {}).thrust and s.settings.thrust.enabled==false
+        local status=powerOff and 'DRIVETRAIN FAIL' or launch and 'IDLE; LAUNCH' or
+            disabled and 'PROP DISABLED IN SETTINGS' or hc.state or hc.reason or '--'
+        f:text(5,127,live(s) and status or 'UNAVAILABLE','white',1,174)
+        f:text(5,146,'HDG '..number(vessel(s,'heading'),1),'white',1,95)
+        f:text(101,146,'TGT '..number((s.targets or {}).heading,1),'yellow',1,77)
+        f:text(5,159,'TURN '..number(live(s) and hc.measuredYawRate,2,true),'white',1,95)
+        f:text(101,159,'REQ '..number(live(s) and not (powerOff or launch or disabled) and hc.targetYawRate,2,true),'yellow',1,77)
+    end
     f:center(184,59,74,'PITCH '..number(vessel(s,'pitch'),1,true),'white')
     f:center(262,59,74,'ROLL '..number(vessel(s,'roll'),1,true),'white')
     for i,ids in ipairs({{'FL','BL'},{'FR','BR'}}) do
@@ -1122,6 +1216,26 @@ function UI:settingsPager(f,count,size,y)
     f:center(35,y+4,270,tostring(math.floor(offset/size)+1)..' / '..tostring(math.max(1,math.ceil(count/size))),'gray')
     return offset
 end
+-- Summary: Render the same live issue rows on Flight and in Settings.
+function UI:currentIssues(f,s,onFlight)
+    local rows,seen={},{}
+    local function add(text,tone)
+        if text and text~='' and not seen[text] then
+            seen[text]=true;rows[#rows+1]={text=text,tone=tone}
+        end
+    end
+    for _,entry in ipairs(controllerIssues(s)) do add(entry.detail,entry.tone) end
+    local current,tone,systemState=issue(self,s)
+    if not systemState then add(current,tone) end
+    for _,fault in ipairs(s.faults or {}) do add(fault,'yellow') end
+    if #rows==0 then add(systemState and current or 'STATUS CLEAR',tone) end
+    local size=onFlight and 7 or 8
+    local offset=self:settingsPager(f,#rows,size,onFlight and 162 or 175)
+    for i=1,size do
+        local row=rows[offset+i]
+        if row then f:text(5,51+(i-1)*15,row.text,row.tone,1,330) end
+    end
+end
 -- Summary: Render grouped Settings, paged values or owner credits with local navigation.
 -- Reads the selected section and core entries, paints its bounded controls and records local page actions.
 function UI:settings(f,s)
@@ -1146,14 +1260,7 @@ function UI:settings(f,s)
             end
         end
     elseif sub=='ISSUES' then
-        local faults=copy(s.faults or {})
-        local current,currentTone,systemState=issue(self,s)
-        if not systemState then table.insert(faults,1,current) end
-        local offset=self:settingsPager(f,#faults,8)
-        -- An empty list shows the system-state line: SYSTEMS NORMAL, the launch
-        -- phase, SYSTEMS RESTARTING, or nothing while systems are stopped.
-        local empty=systemState and current or ''
-        for i=1,8 do f:text(5,51+(i-1)*15,faults[offset+i] or (i==1 and empty or ''),#faults>0 and 'yellow' or currentTone,1,330) end
+        self:currentIssues(f,s,false)
     elseif sub=='DEBUG' then
         local d=s.debugMode or {}
         self:button(f,5,55,330,22,d.enabled and 'STOP DEBUG RECORDING' or 'START DEBUG RECORDING',{type='debug_mode',enabled=not d.enabled},s,not d.pending)
@@ -1342,6 +1449,12 @@ function UI:draw(snapshot)
         f:flower(147,76)
         f:center(5,143,332,'VESSEL DISASSEMBLED','white')
         f:center(5,164,332,'A.E.V. AMARYLLIS','purple',2)
+    elseif self.page=='FLIGHT' and self.flightIssues then
+        f:center(0,29,342,'CURRENT ISSUES','cyan')
+        f:button(5,24,58,15,'< BACK',localAction('flight_issues',{open=false}),true)
+        f:line(3,42,338,42)
+        self:currentIssues(f,s,true)
+        self:status(f,s)
     elseif self.page=='FLIGHT' then self:flight(f,s,now)
     elseif self.page=='NAV' then self:navigation(f,s)
     elseif self.page=='SHIP' then self:ship(f,s,now)
@@ -1383,8 +1496,10 @@ function UI:activate(a,s)
         if a.page=='NAV' and disassembled(s) then return nil end
         -- Leaving a page drops its open edit and any waypoint MOVE preview.
         self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil;self.moving=nil
-        self.unavailableNotice=nil;self.routeDetails=nil
+        self.unavailableNotice=nil;self.routeDetails=nil;self.flightIssues=nil
         return {type='page',page=a.page}
+    elseif kind=='flight_controller' then self.flightController=a.view
+    elseif kind=='flight_issues' then self.flightIssues=a.open;self.settingsOffset=0
     elseif kind=='systems' then self.systemsMenu=not self.systemsMenu
     elseif kind=='ap_view' then
         -- Opening the ROUTE page starts with no selection, scrolled to the current waypoint.

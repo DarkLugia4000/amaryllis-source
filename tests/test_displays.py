@@ -1476,7 +1476,7 @@ shows({active=true,phase='LAUNCH',displayPhase='CAPTURING PITCH ZERO'},'LAUNCH P
 shows({active=true,phase='MAIN_LIFT',displayPhase='READY'},'LAUNCH PHASE: ACQUIRING SEL ALT','SYS LAUNCHING')
 assert(not hasText('SYSTEMS NORMAL') and not hasText('SYSTEMS ONLINE'))
 shows({active=true,phase='RESTARTING'},'SYSTEMS RESTARTING','SYS RESTARTING')
-shows({active=true,phase='SUSPENDED',displayPhase='READY'},'LIFT TELEMETRY RECOVERY','LIFT RECOVERY')
+shows({active=true,phase='SUSPENDED',displayPhase='READY'},'ALT FAIL: CHECK CTL','LIFT RECOVERY')
 assert(not hasText('LAUNCH PHASE') and not hasText('SYS LAUNCHING'))
 shows({active=true,phase='READY',displayPhase='READY'},'SYSTEMS NORMAL','SYSTEMS ONLINE')
 assert(not hasText('LAUNCH PHASE'))
@@ -2023,6 +2023,25 @@ s.settings=s.settings or {};s.settings.thrust={enabled=false,enableAvailable=fal
  enableReason='thrust-ls: NO CONTROLLER STATUS'}
 assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
 s.page='FLIGHT';assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
+""")
+
+    def test_controller_alert_opens_shared_live_issues(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.thrust={headingControl={state='SATURATED',measuredYawRate=-.18,targetYawRate=-.3}}
+s.altitudeControl={target=211,verticalSpeedTarget=.14}
+assert(ui:draw(s));assert(hasText('HDG WARNING: CHECK CTL') and not hasText('HEADING CONTROL SATURATED'))
+ui:touch(169,115,s)
+assert(ui:draw(s));assert(hasText('ALTITUDE CONTROL') and hasText('ASCENDING') and hasText('REQ +0.14'))
+ui:touch(10,186,s)
+assert(ui:draw(s));assert(hasText('CURRENT ISSUES') and hasText('HEADING CONTROL SATURATED'))
+s.thrust.headingControl.state='TRACKING';s.trimControl={authorityLimited=true}
+assert(ui:draw(s));assert(hasText('TRIM AUTHORITY LIMITED') and not hasText('HEADING CONTROL SATURATED'))
+ui:touch(15,30,s)
+assert(ui:draw(s));assert(hasText('ALTITUDE CONTROL') and hasText('ALT WARNING: CHECK CTL'))
+s.page='SETTINGS';ui.settingsView='ISSUES'
+assert(ui:draw(s));assert(hasText('TRIM AUTHORITY LIMITED'))
+s.trimControl={};assert(ui:draw(s));assert(not hasText('TRIM AUTHORITY LIMITED'))
 """)
 
     def test_flight_gas_uses_balloon_inventory_instead_of_provider_flow(self):

@@ -66,6 +66,7 @@ function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
         end
         snapshot.systemsStartup.displayPhase=displayPhase
         snapshot.systemsStartup.target=run.target
+        snapshot.systemsStartup.launchTarget=s.launchLevelTarget
         snapshot.systemsStartup.pidActive=displayPhase~="SUSPENDED" and (run.phase=="MAIN_LIFT" or
             run.phase=="READY") and run.acquisitionPidActive==true
         snapshot.systemsStartup.initialGasTarget=clone(run.initialGasTarget)
