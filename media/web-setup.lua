@@ -46,11 +46,13 @@ local STATE_STARTUP=NODE_MEDIA.."/state-startup.lua"
 local STATE_PROTOCOL,CORE_CHANNEL,STATE_CHANNEL="amaryllis.state.v1",45130,45131
 local WHITE,GRAY,CYAN,YELLOW,RED,GREEN=colors.white,colors.gray,colors.cyan,colors.yellow,colors.red,colors.lime
 
+-- The Unicode BIOS exposes the original byte-oriented operations here.
+local byteLength = type(unicode) == "table" and unicode.byte_len or string.len
 -- Section: Web setup | Core install and registration over rednet from a pinned web release.
 -- Summary: Compute the Adler-32 checksum, yielding on large files.
 local function adler(data)
     local a,b=1,0
-    for i=1,#data do
+    for i=1,byteLength(data) do
         a=(a+data:byte(i))%65521;b=(b+a)%65521
         if i%65536==0 then os.queueEvent("amaryllis_yield");os.pullEvent("amaryllis_yield") end
     end
@@ -141,9 +143,9 @@ local function fetchRelease(releaseBase,onFile)
         local entry=entries[name]
         if onFile then onFile(name,i-1,#names,done,total) end
         local data=fetch(releaseBase..name)
-        assert(#data==entry.bytes and adler(data)==entry.adler32,"Checksum mismatch for "..name)
+        assert(byteLength(data)==entry.bytes and adler(data)==entry.adler32,"Checksum mismatch for "..name)
         files[name]=data
-        done=done+#data
+        done=done+byteLength(data)
     end
     if onFile then onFile(nil,#names,#names,done,total) end
     return index,files,names
@@ -319,7 +321,7 @@ local function startCoreUpdate(id,release,latest)
         assert(nextRelease.releaseId==latest.releaseId,"The published release changed; check for updates again")
         local view=Recovery.preparation(id,release.installedLabel,releaseLabel(nextRelease))
         local releaseBytes=0
-        for _,data in pairs(files) do releaseBytes=releaseBytes+#data end
+        for _,data in pairs(files) do releaseBytes=releaseBytes+byteLength(data) end
         view.steps[1].note=#RELEASE_FILES.."  "..Recovery.mb(releaseBytes)
         view:step(2)
         -- Core's payload objects, counted as Setup.updatePlan reads them through Setup.readObject.
@@ -347,7 +349,7 @@ local function startCoreUpdate(id,release,latest)
             if entry and not seen[object] then
                 seen[object]=true
                 count=count+1
-                bytes=bytes+#data
+                bytes=bytes+byteLength(data)
             end
             return data
         end
