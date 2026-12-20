@@ -1672,6 +1672,29 @@ return h.readAll()""")
         self.assertIn("Update not started", started.text())
         self.assertIsNone(started.lua.globals().REBOOTED)
 
+    def test_corrupt_core_object_reports_received_and_expected_values(self):
+        network, core, _, _ = self.imported()
+        main = next(e for e in RELEASE2["core"] if e["path"] == "/avionics/main.lua")
+        def prepare(computer):
+            attach([Drive()])(computer)
+            computer.lua.execute("""
+local objectURL=...
+local get=http.get
+http.get=function(request)
+    if type(request)=="table" and request.url==objectURL then
+        return {getResponseCode=function() return 200 end,
+            readAll=function() return "bad" end, close=function() end}
+    end
+    return get(request)
+end
+""", BASE2 + "objects/" + main["object"])
+        panel = Computer(network, 0, dict(core.files), base=BASE2, command="update", prepare=prepare)
+        panel.key("y")
+        self.assertIn("UPDATE NOT STARTED", panel.text())
+        self.assertIn(f"Bytes: got 3, expected {main['bytes']}", panel.text())
+        self.assertIn(f"Adler-32: got {zlib.adler32(b'bad'):08X}, expected {main['adler32']}", panel.text())
+        self.assertEqual(panel.files, core.files)
+
     def test_cancel_before_replacement_keeps_the_installed_release(self):
         network, before, files, drive = self.prepared()
         # The disk is out at the restart: replacement cannot begin.

@@ -174,13 +174,15 @@ end
 -- Summary: Split text into rows of at most width characters, breaking at spaces where possible.
 local function wrap(text,width)
     local rows={}
-    while #text>width do
-        local cut=text:sub(1,width+1):match("^.*() ")
-        if not cut or cut<=1 then cut=width+1 end
-        rows[#rows+1]=text:sub(1,cut-1)
-        text=text:sub(cut):gsub("^ +","")
+    for row in (text.."\n"):gmatch("([^\n]*)\n") do
+        while #row>width do
+            local cut=row:sub(1,width+1):match("^.*() ")
+            if not cut or cut<=1 then cut=width+1 end
+            rows[#rows+1]=row:sub(1,cut-1)
+            row=row:sub(cut):gsub("^ +","")
+        end
+        rows[#rows+1]=row
     end
-    rows[#rows+1]=text
     return rows
 end
 local function line(y,text,color)
