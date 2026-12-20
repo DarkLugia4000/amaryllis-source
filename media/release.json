@@ -40,9 +40,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "B5369097",
-      "bytes": 1762585,
-      "object": "827f8fda695f5d205395b756b36040bba91e7ba5bd1e8e70d07957b3ea216c01",
+      "adler32": "AE37A2E9",
+      "bytes": 1762667,
+      "object": "b93de2c47a307290db9b18dd042bb49b39ca0c8af1925f62f9a9c578e2f4ad5a",
       "path": "/avionics/main.lua"
     },
     {
@@ -65,7 +65,7 @@
     }
   ],
   "installerScripts": {
-    "setup.lua": "163dea6abf5d05135bf5d544271540869e74949777a87fde9a1d9ff8ebbb06a0",
+    "setup.lua": "b65ac3575f5c289089d21bd82c3b77e843a9a1badd9d9c278478d436c5d24d60",
     "startup.lua": "844651c596c554295b66f1e82cde0a68aeb0850295f8e89abfcb339c57ad88da"
   },
   "library": [
@@ -330,7 +330,7 @@
   ],
   "libraryId": "0871ab54276ab826564fc8ce25044284711e91460cb107fec47d4f9f074160a8",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-bcb5e3f5e3af",
+  "releaseId": "amaryllis-60c9e95f7e1b",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "bd16bdb0c157ea22e12692c942754ab92c24e056",
+    "commit": "b8636c5bb44539a7e5741047f767459c153e8275",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "9d9c393a28d68979da361df3c671b0d761f3ef48f32ec5c2449e977baac8d671"
+    "sourceTreeSHA256": "cf1cdab86742ad1f779b882ebe576ad98751a476c0d366a37328e020e843aa0e"
   },
   "state": [
     {

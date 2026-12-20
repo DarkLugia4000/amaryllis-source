@@ -165,7 +165,11 @@ local function payload(media,entry)
     assert(type(entry.object)=="string" and #entry.object==64 and entry.object:match("^[0-9a-f]+$"),"Invalid object name")
     -- Setup.readObject replaces the disk read for a web install (web-setup.lua).
     local data=Setup.readObject and Setup.readObject(media,entry.object) or readFile(fs.combine(media,"objects/"..entry.object))
-    assert(#data==entry.bytes and adler(data)==entry.adler32,"Corrupt release object: "..entry.path)
+    local actualBytes,actualChecksum=#data,adler(data)
+    if actualBytes~=entry.bytes or actualChecksum~=entry.adler32 then
+        error(string.format("Corrupt release object: %s\nBytes: got %d, expected %d\nAdler-32: got %s, expected %s",
+            entry.path,actualBytes,entry.bytes,actualChecksum,entry.adler32),0)
+    end
     return data
 end
 local function finite(n) return type(n)=="number" and n==n and math.abs(n)<math.huge end
