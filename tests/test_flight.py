@@ -1567,6 +1567,37 @@ end
         self.assertGreaterEqual(min(trims),-0.5)
         self.assertGreater(trims[-1],0,'the trim builds in the turn direction once she is turning')
 
+    def test_heading_saturation_requires_sustained_full_steering(self):
+        persistence.PersistenceTests.setUpClass()
+        lua = persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
+        lua.execute(AP_HARNESS)
+        lua.execute("""
+local _,io,c,t=fixture()
+io.autopilot=nil
+c.modes.heading='SEL';c.targets.heading=180
+local cfg=t.config.thrust.heading_control
+cfg.maximum_yaw_rate_degrees_per_second=1.4
+cfg.output_slew_per_second=2
+cfg.rate_pid.kp=.01;cfg.rate_pid.ki=0;cfg.rate_pid.kd=0
+local function step(now,heading)
+ sample(io,now,0,0,heading,0,0)
+ t:headingDriveDemand(io,now,c)
+ return t.headingControl
+end
+step(10,90)
+local h=step(10.5,90)
+assert(h.targetYawRate==1.4 and h.state=='TURNING' and h.yawDemand<1)
+cfg.rate_pid.kp=2
+for i=0,5 do
+ h=step(11+i*.5,90)
+ assert(h.yawDemand==1 and h.state=='TURNING')
+end
+assert(step(13.5,90).state=='TURNING','duplicate telemetry must not advance the dwell')
+assert(step(14,90).state=='SATURATED')
+assert(step(14.5,91.4).state=='TURNING','rate recovery clears saturation')
+""")
+
     def test_heading_state_reads_holding_on_target_with_a_trace_of_demand(self):
         # Recording 0-1796134135045: 0.002-0.06 deg off with no measurable yaw, the
         # loop kept 0.001-0.003 yaw demand and the status read TURNING throughout.

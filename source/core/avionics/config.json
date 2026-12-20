@@ -177,7 +177,7 @@
     "front_back_strafe_percent": 100,
     "heading_control": {
       "heading_rate_per_degree": 0.5,
-      "maximum_yaw_rate_degrees_per_second": 10,
+      "maximum_yaw_rate_degrees_per_second": 1.4,
       "output_slew_per_second": 0.25,
       "rate_filter_seconds": 0.5,
       "rate_pid": {

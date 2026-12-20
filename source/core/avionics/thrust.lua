@@ -1361,7 +1361,7 @@ end
 local HEADING_HOLD_DEGREES=.5
 local HEADING_HOLD_YAW_RATE=.1
 -- Summary: Name the SEL heading loop state from saturation, heading error (deg) and measured yaw (deg/s).
--- SATURATED when the output or target rate is limited; TURNING when the error or
+-- SATURATED on sustained full steering with a rate shortfall; TURNING when the error or
 -- the yaw rate is above the hold limits (an unknown rate counts as zero); else HOLDING.
 local function headingState(saturated,error,rate)
     if saturated then return "SATURATED" end
@@ -1467,37 +1467,40 @@ function Thrust:headingDriveDemand(io,now,controls)
     local alpha=dt/(config.rate_filter_seconds+dt)
     local measuredRate=loop.measuredYawRate and
         loop.measuredYawRate+alpha*(rawRate-loop.measuredYawRate) or rawRate
-    -- AP acquisition leads the heading by four seconds of measured rotation
-    -- to brake before alignment. Course route guidance keeps that lead while
-    -- tracking: without it a small correction overshoots and rings for minutes.
     local acquisition=controls.apAcquisition==true or controls.headingLead==true
-    local steeringError=acquisition and (error-measuredRate*4) or error
+    -- SEL uses a longer lead at pivot speeds to begin unloading steering
+    -- before the hull reaches the selected heading.
+    local leadSeconds=acquisition and 4 or 8
+    local steeringError=error-measuredRate*leadSeconds
     local targetRateRaw=steeringError*config.heading_rate_per_degree
-    local targetRate=clamp(targetRateRaw,-config.maximum_yaw_rate_degrees_per_second,
-        config.maximum_yaw_rate_degrees_per_second)
+    local rateCap=config.maximum_yaw_rate_degrees_per_second
+    local targetRate=clamp(targetRateRaw,-rateCap,rateCap)
     local rateError=targetRate-measuredRate
     local gains=config.rate_pid
     local rawDerivative=loop.measuredYawRate and -(measuredRate-loop.measuredYawRate)/dt or 0
     local derivativeAlpha=dt/(gains.derivative_filter_seconds+dt)
     local derivative=(loop.rateDerivative or 0)+derivativeAlpha*(rawDerivative-(loop.rateDerivative or 0))
     local oldIntegral=loop.integral or 0
+    local rateKp=acquisition and gains.kp*2 or gains.kp*6
+    local rateKi=acquisition and gains.ki or gains.ki*10
     if acquisition and oldIntegral*rateError<0 then oldIntegral=0 end
+    if not acquisition and oldIntegral*measuredRate>0 and
+        math.abs(targetRateRaw)<rateCap then
+        local taper=clamp(math.abs(targetRate)/rateCap,0,1)
+        if targetRate*measuredRate<=0 or rateError*measuredRate<0 then taper=0 end
+        oldIntegral=oldIntegral*math.min(taper,math.max(0,1-dt/2))
+    end
     local candidate=clamp(oldIntegral+rateError*dt,-gains.integral_limit,gains.integral_limit)
-    -- SEL needs the same rate-loop authority as AP acquisition. With the
-    -- previous half gain, a 10 deg/s request at 1 deg/s could stall near 55%
-    -- output even after the integral reached its limit.
-    local rateKp=gains.kp*2
-    local raw=rateKp*rateError+gains.ki*candidate+gains.kd*derivative
+    local raw=rateKp*rateError+rateKi*candidate+gains.kd*derivative
     local bounded=clamp(raw,-1,1)
     local previous=loop.initialized and (loop.output or 0) or 0
     local maxStep=config.output_slew_per_second*dt
     local output=clamp(bounded,previous-maxStep,previous+maxStep)
-    local saturated=raw<=-1 or raw>=1 or output~=bounded or targetRate~=targetRateRaw
     local drivesSaturation=(raw>=1 and rateError>0) or (raw<=-1 and rateError<0)
     if drivesSaturation then
-        if gains.ki>0 then
+        if rateKi>0 then
             local edge=raw>=1 and 1 or -1
-            local backCalculated=clamp((edge-rateKp*rateError-gains.kd*derivative)/gains.ki,
+            local backCalculated=clamp((edge-rateKp*rateError-gains.kd*derivative)/rateKi,
                 -gains.integral_limit,gains.integral_limit)
             -- As in the selected-speed loop: when the proportional term alone exceeds
             -- full yaw, the trim that puts the output on the edge lies on the side
@@ -1511,11 +1514,18 @@ function Thrust:headingDriveDemand(io,now,controls)
                 candidate=math.min(math.max(oldIntegral,backCalculated),math.max(oldIntegral,0))
             end
         else candidate=oldIntegral end
-        raw=rateKp*rateError+gains.ki*candidate+gains.kd*derivative
+        raw=rateKp*rateError+rateKi*candidate+gains.kd*derivative
         bounded=clamp(raw,-1,1)
         output=clamp(bounded,previous-maxStep,previous+maxStep)
-        saturated=raw<=-1 or raw>=1 or output~=bounded or targetRate~=targetRateRaw
     end
+    local limitedDirection
+    if output>=1 and targetRate>0 and rateError>0.1 then limitedDirection=1
+    elseif output<=-1 and targetRate<0 and rateError< -0.1 then limitedDirection=-1 end
+    if limitedDirection~=loop.saturationDirection then
+        loop.saturationDirection=limitedDirection
+        loop.saturationSince=limitedDirection and sampleAt or nil
+    end
+    local saturated=loop.saturationSince~=nil and sampleAt-loop.saturationSince>=3
     loop.integral,loop.rateDerivative=candidate,derivative
     loop.lastSampleAt,loop.lastMeasurement,loop.measuredYawRate=sampleAt,measuredHeading,measuredRate
     loop.targetYawRate,loop.output,loop.saturated,loop.initialized=targetRate,output,saturated,true

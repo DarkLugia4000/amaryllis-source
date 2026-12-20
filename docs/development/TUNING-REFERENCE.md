@@ -78,7 +78,7 @@ altitude_ceiling must be above minimum_world_y. Startup speed and hard guard are
 | `enabled` | false | required |  | boolean (config validation) | Enable core propulsion commands | configured value |
 | `front_back_strafe_percent` | 100 | 100 | percent | [50, 150] (runtime clamp) | Front lateral output during strafe, as a percentage of the back groups | configured value |
 | `heading_control.heading_rate_per_degree` | 0.5 | required | (deg/s) per deg | (0, 10] (config validation) | Commanded yaw rate per degree of heading error | configured value |
-| `heading_control.maximum_yaw_rate_degrees_per_second` | 10 | required | deg/s | [0.1, 90] (config validation) | Largest commanded yaw rate | configured value |
+| `heading_control.maximum_yaw_rate_degrees_per_second` | 1.4 | required | deg/s | [0.1, 90] (config validation) | Largest commanded yaw rate | configured value |
 | `heading_control.output_slew_per_second` | 0.25 | required | yaw demand per second | [0.01, 1] (config validation) | Rate limit for yaw demand changes | configured value |
 | `heading_control.rate_filter_seconds` | 0.5 | required | seconds | [0.05, 5] (config validation) | Measured yaw-rate filter time constant | configured value |
 | `heading_control.rate_pid.derivative_filter_seconds` | 1 | required | seconds | (0, 100] (config validation) | rate pid derivative filter seconds | configured value |

@@ -174,7 +174,7 @@ local function controllerIssues(s)
         add('HDG','red','DRIVETRAIN FAIL: PROPULSION POWER LINK OFF')
     elseif sys.phase=='READY' and thrust.enabled~=false then
         if hc.state=='UNAVAILABLE' then add('HDG','red',hc.reason or 'HEADING CONTROL UNAVAILABLE')
-        elseif hc.state=='SATURATED' or hc.state=='WAITING' or hc.saturated then
+        elseif hc.state=='SATURATED' then
             add('HDG','yellow',hc.reason or ('HEADING CONTROL '..(hc.state or 'SATURATED')))
         end
     end
