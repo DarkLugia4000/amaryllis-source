@@ -2377,21 +2377,24 @@ local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.
 local f={config={trim_deadband_blocks=.15,hover_max_vertical_speed=.2},
  leveling={},vertical={outer={reset=function() end}}}
 local io={config={network={sample_interval_seconds=.5}},vessel={altitude=106,verticalSpeed=0}}
-local s={startAltitude=106,launchLevelTarget=108,launchDurationSeconds=2,target=155}
+local s={startAltitude=106,launchLevelTarget=116,launchDurationSeconds=2,target=155}
 local function check(at,error,rate)
  f.leveling.trimStatus={pitchHeightError=error}
  f.leveling.levelRates={at=at,pitch=rate}
  captureLaunchPitch(f,io,s,io.vessel,at)
 end
 check(1,0,0);check(4,0,0)
-assert(s.launchLevelSince==nil and s.launchLevelTarget==108)
+assert(s.launchLevelSince==nil and s.launchLevelTarget==116)
 s.launchAirborne=true;io.vessel.altitude=108
+check(4.5,0,0)
+assert(s.launchLevelSince==nil,"settled pitch below launch altitude does not start the dwell")
+s.launchAirborne=true;io.vessel.altitude=116
 check(5,0,0);check(6,0,.2)
 assert(s.launchLevelSince==nil,"rotation resets the dwell")
 check(7,0,0);check(8,1,0)
 assert(s.launchLevelSince==nil,"pitch error resets the dwell")
 check(9,0,0);check(13,0,0)
-assert(s.launchLevelSince==13 and s.launchLevelTarget==108,"a telemetry gap restarts the dwell")
+assert(s.launchLevelSince==13 and s.launchLevelTarget==116,"a telemetry gap restarts the dwell")
 check(14,0,0);check(15,0,0)
 assert(s.launchLevelTarget==nil and s.target==155)
 """)
@@ -2566,8 +2569,17 @@ local function step(now)
     f.leveling.levelRates={at=now,pitch=0,roll=0}
     return f:updateSystemsPause(io,now)
 end
-assert(not step(10))
+io.vessel.verticalSpeed=0.1
+assert(not step(9.5) and f.systemsPauseJob.reason=="WAITING FOR VERTICAL SPEED")
+io.vessel.verticalSpeed=0
+assert(f.systemsPauseJob.deadline==130)
+f.systemsPauseJob.deadline=10
+assert(not step(10) and not f.systemsPauseJob and f.systems.run==run)
+assert(f.systemsPauseTimeout.reason=="PAUSE TIMED OUT: WAITING FOR VERTICAL SPEED")
+assert(f:requestSystemsPause(io,10) and not f.systemsPauseTimeout)
+assert(not step(10) and f.systemsPauseJob.reason=="CONFIRMING STEADY HOVER")
 assert(step(11) and not saved and f.systems.run==run)
+assert(f.systemsPauseJob.reason=="VERIFYING RETAINED LIFT")
 for _,q in ipairs({"FL","FR","BL"}) do io.nodes[q].statusSeq=2 end
 assert(step(12) and not saved)
 io.nodes.BR.statusSeq=2

@@ -842,7 +842,8 @@ function Flight:requestSystemsPause(io,now)
     self:disablePropulsionForStop(io,now,"PAUSING SYSTEMS")
     self.controls.targets.altitude=v.altitude
     s.propulsionAutoDone=true
-    self.systemsPauseJob={run=s,deadline=now+120,altitude=v.altitude}
+    self.systemsPauseTimeout=nil
+    self.systemsPauseJob={run=s,deadline=now+120,altitude=v.altitude,reason="CHECKING HOVER"}
     return true,"PAUSING SYSTEMS"
 end
 
@@ -852,8 +853,13 @@ function Flight:updateSystemsPause(io,now)
     if not job then return false end
     local s,v=self.systems.run,io.vessel
     local reason
-    if s~=job.run or not Flight.assemblyGate(io,now) or now>=job.deadline or
-        (s and s.telemetryRecovery) then reason="SYSTEMS PAUSE DID NOT COMPLETE" end
+    if s~=job.run or not Flight.assemblyGate(io,now) or
+        (s and s.telemetryRecovery) then
+        reason="SYSTEMS PAUSE DID NOT COMPLETE"
+    elseif now>=job.deadline then
+        reason="PAUSE TIMED OUT: "..job.reason
+        self.systemsPauseTimeout={reason=reason,expires=now+30}
+    end
     if not reason and job.record and self:verifySystemsPause(io,now,job.record,job.after) then
         local ok,saved=pcall(self.storage.writeJson,SYSTEMS_INTENT_PATH,
             {schemaVersion=1,active=true,paused=job.record})
@@ -870,33 +876,46 @@ function Flight:updateSystemsPause(io,now)
         local velocity=v and v.linearVelocity
         local horizontalStill=not velocity or (finite(velocity.x) and finite(velocity.z) and
             velocity.x^2+velocity.z^2<=0.25^2)
-        local stable=v and v.valid==true and horizontalStill and freshAt(now,v.at,io.config.network.sensor_stale_seconds) and
-            finite(v.verticalSpeed) and math.abs(v.verticalSpeed)<=0.05 and
-            finite(v.altitude) and math.abs(v.altitude-job.altitude)<=1.5 and
-            finite(v.forwardSpeed) and math.abs(v.forwardSpeed)<=0.25 and
-            not (io.config.thrust or {}).enabled and trim and trim.levelIndicated and
-            not trim.authorityLimited and not trim.coarseSteamTrimReason and rates and
-            freshAt(now,rates.at,io.config.network.sensor_stale_seconds) and
-            finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
-            finite(rates.roll) and math.abs(rates.roll)<=LEVEL_LEARNING_MAX_RATE
-        job.since=stable and (job.since or now) or nil
-        if job.since and now-job.since>=self.config.hover_capture_seconds and not s.pending then
+        local stale=io.config.network.sensor_stale_seconds
+        local blocker
+        if not v or v.valid~=true or not freshAt(now,v.at,stale) then blocker="VESSEL TELEMETRY STALE"
+        elseif not finite(v.altitude) or math.abs(v.altitude-job.altitude)>1.5 then blocker="RETURNING TO PAUSE ALTITUDE"
+        elseif not finite(v.verticalSpeed) or math.abs(v.verticalSpeed)>0.05 then blocker="WAITING FOR VERTICAL SPEED"
+        elseif not horizontalStill or not finite(v.forwardSpeed) or math.abs(v.forwardSpeed)>0.25 then blocker="WAITING FOR HORIZONTAL SPEED"
+        elseif (io.config.thrust or {}).enabled then blocker="WAITING FOR PROPULSION OFF"
+        elseif not trim then blocker="WAITING FOR TRIM TELEMETRY"
+        elseif trim.authorityLimited then blocker="TRIM AUTHORITY LIMITED"
+        elseif trim.coarseSteamTrimReason then blocker=trim.coarseSteamTrimReason
+        elseif not trim.levelIndicated then blocker="WAITING FOR LEVEL ATTITUDE"
+        elseif not rates or not freshAt(now,rates.at,stale) then blocker="TRIM RATE TELEMETRY STALE"
+        elseif not finite(rates.pitch) or math.abs(rates.pitch)>LEVEL_LEARNING_MAX_RATE then blocker="WAITING FOR PITCH TO SETTLE"
+        elseif not finite(rates.roll) or math.abs(rates.roll)>LEVEL_LEARNING_MAX_RATE then blocker="WAITING FOR ROLL TO SETTLE" end
+        job.since=not blocker and (job.since or now) or nil
+        local settled=job.since and now-job.since>=self.config.hover_capture_seconds
+        job.reason=blocker or (settled and "WAITING FOR LIFT ACKNOWLEDGEMENTS" or "CONFIRMING STEADY HOVER")
+        if settled and not s.pending then
             local record,after={nodes={},uuid=s.uuid},{}
             for _,q in ipairs(QUADS) do
                 local n=io.nodes[q]
                 if not n or not io:nodeFresh(q,now) or n.boot~=s.boots[q] or
                     not finite(n.statusSeq) or n.systemsStage~="control" or
-                    not n.bindingFingerprintValid or not Flight.chamberStoredGas(n) then return false end
+                    not n.bindingFingerprintValid or not Flight.chamberStoredGas(n) then
+                    job.reason=q.." CHAMBER READBACK UNAVAILABLE"
+                    return false
+                end
                 local providers={}
                 for name,p in pairs(n.providers) do
                     if not p.signalValid or not finite(p.signalStrength) or
-                        (p.signalStrength>1 and p.targetAmount~=(s.currentTargets[q] or {})[name]) then return false end
+                        (p.signalStrength>1 and p.targetAmount~=(s.currentTargets[q] or {})[name]) then
+                        job.reason=q.." WAITING FOR PROVIDER TARGETS"
+                        return false
+                    end
                     providers[name]={target=p.targetAmount,signal=p.signalStrength}
                 end
                 record.nodes[q]={id=n.id,boot=n.boot,binding=n.bindingFingerprint,providers=providers}
                 after[q]=n.statusSeq
             end
-            job.record=record;job.after=after;job.deadline=now+10
+            job.record=record;job.after=after;job.deadline=now+10;job.reason="VERIFYING RETAINED LIFT"
             for _,q in ipairs(QUADS) do
                 if self.systemsPauseJob~=job then return true end
                 if not io:sendSystemsStop(q) then reason="SYSTEMS PAUSE HANDOFF FAILED";break end
@@ -1336,7 +1355,7 @@ local SYSTEMS_LIFT_PROGRESS_EPSILON=Dynamics.SYSTEMS_LIFT_PROGRESS_EPSILON
 local SYSTEMS_RECOVERY_RETRY_SECONDS=1.5
 local SYSTEMS_SAMPLE_GAP_SECONDS=3
 local LAUNCH_LEVEL_CLEARANCE_BLOCKS=1
-local LAUNCH_LEVEL_HEIGHT_BLOCKS=2
+local LAUNCH_LEVEL_HEIGHT_BLOCKS=10
 local SYSTEMS_ENVELOPE_TIMEOUT_SECONDS=120
 local SYSTEMS_FULL_BOILER_EFFICIENCY=Dynamics.SYSTEMS_FULL_BOILER_EFFICIENCY
 -- Startup boiler gate: START SYSTEMS waits this long for every bulk vent
@@ -3008,6 +3027,7 @@ local function captureLaunchPitch(self,io,s,v,now)
     if not s.launchLevelTarget then return end
     local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
     local stable=s.launchAirborne and v.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and trim and
+        math.abs(v.altitude-s.launchLevelTarget)<=1.5 and
         not trim.grounded and finite(trim.pitchHeightError) and
         math.abs(trim.pitchHeightError)<=math.max(0.25,self.config.trim_deadband_blocks) and
         rates and rates.at==now and finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
@@ -3590,7 +3610,7 @@ function Flight:update(io,now)
         return
     end
     if handlingPause then
-        self.systemsSnapshot={active=true,available=false,phase="PAUSING",pending=true}
+        self.systemsSnapshot={active=true,available=false,phase="PAUSING",pending=true,reason=self.systemsPauseJob.reason}
         self.available=false
         return
     end
@@ -3621,6 +3641,7 @@ function Flight:update(io,now)
         self:updateSystems(io,now);self.available=false
         if self.systemsPauseJob and self.systemsSnapshot then
             self.systemsSnapshot.phase="PAUSING"
+            self.systemsSnapshot.reason=self.systemsPauseJob.reason
         elseif self.systemsSnapshot and self.systems.run and self.systems.run.phase=="READY" and
             self.systems.run.airborne and not self.systems.run.telemetryRecovery then
             self.systemsSnapshot.pauseAvailable=true
@@ -3835,6 +3856,8 @@ function Flight:decorate(snapshot,io,now)
         shuttingDown=self.shutdownJob,
         lastOutcome=self.systems.lastOutcome,
     })
+    local timeout=self.systemsPauseTimeout
+    if timeout and now<timeout.expires then snapshot.systemsStartup.pauseTimeout=timeout.reason end
     if self.enabled and not self.controls then snapshot.targets.altitude=self.target end
     return snapshot
 end

@@ -2008,7 +2008,14 @@ s.thrust.roles['thrust-ls'].thrustControlState='CMD'
 assert(ui:draw(s));assert(hasText('THR CMD') and not hasText('THR RDY'))
 s.thrust.roles['thrust-ls'].available=false
 assert(ui:draw(s));assert(not hasText('THR RDY') and not hasText('THR CMD'))
--- Other autopilot faults still surface; the systems-stop exception is narrow.
+s.autopilot.reason='PAUSING SYSTEMS'
+assert(ui:draw(s));assert(hasText('SYSTEMS ONLINE') and not hasText('PAUSING SYSTEMS'))
+s.systemsStartup.phase='PAUSING';s.systemsStartup.reason='WAITING FOR VERTICAL SPEED'
+assert(ui:draw(s));assert(hasText('PAUSING SYSTEMS') and hasText('WAITING FOR VERTICAL SPEED'))
+s.systemsStartup.phase='READY';s.systemsStartup.pauseTimeout='PAUSE TIMED OUT: WAITING FOR VERTICAL SPEED'
+assert(ui:draw(s));assert(hasText('PAUSE TIMED OUT') and not hasText('PAUSING SYSTEMS'))
+s.systemsStartup.pauseTimeout=nil
+-- Other autopilot faults still surface.
 s.autopilot.reason='ABSOLUTE POSITION UNAVAILABLE'
 assert(ui:draw(s));assert(hasText('ABSOLUTE POSITION UNAVAILABLE'))
 s.page='SETTINGS';ui.settingsView='PROPULSION';s.autopilot.reason=nil

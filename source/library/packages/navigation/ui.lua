@@ -72,12 +72,16 @@ local function issue(r,s)
         return request.reason or 'REQUEST REJECTED','yellow'
     end
     local systems=s.systemsStartup or {}
+    if systems.phase=='PAUSING' then return systems.reason or 'PAUSING SYSTEMS','yellow',true end
+    if systems.pauseTimeout then return systems.pauseTimeout,'yellow' end
     local ap=s.autopilot or {}
     -- An accepted systems run supersedes the earlier shutdown cancellation.
     -- Keep other AP failure reasons visible, including while AP is inactive.
     local oldStop=systems.active==true and ap.active~=true and
         (ap.reason=='STOP SYSTEMS' or ap.reason=='SYSTEMS STOPPED')
-    if ap.reason and not oldStop then return ap.reason,'yellow' end
+    -- Pause cancels AP with a reason that outlives the pause job.
+    local oldPause=ap.active~=true and ap.reason=='PAUSING SYSTEMS'
+    if ap.reason and not oldStop and not oldPause then return ap.reason,'yellow' end
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
     if systems.active~=true then return '','green',true end
