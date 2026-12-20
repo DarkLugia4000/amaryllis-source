@@ -9,7 +9,7 @@ local configuredProviderStrength=LiftModel.providerStrength
 local copyMaps=LiftModel.copyMaps
 local steamCount=LiftModel.steamCount
 local QUADS={"FL","FR","BL","BR"}
-local Vertical={}
+local Vertical={LAUNCH_LEVEL_TOLERANCE_BLOCKS=1.5}
 
 -- Keep grounded starts near the launch altitude until the airborne pitch capture completes.
 local function controlAltitude(s)
@@ -1172,6 +1172,24 @@ local function acquisitionStallCorrection(self,io,s,demand)
                 outputSettled and state.supplyStep~=true and measured<requested then
                 local missing=clamp((requested-measured)/gravity,0,0.01)
                 stallBoost=math.min(0.05,stallBoost+missing/8*math.max(0,dt))
+            end
+        end
+    elseif startupDemand and s.launchLevelTarget and s.launchAirborne and
+        remainingTarget>Vertical.LAUNCH_LEVEL_TOLERANCE_BLOCKS and self.verticalTarget>0 and
+        finite(v.verticalSpeed) and state.complete==true and state.outputsValid==true and
+        state.supplyStable==true and state.supplyStep~=true then
+        -- Small provider adjustments can keep the outputs from matching every ceiling
+        -- while the hull is effectively stationary. Use the measured speed shortfall
+        -- and stable supply to build a bounded margin before the capture band.
+        if v.verticalSpeed<math.min(0.10,0.5*self.verticalTarget) then
+            s.climbStallSince=s.climbStallSince or now
+            if now-s.climbStallSince>=4 then
+                stallBoost=math.max(stallBoost,math.min(0.01,stallBoost+0.001*math.max(0,dt)))
+            end
+        else
+            s.climbStallSince=nil
+            if v.verticalSpeed>=self.verticalTarget then
+                stallBoost=math.max(0,stallBoost-0.004*math.max(0,dt))
             end
         end
     elseif s.phase=="READY" and finite(v.verticalSpeed) and finite(remainingTarget) then

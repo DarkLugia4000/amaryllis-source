@@ -3027,7 +3027,7 @@ local function captureLaunchPitch(self,io,s,v,now)
     if not s.launchLevelTarget then return end
     local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
     local stable=s.launchAirborne and v.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and trim and
-        math.abs(v.altitude-s.launchLevelTarget)<=1.5 and
+        math.abs(v.altitude-s.launchLevelTarget)<=Vertical.LAUNCH_LEVEL_TOLERANCE_BLOCKS and
         not trim.grounded and finite(trim.pitchHeightError) and
         math.abs(trim.pitchHeightError)<=math.max(0.25,self.config.trim_deadband_blocks) and
         rates and rates.at==now and finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and

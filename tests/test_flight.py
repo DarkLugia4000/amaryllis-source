@@ -1499,6 +1499,42 @@ local ratio=F:systemsAcquisitionControl(io,run,.5,1,10,.5)
 assert(ratio>=.8 and ratio<=1.2 and run.acquisitionPidActive==false)
 """)
 
+    def test_airborne_launch_recovers_climb_into_pitch_capture_band(self):
+        path = project.ROOT / "source/core/avionics/flight/vertical_control.lua"
+        source = path.read_text(encoding="utf-8")
+        correction = re.search(r"local function acquisitionStallCorrection\(.*?\nend\n", source, re.S).group(0)
+        lua, _ = support.native_runtime()
+        lua.execute(r'''
+local QUADS={"FL","FR","BL","BR"}
+local Vertical={LAUNCH_LEVEL_TOLERANCE_BLOCKS=1.5}
+local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.huge end
+local function clamp(v,lo,hi) return math.max(lo,math.min(hi,v)) end
+''' + correction + r'''
+local io={nodes={FL={},FR={},BL={},BR={}}}
+local state={complete=true,outputsValid=true,supplyStable=true,supplyStep=false}
+local run={phase="MAIN_LIFT",launchAirborne=true,launchLevelTarget=106.98}
+local v={altitude=105.01,verticalSpeed=0}
+local d={c={},v=v,dt=.5,gravity=10,startupDemand=true,state=state,
+    minimumSupport=.9,maximumSupport=1.1,desiredRatio=1.004}
+local controller={verticalTarget=.139}
+local function tick(now)
+    d.now=now;d.remainingTarget=run.launchLevelTarget-v.altitude
+    local ratio=acquisitionStallCorrection(controller,io,run,d)
+    -- Simplified plant with a 0.4% hover-support error and vertical damping.
+    v.verticalSpeed=v.verticalSpeed+.5*(10*(ratio-1.004)-v.verticalSpeed)
+    v.altitude=v.altitude+.5*v.verticalSpeed
+end
+for i=0,30 do
+    tick(i*.5)
+    assert((run.climbStallBoost or 0)<=.01)
+    if i<8 then assert(run.climbStallBoost==0) end
+end
+assert(v.altitude>=105.48,"launch stall recovery must enter the capture band")
+local boost=run.climbStallBoost
+tick(15.5)
+assert(run.climbStallBoost<=boost,"climb boost must not grow inside the band")
+''')
+
     def test_longitudinal_loop_uses_maintained_thrust(self):
         # The trace is produced once per test process (longitudinal_trace) and also
         # compared with the golden baseline by ControlStageTests.
@@ -2372,6 +2408,7 @@ assert(last.settings.entries[baseCount+4].key=="propulsion_direct_rpm_max","live
         lua, _ = support.native_runtime()
         lua.execute(r"""
 local LEVEL_LEARNING_MAX_RATE,LAUNCH_LEVEL_CLEARANCE_BLOCKS,SYSTEMS_SAMPLE_GAP_SECONDS=.1,1,3
+local Vertical={LAUNCH_LEVEL_TOLERANCE_BLOCKS=1.5}
 local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.huge end
 """ + capture + r"""
 local f={config={trim_deadband_blocks=.15,hover_max_vertical_speed=.2},
