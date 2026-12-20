@@ -40,9 +40,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "0647EBF8",
-      "bytes": 1762873,
-      "object": "531b6165e4ca3a06e548705c22d0218204de420fa18c05bc86f83321fd49049e",
+      "adler32": "2805EE7A",
+      "bytes": 1764702,
+      "object": "69fcf7420fb7bddeab6631eb8e9f744c0af835787e41946f2f7b8d1ce1d9d407",
       "path": "/avionics/main.lua"
     },
     {
@@ -52,9 +52,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "B73CF587",
+      "adler32": "582EF56D",
       "bytes": 9832,
-      "object": "49848b81fece0fcb1cd306a365c1ef2bd788aaca4f7584dfedb2b55abde43be4",
+      "object": "68fdb7aa8416dc83b49dc50db2ee3b0ac5a34c26e6c626ed6c70acff922aeb41",
       "path": "/installer/library.json"
     },
     {
@@ -208,9 +208,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "C712D40F",
-      "bytes": 290456,
-      "object": "bf8a7af30cffdc68514f555c49b09f5a0f578dc88f153ebf86eb7b4eecabfa59",
+      "adler32": "2E334D1C",
+      "bytes": 290840,
+      "object": "9430baf66515aa56a43ab074d7b8340091205044a0aee4cfc3d345d908daa3ee",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -328,9 +328,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "0871ab54276ab826564fc8ce25044284711e91460cb107fec47d4f9f074160a8",
+  "libraryId": "776ce2456770b5e156b027aeaab09a6edebbf1f08f658eded050904264c3cae8",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-9d8b4779fcac",
+  "releaseId": "amaryllis-ad3e791feb5a",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "23903157eda22cce85915039fef314d0c9e499ea",
+    "commit": "3cd0b15ab1ad5cf77a1beeb1a0e669b3e8bd5539",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "9500a2b6ed725bfac8ddc2b7a3d7019e7ea0a71f91d837300fbf81b0a1d175db"
+    "sourceTreeSHA256": "2782005ac5f51ef58a68dfb18df09927110c6c5b884ba8c38f32fc6762876309"
   },
   "state": [
     {
