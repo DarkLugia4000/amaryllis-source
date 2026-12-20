@@ -93,9 +93,11 @@ local function title(role)
     return tostring(role)
 end
 local function integer(n) return type(n)=="number" and n>=0 and n<=65535 and n%1==0 end
+-- The Unicode BIOS exposes the original byte-oriented operations here.
+local byteLength = type(unicode) == "table" and unicode.byte_len or string.len
 local function adler(data)
     local a,b=1,0
-    for i=1,#data do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
+    for i=1,byteLength(data) do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
     return string.format("%04X%04X",b,a)
 end
 local function readFile(path)
@@ -166,7 +168,7 @@ local function payload(media,entry)
     assert(type(entry.object)=="string" and #entry.object==64 and entry.object:match("^[0-9a-f]+$"),"Invalid object name")
     -- Setup.readObject replaces the disk read for a web install (web-setup.lua).
     local data=Setup.readObject and Setup.readObject(media,entry.object) or readFile(fs.combine(media,"objects/"..entry.object))
-    local actualBytes,actualChecksum=#data,adler(data)
+    local actualBytes,actualChecksum=byteLength(data),adler(data)
     if actualBytes~=entry.bytes or actualChecksum~=entry.adler32 then
         error(string.format("Corrupt release object: %s\nBytes: got %d, expected %d\nAdler-32: got %s, expected %s",
             entry.path,actualBytes,entry.bytes,actualChecksum,entry.adler32),0)
@@ -682,7 +684,7 @@ function Setup.adoptLibrary(media,release,id)
     local catalogRaw=readFile(fs.combine(media,"library.json"))
     local catalog=assert(textutils.unserializeJSON(catalogRaw),"Invalid disk catalog")
     assert(catalog.schemaVersion==1 and catalog.libraryId==release.libraryId and
-        type(catalog.files)=="table" and #catalog.files>0 and #catalogRaw<=65536,"Unsupported disk library")
+        type(catalog.files)=="table" and #catalog.files>0 and byteLength(catalogRaw)<=65536,"Unsupported disk library")
     -- This action updates auxiliary packages only. A changed core runtime needs
     -- a separate offline upgrade, rather than a silent partial core update.
     local catalogEntry
@@ -1182,8 +1184,8 @@ function Setup.updateInstalled(media,release,role,id,options)
     for _,file in ipairs(plan.files) do sized[#sized+1]=file end
     for _,file in ipairs(sized) do
         local oldBytes=fs.exists(file.path) and fs.getSize(file.path) or 0
-        total=total+math.max(0,#file.data-oldBytes)+512
-        largest=math.max(largest,#file.data+512)
+        total=total+math.max(0,byteLength(file.data)-oldBytes)+512
+        largest=math.max(largest,byteLength(file.data)+512)
     end
     local free=fs.getFreeSpace("/")
     assert(free=="unlimited" or (type(free)=="number" and free>=total+largest),"Not enough computer space for the update")

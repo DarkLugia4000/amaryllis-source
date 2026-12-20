@@ -51,9 +51,12 @@ local LIGHT=colors.lightGray
 
 -- Summary: Compute the Adler-32 checksum of data as 8 uppercase hex digits.
 -- Yields once per 64 KiB so a 1.7 MB program does not hold the computer.
+-- The Unicode BIOS exposes the original byte-oriented operations here.
+local byteLength = type(unicode) == "table" and unicode.byte_len or string.len
+local byteSlice = type(unicode) == "table" and unicode.byte_sub or string.sub
 local function adler(data)
     local a,b=1,0
-    for i=1,#data do
+    for i=1,byteLength(data) do
         a=(a+data:byte(i))%65521
         b=(b+a)%65521
         if i%65536==0 then
@@ -75,12 +78,12 @@ end
 
 -- Summary: Describe data by its size and checksum, as the record stores it.
 local function describe(data)
-    return {bytes=#data,adler32=adler(data)}
+    return {bytes=byteLength(data),adler32=adler(data)}
 end
 
 -- Summary: True when data has exactly the recorded size and checksum.
 local function matches(data,expected)
-    return data~=nil and type(expected)=="table" and #data==expected.bytes and adler(data)==expected.adler32
+    return data~=nil and type(expected)=="table" and byteLength(data)==expected.bytes and adler(data)==expected.adler32
 end
 
 -- Bytes per write call; progress screens advance once per piece.
@@ -99,9 +102,10 @@ local function writeVerified(path,data,onBytes)
     local ok,issue=pcall(function()
         local h=assert(fs.open(path,"wb"),"cannot open")
         local wrote,why=pcall(function()
-            for first=1,math.max(#data,1),WRITE_PIECE do
-                local last=math.min(#data,first+WRITE_PIECE-1)
-                h.write(data:sub(first,last))
+            local length=byteLength(data)
+            for first=1,math.max(length,1),WRITE_PIECE do
+                local last=math.min(length,first+WRITE_PIECE-1)
+                h.write(byteSlice(data,first,last))
                 if onBytes then onBytes(last) end
             end
         end)
@@ -282,27 +286,27 @@ end
 function Recovery.space(plan,coreFree)
     local start=coreFree=="unlimited" and math.huge or coreFree
     local free=start
-    free=free-cost(#plan.launcher)-cost(#plan.startup)-cost(#plan.previousStartup)
+    free=free-cost(byteLength(plan.launcher))-cost(byteLength(plan.startup))-cost(byteLength(plan.previousStartup))
     free=free-2*cost(plan.recordBytes)-MINIMUM_FILE_COST
     local lowest=free
     for _,item in ipairs(plan.files) do
-        if item.old then free=free+cost(#item.old) end
+        if item.old then free=free+cost(byteLength(item.old)) end
         if item.data then
-            free=free-cost(#item.data)
+            free=free-cost(byteLength(item.data))
             -- A file new to core may also create its folder.
             if not item.old then free=free-MINIMUM_FILE_COST end
         end
         lowest=math.min(lowest,free)
     end
-    local diskNeed=DISK_RESERVE+cost(plan.transactionBytes)+cost(#plan.startup)+cost(#plan.previousStartup)
+    local diskNeed=DISK_RESERVE+cost(plan.transactionBytes)+cost(byteLength(plan.startup))+cost(byteLength(plan.previousStartup))
     local paths={"/new/startup.lua","/old/startup.lua"}
     for _,item in ipairs(plan.files) do
         if item.data then
-            diskNeed=diskNeed+cost(#item.data)
+            diskNeed=diskNeed+cost(byteLength(item.data))
             paths[#paths+1]="/new"..item.path
         end
         if item.old then
-            diskNeed=diskNeed+cost(#item.old)
+            diskNeed=diskNeed+cost(byteLength(item.old))
             paths[#paths+1]="/old"..item.path
         end
     end
@@ -663,7 +667,7 @@ function Recovery.prepare(spec)
         releaseId=spec.releaseId,from=spec.from})
     local coreFree=fs.getFreeSpace("/")
     local shortfall,diskNeed,_,coreNeed=Recovery.space({files=items,startup=spec.startup,previousStartup=previousStartup,
-        launcher=spec.launcher,recordBytes=#encode(record)+256,transactionBytes=#transaction},coreFree)
+        launcher=spec.launcher,recordBytes=byteLength(encode(record))+256,transactionBytes=byteLength(transaction)},coreFree)
     local diskFree=fs.getFreeSpace(drive.mount)
     view:space({id=drive.id,need=diskNeed,free=diskFree},{need=coreNeed,free=coreFree})
     if diskFree~="unlimited" and diskFree<diskNeed then
@@ -687,9 +691,9 @@ function Recovery.prepare(spec)
             for i,item in ipairs(list) do
                 local data=item.data
                 writeVerified(staged(root,set,item.path),data,function(bytes)
-                    view:progress(i.."/"..#list.."  "..mb(written+bytes),item.path,#data,#data>0 and bytes/#data or 1)
+                    view:progress(i.."/"..#list.."  "..mb(written+bytes),item.path,byteLength(data),byteLength(data)>0 and bytes/byteLength(data) or 1)
                 end)
-                written=written+#data
+                written=written+byteLength(data)
             end
         end
         -- New files: written to the disk and read back against the release data.
@@ -772,7 +776,7 @@ local function transfer(record,drive,set,counter,damagedText,verb)
             if readFile(entry.path)~=data then
                 writeVerified(entry.path,data,function(bytes)
                     view.written=bytes
-                    transferScreen(record,{verb=verb,path=entry.path,bytes=#data,written=bytes,
+                    transferScreen(record,{verb=verb,path=entry.path,bytes=byteLength(data),written=bytes,
                         done=view.done+bytes,total=total,note=view.note})
                 end)
             end
@@ -893,7 +897,7 @@ function Recovery.checkPackages()
         local data,why=fetch(web.base.."objects/"..entry.object)
         if not data and head then data=fetch(head.."release"..tail.."objects/"..entry.object) end
         assert(data,"Package download failed ("..tostring(why)..")")
-        assert(#data==entry.bytes and adler(data)==entry.adler32,"Package "..entry.path.." failed its check")
+        assert(byteLength(data)==entry.bytes and adler(data)==entry.adler32,"Package "..entry.path.." failed its check")
     end
     local matchingStore=readFile("/installer/local-library/catalog.json")==raw
     if matchingStore then
