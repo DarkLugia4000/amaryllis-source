@@ -1228,13 +1228,16 @@ function UI:keyboard(f,s)
     f:rect(5,44,332,25,'gray',true);f:text(14,53,e.buffer,'yellow',1,310)
     local name=e.key=='name'
     if name then
-        for row,letters in ipairs({'QWERTYUIOP','ASDFGHJKL','ZXCVBNM'}) do
-            local left=row==2 and 22 or 6
-            for i=1,#letters do f:button(left+(i-1)*33,79+(row-1)*23,29,19,letters:sub(i,i),localAction('key',{key=letters:sub(i,i)}),true) end
+        for row,characters in ipairs({'1234567890','QWERTYUIOP','ASDFGHJKL','ZXCVBNM'}) do
+            local left=row==3 and 22 or 6
+            for i=1,#characters do
+                local key=characters:sub(i,i)
+                f:button(left+(i-1)*33,74+(row-1)*20,29,17,key,localAction('key',{key=key}),true)
+            end
         end
-        f:button(249,125,84,19,'DEL',localAction('key',{key='DEL'}),true)
-        f:button(5,148,200,19,'SPACE',localAction('key',{key='SPACE'}),true)
-        f:button(213,148,122,19,'CLEAR',localAction('key',{key='CLEAR'}),true)
+        f:button(249,134,84,17,'DEL',localAction('key',{key='DEL'}),true)
+        f:button(5,153,200,15,'SPACE',localAction('key',{key='SPACE'}),true)
+        f:button(213,153,122,15,'CLEAR',localAction('key',{key='CLEAR'}),true)
     else
         for row,keys in ipairs({{'7','8','9','-'},{'4','5','6','.'},{'1','2','3','DEL'},{'0','CLEAR'}}) do
             for col,key in ipairs(keys) do f:button(5+(col-1)*85,79+(row-1)*23,76,19,key,localAction('key',{key=key}),true) end
