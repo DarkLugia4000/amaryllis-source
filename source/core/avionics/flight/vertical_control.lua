@@ -680,8 +680,23 @@ local function acquisitionBrakingSpeed(config,vessel,s,actualRatio,gravity,horiz
         envelopeHorizon+releaseDelay,gravity,s.lastDesiredRatio)
     local acceleration=systemsStartupAcceleration(config,s.responseLagSeconds,state.sampleSeconds,s.lastAckWaitSeconds)
     local speedLead=math.max(0,vessel.verticalSpeed)*horizon
-    local remaining=math.max(0,controlAltitude(s)-vessel.altitude-projectedRise-speedLead)
-    return math.sqrt(2*acceleration*remaining)
+    local distance=controlAltitude(s)-vessel.altitude
+    local remaining=math.max(0,distance-projectedRise-speedLead)
+    local safeSpeed=math.sqrt(2*acceleration*remaining)
+    if safeSpeed<0.05 and s.launchLevelTarget and s.launchAirborne and
+        distance>Vertical.LAUNCH_LEVEL_TOLERANCE_BLOCKS and
+        math.abs(vessel.verticalSpeed)<=0.10 then
+        local measured=finite(state.verticalAccelerationRaw) and state.verticalAccelerationRaw or state.verticalAcceleration
+        if finite(measured) then
+            -- A slow hull below the capture band gets a crawl request only if
+            -- measured motion leaves room to brake toward the launch target.
+            local measuredRise=math.max(0,vessel.verticalSpeed)*envelopeHorizon+
+                0.5*math.max(0,measured)*envelopeHorizon^2
+            local measuredRoom=math.max(0,distance-measuredRise-speedLead)
+            safeSpeed=math.max(safeSpeed,math.min(0.05,math.sqrt(2*acceleration*measuredRoom)))
+        end
+    end
+    return safeSpeed
 end
 
 -- Summary: Limit altitude PID demand for approach, launch ramp and braking.
