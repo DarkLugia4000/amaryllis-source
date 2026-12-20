@@ -20,7 +20,7 @@
     }
   ],
   "calibration": {
-    "capturedDate": "2026-12-19",
+    "capturedDate": "2026-12-20",
     "files": [
       {
         "adler32": "58B0B7AB",
@@ -52,9 +52,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "AA1CF4B9",
+      "adler32": "B73CF587",
       "bytes": 9832,
-      "object": "ff064ab8de25df510efa0d4e2763a793642d0fa1353bdaf5f4e93141b94d5bd1",
+      "object": "49848b81fece0fcb1cd306a365c1ef2bd788aaca4f7584dfedb2b55abde43be4",
       "path": "/installer/library.json"
     },
     {
@@ -208,9 +208,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "2D73C0F8",
-      "bytes": 290344,
-      "object": "df221f087bd232f834eb0ff91ca27aed89a6978965a2b2f63c20699b06754a7e",
+      "adler32": "C712D40F",
+      "bytes": 290456,
+      "object": "bf8a7af30cffdc68514f555c49b09f5a0f578dc88f153ebf86eb7b4eecabfa59",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -328,9 +328,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "115d27420b1dc99b3ef1a5497d1babd8943580b72059dbe498e4f0018641cade",
+  "libraryId": "0871ab54276ab826564fc8ce25044284711e91460cb107fec47d4f9f074160a8",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-3879cdad6c8b",
+  "releaseId": "amaryllis-bcb5e3f5e3af",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "7db57527086e599a514e92d0c2c8fba4b481e2a7",
+    "commit": "bd16bdb0c157ea22e12692c942754ab92c24e056",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "aa3212c0cba4c5089526b29f091754aa79c2a211b61eac92232bf3f7429a1dbf"
+    "sourceTreeSHA256": "9d9c393a28d68979da361df3c671b0d761f3ef48f32ec5c2449e977baac8d671"
   },
   "state": [
     {
