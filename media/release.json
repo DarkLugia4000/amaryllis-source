@@ -40,9 +40,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "C148560E",
-      "bytes": 1765830,
-      "object": "f724fb67e463e925122ec35d05e776cd2c6cb77cd6ff2460dbb73c2cd739a915",
+      "adler32": "BA3D6D2D",
+      "bytes": 1765895,
+      "object": "edc4afb6dc2344f353d4ccbca01c36059a1d1c8c073be6fddf2a4d46e3fff486",
       "path": "/avionics/main.lua"
     },
     {
@@ -52,9 +52,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "582EF56D",
+      "adler32": "02BEF4EE",
       "bytes": 9832,
-      "object": "68fdb7aa8416dc83b49dc50db2ee3b0ac5a34c26e6c626ed6c70acff922aeb41",
+      "object": "8b32476889146eac3ed9326b29927ca36db5ca431f3656606a9038ea93047c9c",
       "path": "/installer/library.json"
     },
     {
@@ -208,9 +208,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "2E334D1C",
-      "bytes": 290840,
-      "object": "9430baf66515aa56a43ab074d7b8340091205044a0aee4cfc3d345d908daa3ee",
+      "adler32": "2ECD9D46",
+      "bytes": 298500,
+      "object": "b5774a3e2413e4bded9fc8aa0155223a232a20c02ac314d44276f846bb895739",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -328,9 +328,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "776ce2456770b5e156b027aeaab09a6edebbf1f08f658eded050904264c3cae8",
+  "libraryId": "65c3896c71c36f0fd6f3c56d5cf21d9956752775538f1b2ee6aafdc6aa2fa14a",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-548229945ca2",
+  "releaseId": "amaryllis-9abc612d6515",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "bd506751753f36aa677422957a8fafb815490511",
+    "commit": "fe3185d76a846783333e494fc4d517b3705e3e07",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "477415df5851d37f19e598d3bdcd163002f9819affa52c7a2a7f2ab567559510"
+    "sourceTreeSHA256": "9ac1f21acca921bb5ae0b6ace20a248277e1b6aa30428f7cc43ec4f108aa8020"
   },
   "state": [
     {
