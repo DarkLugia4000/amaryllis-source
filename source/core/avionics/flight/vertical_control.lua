@@ -11,7 +11,7 @@ local steamCount=LiftModel.steamCount
 local QUADS={"FL","FR","BL","BR"}
 local Vertical={LAUNCH_LEVEL_TOLERANCE_BLOCKS=1.5}
 
--- Keep grounded starts near the launch altitude until the airborne pitch capture completes.
+-- Ground starts track the live selector throughout pitch capture.
 local function controlAltitude(s)
     return s.launchLevelTarget or s.target
 end
@@ -807,7 +807,7 @@ local function acquisitionVerticalDemand(self,io,s,demand,controls)
         -- small initial takeoff speed, then earn the larger command from
         -- sustained measured motion over the response horizon.
         local motionProgress=0
-        if s.acquisitionMotionReadyAt then
+        if not s.launchLevelTarget and s.acquisitionMotionReadyAt then
             motionProgress=clamp((now-s.acquisitionMotionReadyAt)/
                 systemsStartupSpeedRampHorizon(c,lag,state.sampleSeconds,s.lastAckWaitSeconds),0,1)
         end
@@ -1278,6 +1278,7 @@ function Vertical:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt,contr
         s.acquisitionPidActive=false;s.feedForwardReason=feedReason
         s.speedLimiter="NO LIFT OUTPUT DATA"
         local desired=clamp((controlAltitude(s)-v.altitude)/responseSeconds,-maxVs,maxVs)
+        if s.launchLevelTarget then desired=math.min(desired,math.max(c.hover_max_vertical_speed or 0.2,maxVs*0.05)) end
         local lag=s.responseLagSeconds
         local horizon=systemsStartupControlHorizon(c,lag,(s.dynamics or {}).sampleSeconds)
         if startupDemand and v.altitude<controlAltitude(s) then

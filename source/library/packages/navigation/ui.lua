@@ -439,12 +439,12 @@ function UI:flight(f,s,now)
                 (requestedVs>0 and 'ASCENDING' or 'DESCENDING')) or 'HOLDING'
         f:text(5,127,live(s) and status or 'UNAVAILABLE','white',1,174)
         f:text(5,146,'ALT '..number(vessel(s,'altitude'),1),'white',1,95)
-        f:text(101,146,(sys.launchTarget and 'LAUNCH ' or 'TGT ')..
-            number(live(s) and (sys.launchTarget or alt.target or (s.targets or {}).altitude),1),'yellow',1,77)
+        local selected=(s.targets or {}).altitude
+        f:text(101,146,'TGT '..number(live(s) and (sys.launchTarget or alt.target or selected),1),'yellow',1,77)
         f:text(5,159,'V/S '..number(vessel(s,'verticalSpeed'),2,true),'white',1,95)
         f:text(101,159,'REQ '..number(live(s) and requestedVs,2,true),'yellow',1,77)
-        if live(s) and sys.launchTarget then
-            f:text(5,169,'SEL '..number((s.targets or {}).altitude,1),'yellow',1,95)
+        if live(s) and selected and selected~=(sys.launchTarget or alt.target) then
+            f:text(5,169,'SEL '..number(selected,1),'yellow',1,95)
         end
     else
         local disabled=(s.settings or {}).thrust and s.settings.thrust.enabled==false

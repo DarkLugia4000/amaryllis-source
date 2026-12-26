@@ -165,6 +165,17 @@ function Flight.new(config)
             end
         end,
     })
+    if self.controls then
+        self.controls.disconnectLaunch=function()
+            local run=self.systems.run
+            if not run or run.phase=="READY" then return false end
+            -- Consume the click even on the pad. Never queue a later airborne release.
+            if run.phase=="MAIN_LIFT" and run.launchAirborne and not run.telemetryRecovery and not self.initialAcquisitionEnded then
+                run.disconnectRequested=true
+            end
+            return true
+        end
+    end
     self.maintenance=Maintenance.new({
         assemblyGate=Flight.assemblyGate,
         liftOperation=function() return self.systems.run or self.tuning.run end,
@@ -843,7 +854,7 @@ function Flight:requestSystemsPause(io,now)
     if io.positionAnchor then io.positionAnchor:cancel(self.controls,"PAUSING SYSTEMS") end
     self:cancelLateral(true)
     self:disablePropulsionForStop(io,now,"PAUSING SYSTEMS")
-    self.controls.targets.altitude=v.altitude
+    s.target=v.altitude
     s.propulsionAutoDone=true
     self.systemsPauseTimeout=nil
     self.systemsPauseJob={run=s,deadline=now+120,altitude=v.altitude,reason="CHECKING HOVER"}
@@ -1361,7 +1372,6 @@ local SYSTEMS_LIFT_PROGRESS_EPSILON=Dynamics.SYSTEMS_LIFT_PROGRESS_EPSILON
 local SYSTEMS_RECOVERY_RETRY_SECONDS=1.5
 local SYSTEMS_SAMPLE_GAP_SECONDS=3
 local LAUNCH_LEVEL_CLEARANCE_BLOCKS=1
-local LAUNCH_LEVEL_HEIGHT_BLOCKS=10
 local SYSTEMS_ENVELOPE_TIMEOUT_SECONDS=120
 local SYSTEMS_FULL_BOILER_EFFICIENCY=Dynamics.SYSTEMS_FULL_BOILER_EFFICIENCY
 -- Startup boiler gate: START SYSTEMS waits this long for every bulk vent
@@ -2116,7 +2126,7 @@ function Flight:startSystemsAirborne(io,now,prepared)
     end
     self.systems.run=s;self.systems.lastOutcome=nil;self.systems.retainedRun=nil
     self.enabled=true;self.available=false;self.target=s.target;self.baseline=copyMaps(maps)
-    if self.controls then self.controls.targets.altitude=s.target end
+    if self.controls and not finite(self.controls.targets.altitude) then self.controls.targets.altitude=s.target end
     self:resetTrim();self:seedLevelBias()
     self.vertical.outer:reset(v.altitude);self.vertical.inner:reset(v.verticalSpeed)
     self:seedHoverOffset(v.altitude)
@@ -2147,11 +2157,10 @@ function Flight:startSystems(io,now,prepared)
         targetBasis="sum of provider target ceilings; not measured gas volume",
         limited=false,seeded=false,status=initialGasRequested>0 and "WAITING_FOR_VERIFIED_CAPACITY" or "DISABLED"}
     self.initialAcquisitionEnded=false
-    self.initialAcquisitionTarget=prepared.target
     local s=Systems.newRun(prepared,io.vessel.altitude,now)
     s.phase="PROBING"
     s.launchDurationSeconds=self.config.launch_settle_seconds
-    s.launchLevelTarget=math.min(io.vessel.altitude+LAUNCH_LEVEL_HEIGHT_BLOCKS,self.config.altitude_ceiling)
+    s.launchLevelTarget=prepared.target
     s.probeTargets=prepared.probeTargets
     s.controlStartTargets=prepared.controlTargets
     s.retainedBulk=prepared.retainedBulk or {}
@@ -2235,8 +2244,9 @@ function Flight:recoverSystems(io,now)
     if not s then return false,reason end
     s.recoveredAbortReason=self.systems.lastOutcome.reason
     self.systems.run=s;self.systems.lastOutcome=nil;self.systems.retainedRun=nil
-    self.enabled=true;self.available=false;self.target=s.target
-    if self.controls then self.controls.targets.altitude=s.target end
+    self.enabled=true;self.available=false
+    if self.controls and finite(self.controls.targets.altitude) then s.target=self:systemsTarget(io) end
+    self.target=s.target
     self.vertical.outer:reset(io.vessel.altitude);self.vertical.inner:reset(io.vessel.verticalSpeed)
     self:seedHoverOffset(io.vessel.altitude)
     self.vertical.verticalTarget=io.vessel.verticalSpeed;self.vertical.effort=0
@@ -3028,16 +3038,16 @@ local function finalizeLiftTargets(self,io,base,model,now)
     return self:capBalancedTargets(io,trimmed,model)
 end
 
--- Summary: Release the launch altitude after settled airborne pitch has held for the configured dwell.
+-- Summary: Release the slow climb once airborne pitch settles, independently of distance to SEL ALT.
 local function captureLaunchPitch(self,io,s,v,now)
     if not s.launchLevelTarget then return end
     local trim,rates=self.leveling.trimStatus,self.leveling.levelRates
     local stable=s.launchAirborne and v.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and trim and
-        math.abs(v.altitude-s.launchLevelTarget)<=Vertical.LAUNCH_LEVEL_TOLERANCE_BLOCKS and
+        finite(v.verticalSpeed) and
         not trim.grounded and finite(trim.pitchHeightError) and
         math.abs(trim.pitchHeightError)<=math.max(0.25,self.config.trim_deadband_blocks) and
         rates and rates.at==now and finite(rates.pitch) and math.abs(rates.pitch)<=LEVEL_LEARNING_MAX_RATE and
-        math.abs(v.verticalSpeed)<=self.config.hover_max_vertical_speed
+        math.abs(v.verticalSpeed)<=math.max(self.config.hover_max_vertical_speed or 0.2,(self.config.startup_max_vertical_speed or self.config.max_vertical_speed or 1)*0.05)
     if not stable or (s.launchLevelSampleAt and now-s.launchLevelSampleAt>SYSTEMS_SAMPLE_GAP_SECONDS) then
         s.launchLevelSince=nil
     end
@@ -3046,9 +3056,6 @@ local function captureLaunchPitch(self,io,s,v,now)
     s.launchLevelSince=s.launchLevelSince or now
     if now-s.launchLevelSince<math.max(s.launchDurationSeconds or 0,io.config.network.sample_interval_seconds) then return end
     s.launchLevelTarget=nil
-    self.vertical.outer:reset(v.altitude)
-    s.acquisitionMotionSamples=0;s.acquisitionMotionReadyAt=nil
-    s.supportCorrectionRemainders={}
     s.reason="LAUNCH LEVEL; ACQUIRING SEL ALT"
 end
 
@@ -3239,6 +3246,8 @@ function Flight:updateSystems(io,now)
             abortDetails=previous and previous.abortDetails or nil}
         return
     end
+    local disconnectRequested=s.disconnectRequested
+    s.disconnectRequested=nil
     if s.telemetryRecovery then
         self:updateSystemsRecovery(io,now,s)
         return
@@ -3284,6 +3293,19 @@ function Flight:updateSystems(io,now)
             end
         end
     end
+    if disconnectRequested then
+        -- Only hand over with fresh guarded telemetry and an airborne lift lease.
+        local y=io.vessel.altitude
+        if s.phase=="MAIN_LIFT" and s.launchAirborne and finite(y) and
+            y>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and
+            y>=self.config.minimum_world_y and y<=self.config.altitude_ceiling then
+            self.controls.targets.altitude=y
+            s.launchLevelTarget=nil
+            s.launchLevelSince=nil;s.launchLevelSampleAt=nil
+            self.initialAcquisitionEnded=true
+            s.reason="LAUNCH CANCELLED; HOLDING CURRENT ALTITUDE"
+        end
+    end
     self:observeSystemsDynamics(io,s,now)
     if s.phase=="MAIN_LIFT" and s.launchLevelTarget and
         io.vessel.altitude>=s.startAltitude+LAUNCH_LEVEL_CLEARANCE_BLOCKS and
@@ -3292,16 +3314,15 @@ function Flight:updateSystems(io,now)
     end
     s.warning=systemsWarning(io,s)
     self.reason=s.reason or self.reason
-    if (s.phase=="MAIN_LIFT" or s.phase=="READY") and self.controls and
-        finite(self.controls.targets.altitude) and self.controls.targets.altitude>=self.config.minimum_world_y and
-        self.controls.targets.altitude<=self.config.altitude_ceiling then
-        -- START SYSTEMS seeds this target from the selected cockpit value.
-        -- Later valid cockpit edits remain live even while an ACK is pending.
-        if s.target~=self.controls.targets.altitude then s.supportCorrectionRemainders={} end
-        s.target=self.controls.targets.altitude
+    -- Pause settles at its own height while the pilot can preselect the next launch.
+    local selected=self.systemsPauseJob and self.systemsPauseJob.altitude or
+        (self.controls and self.controls.targets and self.controls.targets.altitude)
+    if finite(selected) and selected>=self.config.minimum_world_y and selected<=self.config.altitude_ceiling then
+        if s.target~=selected then s.supportCorrectionRemainders={} end
+        s.target=selected
+        if s.launchLevelTarget then s.launchLevelTarget=selected end
     end
-    local controlTarget=s.phase=="MAIN_LIFT" and s.launchLevelTarget or s.target
-    local balanced,balancedReason=self:balancedLiftModel(io,controlTarget,now)
+    local balanced,balancedReason=self:balancedLiftModel(io,s.target,now)
     self.balancedLift=balanced;s.balancedLift=balanced
     if balanced.phase=="UNAVAILABLE" or balanced.phase=="INFEASIBLE" then
         s.balancedReason=balancedReason or balanced.reason or "BALANCED LIFT CAPACITY UNAVAILABLE"
@@ -3849,11 +3870,6 @@ function Flight:decorate(snapshot,io,now)
         baselineGasMix=self.enabled and self.mixBaseline or nil,
         ceiling=Controls.altitudeCeiling(self.config)}
     local run=self.systems.run
-    if run then
-        local selected=self.controls and self.controls.targets and self.controls.targets.altitude
-        local presentationTarget=self.initialAcquisitionTarget or run.target
-        if finite(selected) and selected~=presentationTarget then self.initialAcquisitionEnded=true end
-    end
     FlightSnapshot.decorateSystems(snapshot,now,restart,run,{
         acquisitionEnded=self.initialAcquisitionEnded,
         available=self.systemsAvailable,

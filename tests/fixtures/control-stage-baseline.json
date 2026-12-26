@@ -13494,7 +13494,7 @@
       "calls": [
         "guard",
         "dynamics",
-        "balanced:252",
+        "balanced:260",
         "acquisition",
         "trim",
         "allocation",
@@ -13539,7 +13539,7 @@
       },
       "lastControlAt": 100,
       "outerI": 0,
-      "launchLevelTarget": 252
+      "launchLevelTarget": 260
     },
     {
       "lastControlAt": 100,
@@ -13569,7 +13569,7 @@
       "calls": [
         "guard",
         "dynamics",
-        "balanced:250",
+        "balanced:260",
         "acquisition",
         "trim",
         "allocation",

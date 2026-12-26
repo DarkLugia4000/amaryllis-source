@@ -38,7 +38,7 @@ altitude_ceiling must be above minimum_world_y. Startup speed and hard guard are
 | `enabled` | true | required |  | boolean (config validation) | Enable altitude control | configured value |
 | `hover_capture_seconds` | 5 | 5 | seconds | [1, 60] (config validation) | Hover capture and control-response horizon | configured value |
 | `hover_max_vertical_speed` | 0.2 | 0.2 | b/s | [0.01, 0.5] (config validation) | Maximum vertical speed for hover capture | configured value |
-| `launch_settle_seconds` | 10 | required | seconds | [0, 60] integer (config validation) | Stable airborne pitch dwell before acquiring selected altitude | configured value |
+| `launch_settle_seconds` | 10 | required | seconds | [0, 60] integer (config validation) | Stable airborne pitch dwell before releasing the slow climb toward selected altitude | configured value |
 | `level_boost_max` | 10 | 10 | multiplier | [1, 20] (config validation) | Large-tilt boost maximum (x) | configured value |
 | `level_boost_start_blocks` | 0.5 | 0.5 | blocks | [0.05, 10] (config validation) | Large-tilt boost start (blocks) | configured value |
 | `level_damping_gain` | 3 | 1 | multiplier | [0, 10] (config validation) | Leveling damping (x) | configured value |

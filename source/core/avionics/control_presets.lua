@@ -51,9 +51,8 @@ function Presets:update(io,flight,now)
   controls.modes.heading=saved.modes.heading;controls.modes.throttle=saved.modes.throttle
   controls.modes.lateral=saved.modes.lateral or "MANUAL";controls.lateral:cancel()
   -- The modes carry over to any vessel ID, since reassembly gives the ship
-  -- a new Sable ID. Selected values carry over only for the same ID; for a
-  -- new ID each SEL axis takes the current reading, as pressing SEL does,
-  -- and the altitude target is taken from the current height.
+  -- a new Sable ID. Preserve world Y across launches, but recapture
+  -- heading and forward speed in the new vessel frame.
   local reread=saved.uuid~=v.uuid
   if reread then
    local c=self.config.cockpit
@@ -61,7 +60,7 @@ function Presets:update(io,flight,now)
     math.min(c.maximum_selected_speed,v.forwardSpeed)) or 0
    controls.targets={heading=saved.modes.heading=="SEL" and finite(v.heading) and v.heading%360 or nil,
     speed=saved.modes.throttle=="SEL" and speed or nil,
-    altitude=finite(v.altitude) and v.altitude or nil}
+    altitude=saved.targets.altitude or (finite(v.altitude) and v.altitude or nil)}
    if saved.modes.heading=="SEL" and controls.targets.heading==nil then controls.modes.heading="MANUAL" end
   else
    controls.targets={heading=saved.targets.heading,speed=saved.targets.speed,altitude=saved.targets.altitude}

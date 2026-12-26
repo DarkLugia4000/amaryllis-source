@@ -128,31 +128,27 @@ local function pocketIssues(session)
     return issues
 end
 -- Summary: Identify who owns the selected Y using cached flight state and vessel age.
--- PRESET changes the next startup selection. HOLD changes the live selector only
--- after launch. A route can retain vertical authority during anchored arrival.
+-- Distinguish a stored preset, an editable launch target and a live hold at confirmation.
 local function altitudeMode(f,io,now)
     local ap=io.autopilot
     if not f.controls or not f.config or not f.activeSystemsRun then return nil,"ALTITUDE CONTROL UNAVAILABLE" end
     if ap and (ap.active or (ap.state=="ARRIVAL" and ap:reportedState(io)=="ARRIVAL")) then
         return nil,"AP CONTROLS ALTITUDE"
     end
-    if f.systemsPaused or f.systemsPauseJob then return nil,"SYSTEMS PAUSED OR PAUSING" end
     if f.emergency.latched or f.shutdownJob or f.stopReview or f:isTuning() or f:hasMaintenance() or
         (f.restart and (f.restart.job or f.restart.saved)) then
         return nil,"SYSTEMS OPERATION ACTIVE"
     end
     local run=f:activeSystemsRun()
-    if run and (run.phase~="READY" or not f.enabled or run.telemetryRecovery) then
-        return nil,"WAIT FOR SYSTEMS READY"
-    end
-    if not run and (f.enabled or f.systemsIntentActive) then return nil,"ALTITUDE CONTROL BUSY" end
+    local preset=f.systemsPaused or f.systemsPauseJob or not run
     local v=io.vessel
     if not v or not v.valid or not finite(v.altitude) or not finite(v.at) or
         now<v.at or now-v.at>(io.config.network.sensor_stale_seconds or 3) then
         return nil,"FRESH ALTITUDE REQUIRED"
     end
     if not f.controls or not finite(f.controls.targets.altitude) then return nil,"NO SELECTED ALTITUDE" end
-    return run and "HOLD" or "PRESET"
+    if preset then return "PRESET" end
+    return run.phase=="READY" and "HOLD" or "LAUNCH"
 end
 
 -- Summary: Recheck the reviewed selector and apply the requested world Y through cockpit targets.
@@ -176,12 +172,12 @@ function Ops:setAltitude(packet,now)
     local fresh,issue,_,sample=f.controls:fresh(io,now)
     if not fresh then return false,issue end
     if sample.raw.altitude_up~=0 or sample.raw.altitude_down~=0 then return false,"PILOT ALTITUDE INPUT ACTIVE" end
-    if mode=="HOLD" then
+    if mode~="PRESET" then
         local ready,guardReason=f:systemsGuard(io,now,f:activeSystemsRun())
         if not ready then return false,guardReason end
     end
     f.controls.targets.altitude=packet.targetY
-    return true,(mode=="HOLD" and "ALTITUDE SET Y " or "ALTITUDE PRESET Y ")..tostring(packet.targetY)
+    return true,(mode~="PRESET" and "ALTITUDE SET Y " or "ALTITUDE PRESET Y ")..tostring(packet.targetY)
 end
 
 -- Summary: Build bounded remote command and route progress from cached core state.
@@ -247,7 +243,7 @@ function Ops:request(sender,pair,p)
     if why then return {status="REJECTED",reason=why} end
     if p.action=="manage_altitude" then
         if not finite(p.targetY) or not finite(p.previousY) or
-            (p.altitudeMode~="PRESET" and p.altitudeMode~="HOLD") then
+            (p.altitudeMode~="PRESET" and p.altitudeMode~="HOLD" and p.altitudeMode~="LAUNCH") then
             return {status="REJECTED",reason="INVALID ALTITUDE REQUEST"}
         end
         p={action=p.action,commandID=p.commandID,sentAt=p.sentAt,

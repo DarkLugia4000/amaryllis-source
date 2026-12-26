@@ -2292,7 +2292,7 @@ for _,case in ipairs({
    verticalAccelerationRaw=0,sampleSeconds=.5,complete=true,outputsValid=true,efficienciesValid=true}}
  if case.launch or case.launchDone then
   s.startAltitude=case.launch and 250 or 248
-  s.launchLevelTarget=s.startAltitude+2;s.launchDurationSeconds=5
+  s.launchLevelTarget=s.target;s.launchDurationSeconds=5
   if case.launchDone then s.launchLevelSince=95;s.launchLevelSampleAt=99 end
  end
  f.systems.run=case.phase~='IDLE' and s or nil;f.enabled=f.systems.run~=nil
@@ -2356,6 +2356,16 @@ for _,case in ipairs({
   outerI=f.vertical.outer.i,innerI=f.vertical.inner.i,lastPidAt=s.lastPidAt,lastControlAt=s.lastControlAt,
   lastTargetAppliedAt=s.lastTargetAppliedAt,baseline=s.baseline,
   launchLevelTarget=s.launchLevelTarget})
+ if case.launch then
+  s.launchAirborne=true;s.startAltitude=245
+  f.controls.targets.altitude=265
+  f:updateSystems(io,now+.1)
+  assert(s.launchLevelTarget==265 and s.target==265 and s.phase=="MAIN_LIFT","live retarget during pitch capture")
+  assert(f.controls.disconnectLaunch() and s.disconnectRequested)
+  f:updateSystems(io,now+.2)
+  assert(not s.launchLevelTarget and f.controls.targets.altitude==250 and s.target==250 and
+   f.enabled and f.systems.run==s and not s.liftShares,"disconnect holds measured Y without capturing an unstable split")
+ end
 end
 """)
     return python_value(lua.globals().TRACES)
@@ -2556,24 +2566,24 @@ local function finite(v) return type(v)=="number" and v==v and math.abs(v)<math.
 local f={config={trim_deadband_blocks=.15,hover_max_vertical_speed=.2},
  leveling={},vertical={outer={reset=function() end}}}
 local io={config={network={sample_interval_seconds=.5}},vessel={altitude=106,verticalSpeed=0}}
-local s={startAltitude=106,launchLevelTarget=116,launchDurationSeconds=2,target=155}
+local s={startAltitude=106,launchLevelTarget=155,launchDurationSeconds=2,target=155}
 local function check(at,error,rate)
  f.leveling.trimStatus={pitchHeightError=error}
  f.leveling.levelRates={at=at,pitch=rate}
  captureLaunchPitch(f,io,s,io.vessel,at)
 end
 check(1,0,0);check(4,0,0)
-assert(s.launchLevelSince==nil and s.launchLevelTarget==116)
+assert(s.launchLevelSince==nil and s.launchLevelTarget==155)
 s.launchAirborne=true;io.vessel.altitude=108
 check(4.5,0,0)
-assert(s.launchLevelSince==nil,"settled pitch below launch altitude does not start the dwell")
-s.launchAirborne=true;io.vessel.altitude=116
+assert(s.launchLevelSince==4.5,"pitch dwell can begin while climbing below SEL ALT")
+s.launchAirborne=true;io.vessel.altitude=109;io.vessel.verticalSpeed=.15
 check(5,0,0);check(6,0,.2)
 assert(s.launchLevelSince==nil,"rotation resets the dwell")
 check(7,0,0);check(8,1,0)
 assert(s.launchLevelSince==nil,"pitch error resets the dwell")
 check(9,0,0);check(13,0,0)
-assert(s.launchLevelSince==13 and s.launchLevelTarget==116,"a telemetry gap restarts the dwell")
+assert(s.launchLevelSince==13 and s.launchLevelTarget==155,"a telemetry gap restarts the dwell")
 check(14,0,0);check(15,0,0)
 assert(s.launchLevelTarget==nil and s.target==155)
 """)

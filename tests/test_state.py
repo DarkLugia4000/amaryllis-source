@@ -625,6 +625,19 @@ check(c.targets.speed==0,"switching to SEL under anchor does not capture drift s
 anchor:cancel(c,"RELEASED")
 check(f.controls.requireNeutral,"anchor release requires neutral")
 ''',
+'launch_disconnect':r'''
+local io,f,p,clock=setup();selected(io,f,p,clock)
+local run={phase="MAIN_LIFT",launchLevelTarget=160}
+f.systems.run=run
+sample(io,clock,11,{"ap_disconnect",15});f.controls:update(io,11)
+check(not run.disconnectRequested and f.controls.targets.speed==4,"no release on the ground")
+run.launchAirborne=true
+sample(io,clock,11.1,{"ap_disconnect",15});f.controls:update(io,11.1)
+check(not run.disconnectRequested,"held click cannot cancel at liftoff")
+sample(io,clock,11.2,{"ap_disconnect",0});f.controls:update(io,11.2)
+sample(io,clock,11.3,{"ap_disconnect",15});f.controls:update(io,11.3)
+check(run.disconnectRequested and f.controls.targets.speed==4,"launch owns disconnect")
+''',
 'disconnect_sample':r'''
 local io,f,p,clock=setup();selected(io,f,p,clock)
 local ap=f:ensureAutopilot(io);ap.active=true;io.autopilot=ap
@@ -661,7 +674,9 @@ f.enabled=false;f.systems.run=nil
 sample(io,clock,11);p:update(io,f,11)
 check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","a new vessel ID keeps both modes")
 check(f.controls.targets.heading==275 and f.controls.targets.speed==1.5,"a new vessel ID rereads SEL targets")
-check(f.controls.targets.altitude==140,"a new vessel ID rereads the altitude target")
+check(f.controls.targets.altitude==160,"reassembly retains the preselected launch height")
+sample(io,clock,12,{"altitude_up",15});f.controls:update(io,12)
+check(f.controls.targets.altitude==161 and not f.enabled,"preselect while stopped")
 check(p.awaitResume and f.controls.request==0,"reread SEL is still held until START SYSTEMS is READY")
 io,f,p,clock=setup(clone(disk));io.localID=36
 sample(io,clock,11);p:update(io,f,11)
@@ -756,10 +771,12 @@ io.autopilot={active=true}
 rejected(manual,"AP CONTROLS")
 io.autopilot=nil
 run.phase="MAIN_LIFT"
-rejected(request(180),"WAIT FOR SYSTEMS READY")
+assert(ops:status("one").altitudeMode=="LAUNCH")
+assert(execute(request(180)).status=="ACCEPTED" and selected.altitude==180 and guarded==2)
 run.phase="READY"
 f.systemsPaused={}
-rejected(request(180),"PAUSED")
+assert(ops:status("one").altitudeMode=="PRESET")
+assert(execute(request(175)).status=="ACCEPTED" and selected.altitude==175 and guarded==2)
 f.systemsPaused=nil
 io.vessel.at=-50
 rejected(request(180),"FRESH ALTITUDE")

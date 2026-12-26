@@ -80,7 +80,7 @@ function FlightSnapshot.decorateSystems(snapshot,now,restart,run,view)
         snapshot.systemsStartup.ackWaitSeconds=s.lastAckWaitSeconds
         if s.phase=="MAIN_LIFT" and s.launchLevelTarget and s.launchAirborne and displayPhase~="SUSPENDED" then
             snapshot.systemsStartup.phase="LAUNCH"
-            snapshot.systemsStartup.reason="LEVELING AT LAUNCH ALTITUDE"
+            snapshot.systemsStartup.reason="LEVELING TOWARD SEL ALT"
             if s.launchLevelSince then
                 local launchNow=finite(now) and now or (finite(snapshot.updatedAt) and snapshot.updatedAt or s.launchLevelSince)
                 snapshot.systemsStartup.launchRemainingSeconds=math.max(0,

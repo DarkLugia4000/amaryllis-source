@@ -428,8 +428,8 @@ check(phase()=="CAPTURING PITCH ZERO","a selector edit cannot bypass launch leve
 f.controls.targets.altitude=160
 f.initialAcquisitionEnded=false
 f.systems.run.launchLevelTarget=nil;check(phase()=="ACQUIRING SEL ALT","initial ascent")
-f.controls.targets.altitude=180;check(phase()=="READY","accepted target edit ends acquisition")
-f.controls.targets.altitude=160;check(phase()=="READY","returning target stays ready")
+f.controls.targets.altitude=180;check(phase()=="ACQUIRING SEL ALT","editing altitude retains launch guidance")
+f.controls.targets.altitude=160;check(phase()=="ACQUIRING SEL ALT","returning target retains guidance")
 f.initialAcquisitionEnded=false;f.systems.run.airborneStart=true
 check(phase()=="READY","airborne adoption")
 f.initialAcquisitionEnded=true;f.systems.run.phase="READY"

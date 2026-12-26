@@ -75,7 +75,7 @@ existing guards.
 | Reconnection probe | Existing reconnect-diagnostics helper | One-shot read-only diagnostic probe; does not restart/control flight tasks. |
 | Remote provisioning | Core Tools > Remote access > Install / pair new | Explicit reviewed installation onto a docked computer, with pairing and original-startup backup. Disk insertion alone does not trigger installation. |
 | Authenticated remote administration | Paired management client | Status/log inspection, bounded allowlisted file/config editing, reboot and auxiliary reinstall. Uses trusted admin/token and current boot/request checks. Distinct from read-only Windows diagnostics. |
-| Pocket altitude | Remote SYS > Set altitude | Review and confirm a world Y inside Core’s configured limits. With systems stopped, preset the next launch altitude. With systems ready, change the cockpit selection. AP retains control during routes and unfinished arrivals. |
+| Pocket altitude | Remote SYS > Set altitude | Review and confirm a world Y inside Core’s configured limits. While stopped or paused, preset the next launch altitude. During launch and altitude hold, edits change the active target. R/F adjusts the same selection. After liftoff, AP DISC during launch selects the current height and keeps lift engaged. Reassembly retains selected Y on the same Core. AP retains control during routes and unfinished arrivals. |
 | Remote access | Core Tools > Remote access | Select a paired pocket and confirm a shared grant or revocation for AP, Anchor, Altitude, Systems, and Core Update. Grants survive Core reboots. Existing pockets with both legacy grants retain access. A pocket with only one legacy grant requires approval for the combined grant. |
 
 ## Windows and maintainer helpers

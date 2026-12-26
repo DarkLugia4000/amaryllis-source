@@ -302,6 +302,10 @@ function Controls:update(io,now)
         return
     end
     local disconnectHeld=pressed(raw,"ap_disconnect") and not self.disconnectLatch
+    if disconnectHeld and not apActive and not anchorActive and self.disconnectLaunch and self.disconnectLaunch() then
+        self.disconnectLatch=true
+        return
+    end
     -- With AP inactive, the disconnect input requests zero selected speed.
     -- The pilot's throttle and heading mode selections remain unchanged, and
     -- the velocity controller stays active so it brakes while the click is held.
