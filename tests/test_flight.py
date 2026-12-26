@@ -105,7 +105,9 @@ for _,axis in ipairs({'forward','side'}) do
   for _,sign in ipairs({-1,1}) do
     local _,io,c=fixture(90,0)
     local a=require('avionics.anchor').new(io.config)
-    assert(a:engage(io,10))
+    c.targets.speed=4;c.request=sign*.75
+    assert(a:engage(io,10,nil,c))
+    assert(c.targets.speed==0 and c.request==0,"capture clears both drive selections")
     local at=10
     local function drive(speed,x,z)
       at=at+1
@@ -131,7 +133,7 @@ for _,axis in ipairs({'forward','side'}) do
     drive(0);drive(0);drive(0)
     assert(a.state=='ANCHORED')
     assert(math.abs(drive(sign*.1,axis=='forward' and 1 or 0,axis=='side' and 1 or 0))<1e-9,'captured hold band')
-    assert(c.modes.throttle=='DIRECT' and c.targets.speed==4)
+    assert(c.modes.throttle=='DIRECT' and c.targets.speed==0,'anchor drive never becomes the pilot selection')
   end
 end
 """,
@@ -243,7 +245,7 @@ for _,heading in ipairs({'MANUAL','SEL'}) do
         assert(c.modes.heading==heading and c.modes.throttle==throttle)
         ap.active=true;ap:cancel(io,c,'DISENGAGED')
         assert(c.modes.heading==heading and c.modes.throttle==throttle)
-        assert(c.targets.heading==(heading=='SEL' and ap.headingTarget or 72) and c.targets.speed==4)
+        assert(c.targets.heading==(heading=='SEL' and ap.headingTarget or 72) and c.targets.speed==0)
     end
 end
 """,

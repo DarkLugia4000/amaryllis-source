@@ -1227,7 +1227,7 @@ function Flight:request(io,action,now)
         local ready,why=io.thrust:activationReady(io,now,self.controls)
         if not ready then logOperationIssue(self,"flight","anchor engage",why);return false,why end
         io.positionAnchor=io.positionAnchor or Anchor.new(io.config)
-        local ok,reason=io.positionAnchor:engage(io,now)
+        local ok,reason=io.positionAnchor:engage(io,now,nil,self.controls)
         if not ok then logOperationIssue(self,"flight","anchor engage",reason) end
         return ok,reason
     end

@@ -602,10 +602,27 @@ check(store[p.path].modes.heading=="SEL"and store[p.path].modes.throttle=="SEL",
 ''',
 'anchor_release':r'''
 local io,f,p,clock=setup();selected(io,f,p,clock)
-local anchor=Anchor.new(io.config);anchor.active=true;anchor.state="HOLD"
+local anchor=Anchor.new(io.config)
+local c=f.controls
+c.request=.75
+c.holds.speed={start=9}
+check(not anchor:engage(io,10,{x=0},c),"a waypoint without Z cannot engage the anchor")
+check(c.targets.speed==4 and c.request==.75 and c.holds.speed~=nil,"rejected capture leaves pilot selections intact")
+check(anchor:engage(io,10,nil,c),"anchor captures the pilot's position")
+check(c.targets.speed==0 and c.request==0 and not c.holds.speed,"capture clears selected speed and RPM input")
+check(c.targets.heading==120 and c.targets.altitude==160,"heading and altitude stay selected")
+local saved=anchor:checkpoint()
 anchor:cancel(f.controls,"RELEASED")
 check(f.controls.modes.heading=="SEL"and f.controls.modes.throttle=="SEL","anchor release does not force DIRECT")
-check(f.controls.targets.speed==4 and f.controls.targets.heading==120,"anchor release keeps selections")
+check(f.controls.targets.speed==0 and f.controls.targets.heading==120,"release keeps speed at zero")
+c.targets.speed=6;c.request=-.5
+check(anchor:restore(saved,c) and c.targets.speed==0 and c.request==0,"restoration clears legacy drive targets")
+io.positionAnchor=anchor
+io.vessel.forwardSpeed=3
+check(c:mode(io,{axis="throttle",mode="DIRECT"},10))
+check(c:mode(io,{axis="throttle",mode="SEL"},10))
+check(c.targets.speed==0,"switching to SEL under anchor does not capture drift speed")
+anchor:cancel(c,"RELEASED")
 check(f.controls.requireNeutral,"anchor release requires neutral")
 ''',
 'disconnect_sample':r'''

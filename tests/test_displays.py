@@ -803,6 +803,10 @@ assert(packet.propulsion.mode=='DIRECT'and packet.propulsion.manualAcceleration=
 assert(packet.propulsion.directRpm==nil,'unverified rpm is withheld')
 state.settings.thrust.directRpmVerified=true
 assert(PAYLOAD.heading(state).propulsion.directRpm==128)
+state.anchorControl={active=true,state='BRAKING'}
+assert(PAYLOAD.heading(state).propulsion.directRpm==0 and state.thrust.request.directRpm==128)
+state.anchorControl.active=false
+assert(PAYLOAD.heading(state).propulsion.directRpm==128)
 ''')
 
     def test_ap_owns_header_and_colours_only_command_readouts_purple(self):

@@ -278,7 +278,7 @@ function Restart:restore(flight,io,now)
     controls.modes=copy(state.controls.modes);controls.targets=copy(state.controls.targets)
     if state.anchor then
         io.positionAnchor=io.positionAnchor or Anchor.new(io.config)
-        if not io.positionAnchor:restore(state.anchor) then log("INVALID ANCHOR CHECKPOINT; ANCHOR NOT RESTORED") end
+        if not io.positionAnchor:restore(state.anchor,controls) then log("INVALID ANCHOR CHECKPOINT; ANCHOR NOT RESTORED") end
     end
     if state.autopilot then
         io.autopilot=io.autopilot or Autopilot.new(io.config,self.storage,io.navigationDependencies)

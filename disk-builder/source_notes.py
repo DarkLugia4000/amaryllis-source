@@ -279,7 +279,7 @@ SUMMARIES.update({'AP.new': 'Construct route guidance with its saved draft and d
  'AP:suspend': 'Retain the route and schedule the next counted recovery attempt.',
  'AP:update': 'Advance route heading, speed and arrival guidance from fresh vessel observations.',
  'Anchor:cancel': 'Release position guidance and hold every lever until it reads neutral.',
- 'Anchor:engage': 'Capture the current world position and initialize anchor braking.',
+ 'Anchor:engage': 'Validate the vessel and optional waypoint, then capture the anchor and zero pilot drive.',
  'Anchor:suspend': 'Retain the anchor point and schedule the next counted recovery attempt.',
  'Anchor:telemetry': 'Validate current world position, velocity and vessel orientation for position '
                      'guidance.',

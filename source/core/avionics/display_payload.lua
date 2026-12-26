@@ -38,7 +38,9 @@ function Payload.heading(state)
     local request=pick(thrust.request,{"manualAcceleration","directRpm"})
     result.propulsion.manualAcceleration=request.manualAcceleration
     if type(settings)=="table" and (settings.directRpmVerified==true or settings.directRpmCalibrationAvailable==true) then
-        result.propulsion.directRpm=request.directRpm
+        -- The heading selector shows pilot RPM. The engine readbacks still show anchor corrections.
+        local anchored=type(state.anchorControl)=="table" and state.anchorControl.active==true
+        result.propulsion.directRpm=anchored and 0 or request.directRpm
     end
     if type(state.autopilot)=="table" then
         local ap=state.autopilot

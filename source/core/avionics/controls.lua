@@ -116,6 +116,8 @@ function Controls:mode(io,action,now)
             return false,"VESSEL ID REQUIRED"
         end
         if axis=="throttle" and v.velocityFrameVerified~=true then return false,"VERIFIED SIGNED SPEED AXIS REQUIRED" end
+        -- Selecting SEL while the anchor brakes must not capture residual motion.
+        if axis=="throttle" and io.positionAnchor and io.positionAnchor.active then value=0 end
         if axis=="throttle" and finite(self.config.minimum_selected_speed) and
             value<self.config.minimum_selected_speed then
             return false,"SPEED TARGET BELOW CONFIGURED MINIMUM"
@@ -383,7 +385,10 @@ function Controls:update(io,now)
     if anchorActive or apActive then self.request=0 end
     -- Apply the configured speed selector rate to the held input in SEL mode.
     local speedRate=self.config.speed_selection_blocks_per_second_per_second
-    if self.modes.throttle=="SEL" and finite(speedRate) and finite(self.targets.speed) then
+    if anchorActive then
+        self.targets.speed=0
+        self.holds.speed=nil
+    elseif self.modes.throttle=="SEL" and finite(speedRate) and finite(self.targets.speed) then
         local minimum=self.config.minimum_selected_speed or 0
         local direction=self.request>0 and 1 or (self.request<0 and -1 or 0)
         local change=self:rampedSelection("speed",direction,input.at,dt,0,speedRate,

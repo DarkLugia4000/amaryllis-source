@@ -302,7 +302,7 @@ function R.wait(ap,io,now,controls,v,entry,AP)
         return controls
     else
         io.positionAnchor=anchor or Anchor.new(ap.config)
-        local ok,issue=io.positionAnchor:engage(io,now,entry)
+        local ok,issue=io.positionAnchor:engage(io,now,entry,controls)
         if not ok then return ap:suspend(now,issue) end
         s.waitAnchored=true
         ap.headingTarget=v.heading
@@ -516,7 +516,7 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         end
         io.positionAnchor=io.positionAnchor or Anchor.new(ap.config)
         if not io.positionAnchor.active then
-            local ok,issue=io.positionAnchor:engage(io,now,entry)
+            local ok,issue=io.positionAnchor:engage(io,now,entry,controls)
             if not ok then return ap:suspend(now,issue) end
         end
         -- Use the same cruise target through arrival when the approach was aborted.

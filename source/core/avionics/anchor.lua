@@ -54,12 +54,22 @@ function Anchor:telemetry(io,now)
     end
     return v,{x=f.x/length,z=f.z/length}
 end
--- Summary: Capture the current world position and initialize anchor braking.
-function Anchor:engage(io,now,point)
+-- Summary: Neutralize the pilot's stored speed and direct drive input after a successful capture.
+-- Anchor braking and drift correction use their own temporary propulsion request.
+local function clearPilotDrive(controls)
+    if not controls then return end
+    controls.targets.speed=0
+    controls.request=0
+    if controls.holds then controls.holds.speed=nil end
+end
+
+-- Summary: Validate the vessel and optional waypoint, then capture the anchor and zero pilot drive.
+function Anchor:engage(io,now,point,controls)
     if self.active then return false,"ANCHOR ALREADY ENGAGED; RELEASE BEFORE RECAPTURING" end
     local v,why=self:telemetry(io,now);if not v then return false,why end
     if point and (type(point)~="table" or not finite(point.x) or not finite(point.z) or
         math.abs(point.x)>30000000 or math.abs(point.z)>30000000) then return false,"ANCHOR POINT INVALID" end
+    clearPilotDrive(controls)
     self.active=true;self.point={x=point and point.x or v.position.x,z=point and point.z or v.position.z};self.uuid=v.uuid
     self.integral={x=0,z=0};self.output={x=0,z=0};self.lastAt=nil;self.lastVelocity=nil;self.acceleration=nil
     self.braking={along=false,side=false}
@@ -211,10 +221,11 @@ function Anchor:checkpoint()
     if not self.active then return nil end
     return {point=copy(self.point),uuid=self.uuid}
 end
--- Summary: Validate a saved anchor point and vessel UUID, then reset guidance into recovery.
-function Anchor:restore(state)
+-- Summary: Validate the saved anchor, clear any pre-anchor drive selection and recover position guidance.
+function Anchor:restore(state,controls)
     if type(state)~="table" or type(state.point)~="table" or
         not finite(state.point.x) or not finite(state.point.z) or type(state.uuid)~="string" or state.uuid=="" then return false end
+    clearPilotDrive(controls)
     self.active=true;self.point=copy(state.point);self.uuid=state.uuid
     self.braking={along=false,side=false};self.captured=nil;self.settledAt=nil
     self.state="RECOVERING";self.lastAt=nil;self.integral={x=0,z=0};self.output={x=0,z=0}

@@ -1065,7 +1065,9 @@ local function waitingAtFirst()
  assert(ap:setWaypointStop(true,1))
  sim_step(.5,0,0,90,0,0)
  ap.course.mode='TRACK';ap.state='CRUISE'
+ SIM.controls.targets.speed=6;SIM.controls.request=.5
  assert(sim_step(1,1995,2,90,0,0))
+ assert(SIM.controls.targets.speed==0 and SIM.controls.request==0,'waiting clears pilot drive')
  assert(ap.active and ap.state=='WAITING' and ap.route.waiting==true and ap.route.index==1)
  local anchor=SIM.io.positionAnchor
  assert(anchor.active and anchor.point.x==2000 and anchor.point.z==0)
