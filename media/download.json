@@ -21,11 +21,6 @@
       "path": "objects/1fe3a1d61edce84f0f227f133220f3769b4b94d9d1f888c713abacbf18df6142"
     },
     {
-      "adler32": "BAA80AFD",
-      "bytes": 1826524,
-      "path": "objects/21d298fa6d9c660d699d1f0e2dfebdc21cb0d143a3ba009dc64b39185ed296dd"
-    },
-    {
       "adler32": "98E7137D",
       "bytes": 68,
       "path": "objects/236cbbe015ae2f75a2fe26111cd18aff65c9bb2ba215c6e3a88e8961d32e5f09"
@@ -106,6 +101,11 @@
       "path": "objects/69faa5889cf7b5c532368cd9146c02c8eabf6891de4cf597627b2559b9860453"
     },
     {
+      "adler32": "D28E40E3",
+      "bytes": 1827423,
+      "path": "objects/7497433e9583e71aa472cbe80cceb246ba8a94ebd32f999f1f5fd8420e5fc097"
+    },
+    {
       "adler32": "203BE8BC",
       "bytes": 771,
       "path": "objects/77dd28743264884b1a0240875455af708e4191520cd0d3b94a7557438d5f7b1f"
@@ -161,11 +161,6 @@
       "path": "objects/ad9c220c4dd3d9cd1f1bd447640e7e1ace92ebe624ea34e8cb4885f06bbd6583"
     },
     {
-      "adler32": "BBD41EF2",
-      "bytes": 555399,
-      "path": "objects/b177fbb86edbd4cb32160f00c6ed8f29557cd33050c95d8eb626b4abff147c18"
-    },
-    {
       "adler32": "974B0B12",
       "bytes": 1836,
       "path": "objects/b2582b3d68d993541954da17fa973971d19a7f4be08ca6612318ac8484b746a5"
@@ -179,6 +174,11 @@
       "adler32": "B99C8DFE",
       "bytes": 221773,
       "path": "objects/caa82a5673867b5ea33a0cf5dd6d282ba7bcd9ca2974c501a716cb4d6ebd15ac"
+    },
+    {
+      "adler32": "F92A6838",
+      "bytes": 555613,
+      "path": "objects/d0edf83f98cfaecec94c6ffa87e6cd33b89a68ef19ed10ba636fa7b8209bdb69"
     },
     {
       "adler32": "40CFE8D4",
@@ -246,7 +246,7 @@
       "path": "web-setup.lua"
     },
     {
-      "adler32": "5DEE0058",
+      "adler32": "12BBFF93",
       "bytes": 12899,
       "path": "release.json"
     },
@@ -256,7 +256,7 @@
       "path": "startup.lua"
     }
   ],
-  "releaseId": "amaryllis-f6c38ca83502",
+  "releaseId": "amaryllis-a9c3c1902b5d",
   "schemaVersion": 1,
   "web": [
     {
