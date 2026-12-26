@@ -7,9 +7,9 @@
       "path": "/packages/chamber/bl/config.json"
     },
     {
-      "adler32": "8696A38D",
-      "bytes": 472386,
-      "object": "5ef4b315b9c8e70b74a85c68e644aca459b8c6c1718c48e4775178d00c0e6f56",
+      "adler32": "B48B369F",
+      "bytes": 473587,
+      "object": "1fe3a1d61edce84f0f227f133220f3769b4b94d9d1f888c713abacbf18df6142",
       "path": "/packages/chamber/bl/main.lua"
     },
     {
@@ -25,9 +25,9 @@
       "path": "/packages/chamber/br/config.json"
     },
     {
-      "adler32": "8696A38D",
-      "bytes": 472386,
-      "object": "5ef4b315b9c8e70b74a85c68e644aca459b8c6c1718c48e4775178d00c0e6f56",
+      "adler32": "B48B369F",
+      "bytes": 473587,
+      "object": "1fe3a1d61edce84f0f227f133220f3769b4b94d9d1f888c713abacbf18df6142",
       "path": "/packages/chamber/br/main.lua"
     },
     {
@@ -43,9 +43,9 @@
       "path": "/packages/chamber/fl/config.json"
     },
     {
-      "adler32": "8696A38D",
-      "bytes": 472386,
-      "object": "5ef4b315b9c8e70b74a85c68e644aca459b8c6c1718c48e4775178d00c0e6f56",
+      "adler32": "B48B369F",
+      "bytes": 473587,
+      "object": "1fe3a1d61edce84f0f227f133220f3769b4b94d9d1f888c713abacbf18df6142",
       "path": "/packages/chamber/fl/main.lua"
     },
     {
@@ -61,9 +61,9 @@
       "path": "/packages/chamber/fr/config.json"
     },
     {
-      "adler32": "8696A38D",
-      "bytes": 472386,
-      "object": "5ef4b315b9c8e70b74a85c68e644aca459b8c6c1718c48e4775178d00c0e6f56",
+      "adler32": "B48B369F",
+      "bytes": 473587,
+      "object": "1fe3a1d61edce84f0f227f133220f3769b4b94d9d1f888c713abacbf18df6142",
       "path": "/packages/chamber/fr/main.lua"
     },
     {
@@ -85,9 +85,9 @@
       "path": "/packages/heading/left/config.json"
     },
     {
-      "adler32": "82A7FAEC",
-      "bytes": 220572,
-      "object": "b2a50f7f1aeefc24bceff1a64f664d8e54e754d07244ac5f61fed80462789bb7",
+      "adler32": "B99C8DFE",
+      "bytes": 221773,
+      "object": "caa82a5673867b5ea33a0cf5dd6d282ba7bcd9ca2974c501a716cb4d6ebd15ac",
       "path": "/packages/heading/left/main.lua"
     },
     {
@@ -103,9 +103,9 @@
       "path": "/packages/heading/main/config.json"
     },
     {
-      "adler32": "82A7FAEC",
-      "bytes": 220572,
-      "object": "b2a50f7f1aeefc24bceff1a64f664d8e54e754d07244ac5f61fed80462789bb7",
+      "adler32": "B99C8DFE",
+      "bytes": 221773,
+      "object": "caa82a5673867b5ea33a0cf5dd6d282ba7bcd9ca2974c501a716cb4d6ebd15ac",
       "path": "/packages/heading/main/main.lua"
     },
     {
@@ -121,9 +121,9 @@
       "path": "/packages/heading/right/config.json"
     },
     {
-      "adler32": "82A7FAEC",
-      "bytes": 220572,
-      "object": "b2a50f7f1aeefc24bceff1a64f664d8e54e754d07244ac5f61fed80462789bb7",
+      "adler32": "B99C8DFE",
+      "bytes": 221773,
+      "object": "caa82a5673867b5ea33a0cf5dd6d282ba7bcd9ca2974c501a716cb4d6ebd15ac",
       "path": "/packages/heading/right/main.lua"
     },
     {
@@ -139,9 +139,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "1B729008",
-      "bytes": 298461,
-      "object": "07cb2a17acb0bcefdf99baae88cf3bccdc7c0cb02d9d707365c217c99ea8f6e0",
+      "adler32": "B8AB0B1F",
+      "bytes": 300465,
+      "object": "51e0015edb094f2495bc59dee22640fb667a77cde6edebf9676fbcb2ce0d4e5a",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -157,9 +157,9 @@
       "path": "/packages/primary/left/config.json"
     },
     {
-      "adler32": "1243AF82",
-      "bytes": 210801,
-      "object": "347647a4865f9678f79da90c8e64c65acf5be4527f89af42b81e903351de38d8",
+      "adler32": "D9374294",
+      "bytes": 212002,
+      "object": "2ea3696aba4e85a4336fbe45cf808ed55f10849378fd4a13ce60ef1cba33559f",
       "path": "/packages/primary/left/main.lua"
     },
     {
@@ -175,9 +175,9 @@
       "path": "/packages/primary/right/config.json"
     },
     {
-      "adler32": "1243AF82",
-      "bytes": 210801,
-      "object": "347647a4865f9678f79da90c8e64c65acf5be4527f89af42b81e903351de38d8",
+      "adler32": "D9374294",
+      "bytes": 212002,
+      "object": "2ea3696aba4e85a4336fbe45cf808ed55f10849378fd4a13ce60ef1cba33559f",
       "path": "/packages/primary/right/main.lua"
     },
     {
@@ -193,9 +193,9 @@
       "path": "/packages/thrust/lb/config.json"
     },
     {
-      "adler32": "5586B7E4",
-      "bytes": 260031,
-      "object": "2dc97310e2c7c3512cffc77f3f024cad2da76ce565a65d5a0bffcd770040ecbd",
+      "adler32": "9FFC4AF6",
+      "bytes": 261232,
+      "object": "5f3c23d1e9c37ff5f1cb1f31c4f1c3bf753ed8ce8943106ee6bbb745203ab05e",
       "path": "/packages/thrust/lb/main.lua"
     },
     {
@@ -211,9 +211,9 @@
       "path": "/packages/thrust/ls/config.json"
     },
     {
-      "adler32": "5586B7E4",
-      "bytes": 260031,
-      "object": "2dc97310e2c7c3512cffc77f3f024cad2da76ce565a65d5a0bffcd770040ecbd",
+      "adler32": "9FFC4AF6",
+      "bytes": 261232,
+      "object": "5f3c23d1e9c37ff5f1cb1f31c4f1c3bf753ed8ce8943106ee6bbb745203ab05e",
       "path": "/packages/thrust/ls/main.lua"
     },
     {
@@ -229,9 +229,9 @@
       "path": "/packages/thrust/rb/config.json"
     },
     {
-      "adler32": "5586B7E4",
-      "bytes": 260031,
-      "object": "2dc97310e2c7c3512cffc77f3f024cad2da76ce565a65d5a0bffcd770040ecbd",
+      "adler32": "9FFC4AF6",
+      "bytes": 261232,
+      "object": "5f3c23d1e9c37ff5f1cb1f31c4f1c3bf753ed8ce8943106ee6bbb745203ab05e",
       "path": "/packages/thrust/rb/main.lua"
     },
     {
@@ -247,9 +247,9 @@
       "path": "/packages/thrust/rs/config.json"
     },
     {
-      "adler32": "5586B7E4",
-      "bytes": 260031,
-      "object": "2dc97310e2c7c3512cffc77f3f024cad2da76ce565a65d5a0bffcd770040ecbd",
+      "adler32": "9FFC4AF6",
+      "bytes": 261232,
+      "object": "5f3c23d1e9c37ff5f1cb1f31c4f1c3bf753ed8ce8943106ee6bbb745203ab05e",
       "path": "/packages/thrust/rs/main.lua"
     },
     {
@@ -259,7 +259,7 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "62aa6bc02594a06eed070d8fe502a32178aa716fc382fd55f37495ecf701dc45",
+  "libraryId": "01ffedbf5c87e24cba6939725e97ebe5d3a7c8c6c87149a6536d9dc7ce6139ed",
   "roles": {
     "chamber_bl": {
       "packageId": "amaryllis.chamber.bl",
