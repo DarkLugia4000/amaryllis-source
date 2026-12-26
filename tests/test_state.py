@@ -383,6 +383,18 @@ record.remotes[result.pairID].managementAllowed=true
 assert(Modules.Storage.writeJson('/avionics/data/remotes.json',record))
 FILES['/avionics/remote_client.lua']='return 3'
 result=Modules.Remote.install(Modules.Remote.inspect('drive'))
+local boot=FILES["/disk/startup.lua"]
+local invoked={}
+local env={fs={combine=fs.combine,exists=function(path)return path=="/startup.lua" end},
+ shell={run=function(path) invoked[#invoked+1]=path end}}
+for _,path in ipairs({"startup.lua","disk/startup.lua","disk2/startup.lua","disk3/startup.lua"}) do
+ env.shell.getRunningProgram=function()return path end
+ assert(load(boot,"startup","t",env))()
+end
+assert(table.concat(invoked,",")=="/remote/start.lua,/startup.lua,/startup.lua,/startup.lua")
+FILES["/disk/startup.lua"]='-- AMARYLLIS REMOTE STARTUP\nshell.run("/remote/start.lua")\n'
+result=Modules.Remote.install(Modules.Remote.inspect("drive"))
+assert(FILES["/disk/startup.lua"]==boot)
 local before=textutils.unserializeJSON(cfg)
 local after=textutils.unserializeJSON(FILES['/disk/amaryllis-remote.json'])
 assert(after.pairID==before.pairID and after.token==before.token and after.coreID==before.coreID)

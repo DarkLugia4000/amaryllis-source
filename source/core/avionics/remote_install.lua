@@ -144,7 +144,16 @@ local function checksum(data)
     for i=1,#data do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
     return string.format("%08x",b*65536+a)
 end
-local STARTUP="-- AMARYLLIS REMOTE STARTUP\nshell.run(\"/remote/start.lua\")\n"
+local OLD_STARTUP="-- AMARYLLIS REMOTE STARTUP\nshell.run(\"/remote/start.lua\")\n"
+-- CraftOS prefers disk startup over host startup. A docked pocket must
+-- dispatch the host's own entry without changing its per-world settings.
+local STARTUP=[=[-- AMARYLLIS REMOTE STARTUP
+if fs.combine("/",shell.getRunningProgram())==fs.combine("/","startup.lua") then
+    shell.run("/remote/start.lua")
+elseif fs.exists("/startup.lua") then
+    shell.run("/startup.lua")
+end
+]=]
 local LAUNCHER=[=[-- Stable launcher: a failed update retains the previous active application.
 local h=assert(fs.open("/remote/active.json","r"),"Remote installation is incomplete")
 local active=textutils.unserializeJSON(h.readAll());h.close()
@@ -232,7 +241,7 @@ function Remote.install(review)
         local function put(path,data)
             docked();atomic(fs.combine(current.mount,(path:gsub("^/",""))),data);docked()
         end
-        if current.startup and current.startup~=STARTUP then
+        if current.startup and current.startup~=STARTUP and current.startup~=OLD_STARTUP then
             local backup=fs.combine(current.mount,(BACKUP:gsub("^/","")))
             assert(not fs.exists(backup) or read(backup)==current.startup,
                 "Original startup backup already exists; inspect it before replacing another startup")

@@ -76,6 +76,12 @@ class PresentationTests(unittest.TestCase):
         self.assertNotIn(b'require("avionics.panel_console")', package)
         self.assertEqual(core.count(b'require("avionics.panel_console")'), 2)
 
+    def test_core_host_boots_panel_directly_and_keeps_tabs_inside(self):
+        panel = self.files["/avionics/panel_console.lua"].decode()
+        self.assertIn('launchProcess(true,{shell=panelShell,multishell=multishell},"/startup.lua","panel")', panel)
+        self.assertIn('return multishell.launch({shell=shell,multishell=multishell},"/rom/programs/shell.lua",program,...)', panel)
+        self.assertNotIn('"/rom/programs/shell.lua", "/startup.lua", "panel"', panel)
+
     def test_unsupported_remote_callback_rejected(self):
         console = self.files["/packages/common/console.lua"].replace(b"        return {lines=result}\n", b"        return result\n")
         with self.assertRaisesRegex(Rejected, "remote status callback"):

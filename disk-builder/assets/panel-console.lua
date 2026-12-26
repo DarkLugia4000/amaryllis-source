@@ -653,7 +653,18 @@ function multishell.amaryllisServices()
 end
 -- Begin
 ]=])
-    replace('}, "/rom/programs/shell.lua")','}, "/rom/programs/shell.lua", "/startup.lua", "panel")')
+    -- Boot the physical startup alias directly. Bind tabs to this host rather
+    -- than inheriting the outer shell's multishell or its bundle redirects.
+    replace([=[launchProcess(true, {
+    ["shell"] = shell,
+    ["multishell"] = multishell,
+}, "/rom/programs/shell.lua")]=],[=[local panelShell={}
+for k,v in pairs(shell) do panelShell[k]=v end
+function panelShell.openTab(program,...)
+    return multishell.launch({shell=shell,multishell=multishell},"/rom/programs/shell.lua",program,...)
+end
+function panelShell.switchTab(id) return multishell.setFocus(id) end
+launchProcess(true,{shell=panelShell,multishell=multishell},"/startup.lua","panel")]=])
     replace('    local sEvent = tEventData[1]\n',[=[    local sEvent = tEventData[1]
     if sEvent=="key" and tEventData[2]==keys.f2 then
         local recovery
