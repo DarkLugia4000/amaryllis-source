@@ -139,9 +139,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "B8AB0B1F",
-      "bytes": 300465,
-      "object": "51e0015edb094f2495bc59dee22640fb667a77cde6edebf9676fbcb2ce0d4e5a",
+      "adler32": "57DF4199",
+      "bytes": 300637,
+      "object": "af3cce884f3b64bc237257546ed8c4d7b8f9ddfede02d4487510c59ae061ba9e",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -259,7 +259,7 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "01ffedbf5c87e24cba6939725e97ebe5d3a7c8c6c87149a6536d9dc7ce6139ed",
+  "libraryId": "9a5acfb179ddd0095be56a265e4aa3ff782c238d50f900d4ce9a2b71e841a5cb",
   "roles": {
     "chamber_bl": {
       "packageId": "amaryllis.chamber.bl",
