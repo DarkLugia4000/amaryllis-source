@@ -567,6 +567,8 @@ SUMMARIES.update({'App:activate': 'Handle the selected remote page entry or oper
  'Recorder:record': 'Append the current systems-run snapshot to the flight recording.',
  'Remote.inspect': 'Inspect the docked computer and its compatible remote installation.',
  'Remote.install': 'Provision the docked remote program and its pairing configuration.',
+ '/avionics/remote_install.lua#grants': 'Resolve saved pocket permissions or the legacy all-access flag.',
+ 'Remote.rename': 'Verify the docked pairing and rename its pocket and registry entry.',
  'Remote.opsMenu': 'Review and change saved pocket access grants in the fallback text console.',
  'Remote.accessList': 'Read paired pocket identities and saved grants for the Core access list.',
  'Remote.run': 'Run the remote provisioning and pairing-management interface.',

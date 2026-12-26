@@ -73,16 +73,22 @@ local function registry()
 end
 -- Summary: Atomically persist the paired-remote registry.
 local function save(value) assert(Storage.writeJson(REGISTRY,value)) end
+local function grants(item)
+    local g=item.grants
+    if type(g)~="table" then return item.controlAllowed and "NCF" or "" end
+    return (g.navigation==true and "N" or "")..(g.core==true and "C" or "")..(g.flight==true and "F" or "")
+end
 local function permissions(value)
     local result={}
-    for pair,item in pairs(value.remotes) do result[pair]=item.controlAllowed==true end
+    for pair,item in pairs(value.remotes) do result[pair]=item.grants and grants(item) or item.controlAllowed==true end
     os.__amaryllisRemotePermissions=result
+    os.__amaryllisRemoteRegistry=value.remotes
 end
 -- Summary: Derive the identity and current grant shown in access reviews.
 local function accessEntry(pair,item)
     local label=clean(item.label):sub(1,32)
     return {pair=pair,id=item.remoteID,label=label~="" and label or "Unnamed pocket",
-        allowed=item.controlAllowed==true}
+        allowed=grants(item)~="",rights=grants(item)}
 end
 
 -- Summary: Read paired pocket identities and saved grants for the Core access list.
@@ -107,17 +113,26 @@ function Remote.setAccess(pair,allowed,review)
     local current=accessEntry(pair,item)
     if review then
         assert(review.pair==pair and review.id==current.id and review.label==current.label and
-            review.allowed==current.allowed,"Remote changed. Open its access review again.")
+            review.allowed==current.allowed and review.rights==current.rights,"Remote changed. Open its access review again.")
     end
-    local changed=current.allowed~=(allowed==true)
-    item.controlAllowed=allowed==true
+    if allowed=="delete" then
+        assert(review,"Review required")
+        value.remotes[pair]=nil
+    else
+        assert(type(allowed)=="boolean" or type(allowed)=="table","Invalid permissions")
+        item.grants=type(allowed)=="table" and {navigation=allowed.navigation==true,
+            core=allowed.core==true,flight=allowed.flight==true} or nil
+        item.controlAllowed=allowed==true
+    end
+    local rights=value.remotes[pair] and grants(item) or ""
+    local changed=current.rights~=rights or allowed=="delete"
     os.__amaryllisRemoteInstallLock=true
     local ok,issue=pcall(save,value)
     os.__amaryllisRemoteInstallLock=nil
     assert(ok,issue)
     permissions(value)
     local bridge=os.__amaryllisRemoteAP
-    if changed and bridge and bridge.accessChanged then bridge.accessChanged(pair,allowed==true) end
+    if changed and bridge and bridge.accessChanged then bridge.accessChanged(pair,rights:find("N",1,true)~=nil) end
     os.queueEvent("amaryllis_remotes_changed")
 end
 local function randomToken()
@@ -186,7 +201,7 @@ function Remote.install(review)
     assert(free=="unlimited" or (type(free)=="number" and free>#app*2+#(current.startup or "")+16384),
         "Insufficient free space on the docked computer")
     local records=registry();local pairID=current.config and current.config.pairID
-    if pairID then
+    if pairID and records.remotes[pairID] then
         local prior=records.remotes[pairID]
         assert(prior and prior.token==current.config.token,"Pairing is absent from this core; repair the registry before updating")
     else
@@ -195,7 +210,7 @@ function Remote.install(review)
         repeat pairID=string.format("remote-%08x-%08x",math.random(0,2147483647),math.random(0,2147483647)) until not records.remotes[pairID]
     end
     local version=BUILD.."-"..checksum(app)
-    local token=current.config and current.config.token or randomToken()
+    local token=records.remotes[pairID] and records.remotes[pairID].token or randomToken()
     local sentinel=fs.combine(current.mount,"remote/installing.json")
     local nonce=randomToken()
     local originalRegistry=registry()
@@ -323,15 +338,20 @@ function Remote.opsMenu()
             local index=tonumber(answer)
             local selected=index and entries[index]
             if selected then
-                local allowing=not selected.allowed
-                local word=allowing and "ALLOW" or "REVOKE"
-                display("CONFIRM REMOTE ACCESS",
-                    {"Remote #"..tostring(selected.id or "unbound"),
-                    selected.label,"AP / Anchor / Altitude / Systems / Core Update.",
-                    "Type "..word.." to confirm, or Enter to cancel."})
-                if _G.read()==word then
-                    local ok,why=pcall(Remote.setAccess,selected.pair,allowing,selected)
-                    if not ok then display("ACCESS CHANGE FAILED",{clean(why),"Press any key."});os.pullEvent("key") end
+                display("REMOTE ACCESS",{selected.label,"Current: "..selected.rights,
+                    "N Navigation / C Core Management / F Flight Systems",
+                    "Enter letters to grant, NONE to revoke all,",
+                    "DELETE to deregister, or Enter to cancel."})
+                local choice=_G.read():upper()
+                if choice=="DELETE" or choice=="NONE" or choice:match("^[NCF]+$") then
+                    local deleting=choice=="DELETE"
+                    display("CONFIRM REMOTE ACCESS",{selected.label,"Type "..choice.." again to confirm."})
+                    if _G.read():upper()==choice then
+                        local grant=deleting and "delete" or {navigation=choice~="NONE" and choice:find("N")~=nil,
+                            core=choice:find("C")~=nil,flight=choice:find("F")~=nil}
+                        local ok,why=pcall(Remote.setAccess,selected.pair,grant,selected)
+                        if not ok then display("ACCESS CHANGE FAILED",{clean(why),"Press any key."});os.pullEvent("key") end
+                    end
                 end
             end
         end
@@ -361,7 +381,7 @@ function Remote.serve(status,flightRequest)
         elseif event=="rednet_message" and protocol==PROTOCOL and integer(sender) and type(p)=="table" and
             p.v==1 and type(p.pairID)=="string" and #p.pairID<80 and type(p.requestID)=="string" and #p.requestID<=100 and
             type(p.sentAt)=="number" and math.abs(os.epoch("utc")-p.sentAt)<15000 and not os.__amaryllisRemoteInstallLock then
-            local item=records.remotes[p.pairID]
+            local item=os.__amaryllisRemoteRegistry[p.pairID]
             if item and type(item.token)=="string" and p.token==item.token and (item.remoteID==nil or item.remoteID==sender) then
                 local reply={v=1,requestID=p.requestID,boot=boot,coreID=os.getComputerID(),ok=false}
                 local allowed=true
@@ -401,4 +421,37 @@ function Remote.serve(status,flightRequest)
 end
 
 Remote.protocol=PROTOCOL
+-- Summary: Verify the reviewed pocket in a drive before changing its label and registry entry.
+function Remote.rename(review,name)
+    assert(not os.__amaryllisRemoteInstallLock,"Remote operation busy")
+    name=clean(name):match("^%s*(.-)%s*$")
+    assert(#name>0 and #name<=32,"Enter 1-32 characters")
+    local value=registry()
+    local item=assert(value.remotes[review.pair],"Pairing removed")
+    local current=accessEntry(review.pair,item)
+    assert(current.id==review.id and current.label==review.label,"Remote changed; reopen")
+    for _,side in ipairs(Remote.drives()) do
+        local ok,dock=pcall(Remote.inspect,side)
+        if ok and dock.config and dock.config.pairID==review.pair and dock.config.token==item.token then
+            local drive=assert(peripheral.wrap(side),"Drive disconnected")
+            assert("/"..(drive.getMountPath() or ""):gsub("^/+","")==dock.mount,"Dock changed")
+            local old=drive.getDiskLabel()
+            os.__amaryllisRemoteInstallLock=true
+            local saved,why=pcall(function()
+                drive.setDiskLabel(name)
+                item.label=name
+                save(value)
+            end)
+            os.__amaryllisRemoteInstallLock=nil
+            if not saved then
+                local valid,again=pcall(Remote.inspect,side)
+                if valid and again.config and again.config.token==item.token then pcall(drive.setDiskLabel,old) end
+                error(why)
+            end
+            os.queueEvent("amaryllis_remotes_changed")
+            return
+        end
+    end
+    error("Dock this pocket first")
+end
 return Remote

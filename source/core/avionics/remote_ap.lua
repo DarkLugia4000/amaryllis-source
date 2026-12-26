@@ -20,7 +20,15 @@ function Ops.new(io,flight,deps)
     deps=deps or {}
     return setmetatable({io=io,flight=flight,pilotRevision=0,queue={},results={},order={},
         epoch=deps.epoch or function() return os.epoch("utc") end,
-        permission=deps.permission or function(pair) return (os.__amaryllisRemotePermissions or {})[pair]==true end},
+        permission=deps.permission or function(pair,action)
+            local grant=(os.__amaryllisRemotePermissions or {})[pair]
+            if grant==true then return true end
+            if type(grant)~="string" then return false end
+            if not action then return grant~="" end
+            local category=(action=="update_check" or action=="update_install") and "C" or
+                (action=="manage_start" or action=="manage_pause" or action=="manage_resume" or action=="manage_stop") and "F" or "N"
+            return grant:find(category,1,true)~=nil
+        end},
         {__index=Ops})
 end
 function Ops:alive()
@@ -209,6 +217,8 @@ function Ops:status(pair)
         displayState=ap and type(ap.displayState)=="function" and ap:displayState(self.io) or nil,
         apReason=ap and ap.reason,destination=entry and copy(entry) or nil,
         distance=ap and ap.distance,altitude=fresh and v.altitude or nil,speed=fresh and v.forwardSpeed or nil,
+        navAllowed=self.permission(pair,"manage_altitude"),flightAllowed=self.permission(pair,"manage_start"),
+        coreAllowed=self.permission(pair,"update_check"),
         selectedAltitude=self.flight.controls and self.flight.controls.targets.altitude,
         altitudeMode=mode,altitudeBlock=blocked,
         minimumY=self.flight.config and self.flight.config.minimum_world_y,
@@ -236,7 +246,7 @@ function Ops:request(sender,pair,p)
     local why
     if p.coreSession~=self.io.session then why="CORE SESSION CHANGED; REVIEW REQUEST AGAIN"
     elseif not self:alive() then why="CORE SUPERVISOR UNAVAILABLE"
-    elseif not self.permission(pair) then why="REMOTE ACCESS REQUIRED ON CORE"
+    elseif not self.permission(pair,p.action) then why="REMOTE ACCESS REQUIRED ON CORE"
     elseif revision~=self.pilotRevision then why="ONBOARD AUTHORITY CHANGED; REVIEW REQUEST AGAIN"
     elseif not finite(p.sentAt) or p.sentAt>self.epoch()+1000 or self.epoch()-p.sentAt>6000 then why="REMOTE COMMAND EXPIRED"
     elseif #self.queue>=8 then why="REMOTE REQUEST QUEUE FULL" end
@@ -304,7 +314,7 @@ function Ops:workUpdate(worker)
     if not item or item.running then return end
     item.running=true
     local function authorized()
-        return self:alive() and self.permission(item.pair) and item.pilotRevision==self.pilotRevision
+        return self:alive() and self.permission(item.pair,item.packet.action) and item.pilotRevision==self.pilotRevision
     end
     local function report(phase)
         self.updateStatus.phase=phase
@@ -321,7 +331,7 @@ function Ops:execute(item,now)
     if not self:alive() then return false,"CORE SUPERVISOR UNAVAILABLE" end
     if self.epoch()-p.sentAt>6000 then return false,"REMOTE COMMAND EXPIRED BEFORE EXECUTION" end
     if item.pilotRevision~=self.pilotRevision then return false,"ONBOARD COMMAND TAKES PRIORITY" end
-    if not self.permission(item.pair) then return false,"REMOTE ACCESS REVOKED" end
+    if not self.permission(item.pair,item.packet.action) then return false,"REMOTE ACCESS REVOKED" end
     if MANAGEMENT[p.action] then return self:manage(item,now) end
     local ap=f:ensureAutopilot(io)
     if p.action=="ap_cancel" then
@@ -368,7 +378,7 @@ function Ops:step(now)
         if fresh then for _,name in ipairs(INPUTS) do if self.io.inputs.raw[name]~=0 then moving=true;break end end end
         if moving then
             self:invalidate("PILOT INPUT OVERRIDE")
-        elseif not self.permission(ap.remoteOwner) then
+        elseif not self.permission(ap.remoteOwner,"manage_altitude") then
             self:invalidate("REMOTE ACCESS REVOKED")
         end
     end

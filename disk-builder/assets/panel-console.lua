@@ -456,10 +456,22 @@ function Panel:frame(context,width,height)
         local review=self.remoteReview
         pair(5,"Computer",review.id and "#"..review.id or "UNBOUND")
         pair(6,"Pocket",review.label)
-        pair(8,"Current access",review.allowed and "ALLOWED" or "DENIED")
-        put(2,10,"AP / Anchor / Altitude / Systems")
-        put(2,11,"Core Update")
-        button(2,height-2,half,1,review.allowed and "Revoke access" or "Allow access","remoteConfirm")
+        if self.renameText then
+            put(2,8,"Dock this pocket and type a new name.")
+            put(2,10,self.renameText.."_","0","f",width-3)
+            if self.renameError then put(2,12,self.renameError,"e","7",width-3) end
+        elseif self.removing then
+            put(2,8,"Delete pairing and block all access?","e")
+            put(2,10,"Requires pairing again to reconnect.")
+        else
+            for i,name in ipairs({"Navigation (AP / Altitude / Anchor)","Core Management","Flight Systems"}) do
+                local key=({"navigation","core","flight"})[i]
+                button(2,6+i*2,width-3,1,(self.grants[key] and "[X] " or "[ ] ")..name,"grant:"..key)
+            end
+            button(2,height-4,half,1,"Rename docked","remoteRename")
+            button(right,height-4,half,1,"Deregister remote","remoteRemove")
+        end
+        button(2,height-2,half,1,self.renameText and "Rename" or self.removing and "Delete pairing" or self.edited and "Save" or review.allowed and "Revoke access" or "Allow access","remoteConfirm")
         button(right,height-2,half,1,"Cancel","back")
     elseif self.page=="gasMix" then
         -- Fix gas mix lag: core restarts each chamber's trim probe link (maintenance_probe_cycle).
@@ -531,12 +543,30 @@ function Panel:action(action)
         local entry=self.remoteEntries[action:sub(8)]
         if entry then
             self.remoteReview=entry
+            self.removing=false;self.edited=false;self.renameText=nil;self.renameError=nil
+            local rights=entry.rights or (entry.allowed and "NCF" or "")
+            self.grants={navigation=rights:find("N")~=nil,core=rights:find("C")~=nil,flight=rights:find("F")~=nil}
             self:choose("remoteReview")
         end
+    elseif self.page=="remoteReview" and action=="remoteRename" then
+        self.renameText="";self.previous={}
+    elseif self.page=="remoteReview" and action=="remoteRemove" then
+        self.removing=true;self.previous={}
+    elseif self.page=="remoteReview" and not self.removing and action:sub(1,6)=="grant:" then
+        local key=action:sub(7)
+        self.grants[key]=not self.grants[key];self.edited=true;self.previous={}
     elseif action=="remoteConfirm" and self.page=="remoteReview" and self.remoteReview then
         local review=self.remoteReview
         local remote=self.deps.remote or require("avionics.remote_install")
-        local ok,issue=pcall(remote.setAccess,review.pair,not review.allowed,review)
+        if self.renameText then
+            local ok,issue=pcall(remote.rename,review,self.renameText)
+            if ok then
+                review.label=self.renameText:match("^%s*(.-)%s*$")
+                self.renameText=nil;self.renameError=nil
+            else self.renameError=clean(issue):gsub("^.-:%d+: ","",1) end
+            self.previous={};return
+        end
+        local ok,issue=pcall(remote.setAccess,review.pair,self.removing and "delete" or self.edited and self.grants or not review.allowed,review)
         self:choose("remoteAccess")
         if not ok then self.remoteIssue="Access change failed: "..clean(issue):gsub("^.-:%d+: ","",1) end
     elseif action=="gasmix:ask"then self.gasMixConfirm=true;self.previous={}
@@ -549,6 +579,12 @@ function Panel:action(action)
 end
 -- Summary: Interpret panel keyboard/mouse input against the displayed action regions.
 function Panel:input(event,a,b,c)
+    if self.page=="remoteReview" and self.renameText then
+        if event=="char" or event=="paste" then
+            self.renameText=(self.renameText..a:gsub("%c","")):sub(1,32);return
+        elseif event=="key" and a==keys.backspace then self.renameText=self.renameText:sub(1,-2);return
+        elseif event=="key" and a==keys.enter then self:action("remoteConfirm");return end
+    end
     if event=="mouse_click"and a==1 then for _,link in ipairs(self.links)do if b>=link.x and b<link.x+link.w and c>=link.y and c<link.y+link.h then self:action(link.action);return true end end
     elseif event=="key"then
         if a==keys.backspace or a==keys.escape then self:back()
@@ -717,7 +753,7 @@ function Panel.start(console,openTab,reportError)
             while true do
                 local e,a,b,c=os.pullEventRaw()
                 if e=="timer"and a==timer then timer=os.startTimer(1);app:draw(context(),term)
-                elseif e=="mouse_click"or e=="mouse_scroll"or e=="key"or e=="term_resize"or e=="terminate"or e=="amaryllis_tool_return"or e=="amaryllis_recovery_shell" then
+                elseif e=="char"or e=="paste"or e=="mouse_click"or e=="mouse_scroll"or e=="key"or e=="term_resize"or e=="terminate"or e=="amaryllis_tool_return"or e=="amaryllis_recovery_shell" then
                     app:input(e,a,b,c);app:draw(context(),term)
                 end
             end

@@ -460,6 +460,17 @@ Modules.Remote.setAccess('apOnly',true)
 local saved=Modules.Storage.readJson(path).remotes
 assert(saved.apOnly.controlAllowed and not saved.full.controlAllowed)
 assert(saved.apOnly.flightAllowed==nil and saved.apOnly.managementAllowed==nil)
+Modules.Remote.setAccess("apOnly",{navigation=true,core=false,flight=true})
+assert(os.__amaryllisRemotePermissions.apOnly=="NF")
+local refreshed=Modules.Remote.accessList()
+for _,entry in ipairs(refreshed) do
+ if entry.pair=="apOnly" then
+  assert(entry.rights=="NF")
+  Modules.Remote.setAccess(entry.pair,"delete",entry)
+ end
+end
+assert(not Modules.Storage.readJson(path).remotes.apOnly and not os.__amaryllisRemotePermissions.apOnly)
+assert(not os.__amaryllisRemoteRegistry.apOnly and not pcall(Modules.Remote.setAccess,"apOnly",true))
 rednet=previousRednet
 """,
 'remote_media_change_stops_before_activation': r"""
@@ -817,6 +828,17 @@ io.vessel.positionUnavailable=true
 assert(ops:status("pocket").x==nil and ops:status("pocket").z==nil)
 assert(request("manage_start","start").status=="REJECTED")
 assert(request("ap_cancel","no_ap").status=="REJECTED")
+local saved=os.__amaryllisRemotePermissions
+os.__amaryllisRemotePermissions={pocket="N"}
+local scoped=Ops.new(io,f)
+assert(scoped.permission("pocket","ap_cancel") and scoped.permission("pocket","manage_anchor"))
+assert(not scoped.permission("pocket","manage_stop") and not scoped.permission("pocket","update_install"))
+os.__amaryllisRemotePermissions.pocket="CF"
+assert(not scoped.permission("pocket","manage_altitude") and scoped.permission("pocket","manage_pause"))
+assert(scoped.permission("pocket","update_check"))
+os.__amaryllisRemotePermissions.pocket=nil
+assert(not scoped.permission("pocket","update_install") and not scoped.permission("pocket"))
+os.__amaryllisRemotePermissions=saved
 grant=true
 assert(ops:status("pocket").access and ops:status("pocket").permitted and ops:status("pocket").management)
 assert(request("ap_cancel","granted_ap").status=="PENDING")

@@ -355,6 +355,11 @@ function App:drawPocket()
         local issues,indicator=self:currentIssues(self.page~="issues")
         local busy=self.command~=nil
         local canCommand=online and n.access and not busy
+        if self.page=="systems" then canCommand=canCommand and n.flightAllowed~=false
+        elseif self.page=="core" then canCommand=canCommand and n.coreAllowed~=false
+        elseif self.page=="ap" or self.page=="route" or self.page=="destination" or self.page=="altitude" then
+            canCommand=canCommand and n.navAllowed~=false
+        end
         local phase=n.systems or "--"
         local update=n.update or {}
         local core=n.core or {}
@@ -418,6 +423,7 @@ function App:drawPocket()
                     half(9,"TARGET X",statusValue(n.destination.x,true))
                     half(10,"TARGET Z",statusValue(n.destination.z,true))
                 end
+                half(11,"TARGET Y",statusValue(n.selectedAltitude),"yellow")
                 button(12,"DISENGAGE AP","cancel-route","red",canCommand and n.owned)
             else
                 if online and not n.access then line(8,"REMOTE ACCESS REQUIRED","yellow") end
@@ -452,6 +458,10 @@ function App:drawPocket()
         elseif self.page=="review" and self.review then
             local review=self.review
             local action=review.action
+            if action=="update_check" or action=="update_install" then canCommand=canCommand and n.coreAllowed~=false
+            elseif action=="manage_start" or action=="manage_pause" or action=="manage_resume" or action=="manage_stop" then
+                canCommand=canCommand and n.flightAllowed~=false
+            else canCommand=canCommand and n.navAllowed~=false end
             local management=MANAGEMENT[action]
             local fields=review.fields or {}
             local label,tone="CONFIRM","cyan"
