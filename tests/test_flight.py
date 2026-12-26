@@ -1128,6 +1128,37 @@ recorder:capture(snapshot,io,12.5,flight)
 assert(guidance(recorder.queue[6]):match(',2,1,1,SETTER_COMPLETED,12000,8,60,10000,12100,60'..string.rep(',',10)..'\\n$'))
 """)
 
+    def test_anchor_clears_manual_acceleration_and_retained_speed(self):
+        self.runtime().execute(r"""
+local _,io,c,thrust=fixture()
+io.autopilot=nil
+local anchor=require('avionics.anchor').new(io.config)
+io.positionAnchor=anchor
+c.modes.throttle='MANUAL'
+c.request=.75
+thrust.accelerationLoop.zeroAccelerationSpeed=8
+thrust.accelerationLoop.integral.left=.4
+thrust.manualAcceleration.targetAcceleration=.12
+assert(not anchor:engage(io,10,{x=1},c))
+assert(c.request==.75 and thrust.accelerationLoop.zeroAccelerationSpeed==8)
+assert(anchor:engage(io,10,nil,c))
+assert(c.request==0 and thrust.manualAcceleration.targetAcceleration==0)
+assert(thrust.accelerationLoop.integral.left==0 and not thrust.accelerationLoop.zeroAccelerationSpeed)
+local saved=anchor:checkpoint()
+anchor:cancel(c,'RELEASED')
+assert(c.requireNeutral and c.modes.throttle=='MANUAL')
+for _,at in ipairs({11,11.2,11.4}) do
+    sample(io,at,0,0,90,3,0)
+    thrust:manualAccelerationDriveRequest(io,at,c)
+end
+assert(thrust.manualAcceleration.targetAcceleration==0 and thrust.manualAcceleration.holdingSpeed==0,
+       'neutral must not recapture drift velocity after anchor release')
+c.request=-.6
+thrust.manualAcceleration.targetAcceleration=-.1
+assert(anchor:restore(saved,c,thrust))
+assert(c.request==0 and thrust.manualAcceleration.targetAcceleration==0)
+""")
+
     def test_manual_neutral_turn_pause_uses_measured_yaw(self):
         self.runtime().execute(r"""
 local _,io,controls,thrust=fixture()
@@ -2711,22 +2742,25 @@ for id,q in ipairs({"FL","FR","BL","BR"}) do
     run.boots[q]=q;run.currentTargets[q]={steam=100}
 end
 assert(f:requestSystemsPause(io,10))
-local function step(now)
+local function step(now,spread)
     io.vessel.at=now
-    f.leveling.trimStatus={levelIndicated=true}
+    f.leveling.trimStatus={levelIndicated=not spread or spread<=.5,levelSpreadBlocks=spread,levelToleranceBlocks=.5}
     f.leveling.levelRates={at=now,pitch=0,roll=0}
     return f:updateSystemsPause(io,now)
 end
+assert(not step(8.8) and f.systemsPauseJob.reason=="WAITING FOR TRIM TELEMETRY")
+assert(not step(9,1.001) and f.systemsPauseJob.reason=="LEVEL SPREAD 1.001 B / MAX 1.000 B")
+assert(not step(9.2,.675) and f.systemsPauseJob.reason=="CONFIRMING STEADY HOVER")
 io.vessel.verticalSpeed=0.1
-assert(not step(9.5) and f.systemsPauseJob.reason=="WAITING FOR VERTICAL SPEED")
+assert(not step(9.5,1) and f.systemsPauseJob.reason=="WAITING FOR VERTICAL SPEED")
 io.vessel.verticalSpeed=0
 assert(f.systemsPauseJob.deadline==130)
 f.systemsPauseJob.deadline=10
 assert(not step(10) and not f.systemsPauseJob and f.systems.run==run)
 assert(f.systemsPauseTimeout.reason=="PAUSE TIMED OUT: WAITING FOR VERTICAL SPEED")
 assert(f:requestSystemsPause(io,10) and not f.systemsPauseTimeout)
-assert(not step(10) and f.systemsPauseJob.reason=="CONFIRMING STEADY HOVER")
-assert(step(11) and not saved and f.systems.run==run)
+assert(not step(10,1) and f.systemsPauseJob.reason=="CONFIRMING STEADY HOVER")
+assert(step(11,1) and not saved and f.systems.run==run)
 assert(f.systemsPauseJob.reason=="VERIFYING RETAINED LIFT")
 for _,q in ipairs({"FL","FR","BL"}) do io.nodes[q].statusSeq=2 end
 assert(step(12) and not saved)

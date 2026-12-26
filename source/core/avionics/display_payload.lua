@@ -36,10 +36,11 @@ function Payload.heading(state)
     local settings=type(state.settings)=="table" and state.settings.thrust or nil
     result.propulsion=pick(thrust,{"mode"})
     local request=pick(thrust.request,{"manualAcceleration","directRpm"})
-    result.propulsion.manualAcceleration=request.manualAcceleration
+    -- Pilot selectors stay at zero while the anchor owns the drives. Engine readbacks
+    -- continue to report the actual braking and position corrections.
+    local anchored=type(state.anchorControl)=="table" and state.anchorControl.active==true
+    result.propulsion.manualAcceleration=anchored and 0 or request.manualAcceleration
     if type(settings)=="table" and (settings.directRpmVerified==true or settings.directRpmCalibrationAvailable==true) then
-        -- The heading selector shows pilot RPM. The engine readbacks still show anchor corrections.
-        local anchored=type(state.anchorControl)=="table" and state.anchorControl.active==true
         result.propulsion.directRpm=anchored and 0 or request.directRpm
     end
     if type(state.autopilot)=="table" then

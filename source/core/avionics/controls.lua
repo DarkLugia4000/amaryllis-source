@@ -135,6 +135,7 @@ function Controls:mode(io,action,now)
         if mode~="SEL" then self.targets.heading=nil; self.headingTargetUuid=nil end
     else
         self.request=0; self.holds.speed=nil
+        self.anchorNeutralHold=nil
         self.speedTargetUuid=mode=="SEL" and v.uuid or nil
     end
     self:noteHandover()
@@ -383,6 +384,8 @@ function Controls:update(io,now)
         (raw.prop_forward-raw.prop_reverse)/15
     if self.modes.throttle=="SEL" and disconnectHeld then self.request=0 end
     if anchorActive or apActive then self.request=0 end
+    -- A new pilot demand or route ends the anchor's zero-speed handover.
+    if self.request~=0 or apActive then self.anchorNeutralHold=nil end
     -- Apply the configured speed selector rate to the held input in SEL mode.
     local speedRate=self.config.speed_selection_blocks_per_second_per_second
     if anchorActive then

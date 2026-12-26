@@ -79,9 +79,11 @@ local function issue(r,s)
     -- Keep other AP failure reasons visible, including while AP is inactive.
     local oldStop=systems.active==true and ap.active~=true and
         (ap.reason=='STOP SYSTEMS' or ap.reason=='SYSTEMS STOPPED')
-    -- Pause cancels AP with a reason that outlives the pause job.
-    local oldPause=ap.active~=true and ap.reason=='PAUSING SYSTEMS'
-    if ap.reason and not oldStop and not oldPause then return ap.reason,'yellow' end
+    -- AP retains the last cancellation indefinitely. Systems and the heading
+    -- controller already report the live pause and propulsion states.
+    local oldCancellation=ap.active~=true and
+        (ap.reason=='PAUSING SYSTEMS' or ap.reason=='PROPULSION DISABLED')
+    if ap.reason and not oldStop and not oldCancellation then return ap.reason,'yellow' end
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
     if systems.active~=true then return '','green',true end

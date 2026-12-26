@@ -1072,6 +1072,26 @@ io.inputs.valid=true;sample(io,clock,10.4,{"prop_forward",15});c:update(io,10.4)
 assert(c.request==1,"returning lever acts at its position")
 """)
 
+    def test_manual_anchor_handover_ends_on_a_new_thrust_input(self):
+        self.run_case(r"""
+local io,f,p,clock=setup()
+local c=f.controls
+sample(io,clock,10)
+assert(c:mode(io,{axis="throttle",mode="MANUAL"},10))
+local anchor=Anchor.new(io.config)
+io.positionAnchor=anchor
+anchor.active=true
+anchor:cancel(c,"ANCHOR RELEASED")
+sample(io,clock,10.2,{"prop_forward",15});c:update(io,10.2)
+assert(c.request==0 and c.requireNeutral and c.anchorNeutralHold)
+sample(io,clock,10.4,{"prop_forward",0});c:update(io,10.4)
+assert(c.request==0 and not c.requireNeutral and c.anchorNeutralHold)
+sample(io,clock,10.6,{"prop_forward",15});c:update(io,10.6)
+assert(c.request==1 and not c.anchorNeutralHold)
+sample(io,clock,10.8,{"prop_forward",0});c:update(io,10.8)
+assert(c.request==0 and not c.anchorNeutralHold,"ordinary MAN speed capture is restored")
+""")
+
     def test_anchor_release_still_waits_for_neutral(self):
         self.run_case(r"""
 local io,f,p,clock=setup()

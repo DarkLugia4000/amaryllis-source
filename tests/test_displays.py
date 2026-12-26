@@ -805,7 +805,10 @@ state.settings.thrust.directRpmVerified=true
 assert(PAYLOAD.heading(state).propulsion.directRpm==128)
 state.anchorControl={active=true,state='BRAKING'}
 assert(PAYLOAD.heading(state).propulsion.directRpm==0 and state.thrust.request.directRpm==128)
+state.thrust.mode="MANUAL"
+assert(PAYLOAD.heading(state).propulsion.manualAcceleration==0 and state.thrust.request.manualAcceleration==.12)
 state.anchorControl.active=false
+assert(PAYLOAD.heading(state).propulsion.manualAcceleration==.12)
 assert(PAYLOAD.heading(state).propulsion.directRpm==128)
 ''')
 
@@ -2232,6 +2235,15 @@ s.thrust.roles['thrust-ls'].thrustControlState='CMD'
 assert(ui:draw(s));assert(hasText('THR CMD') and not hasText('THR RDY'))
 s.thrust.roles['thrust-ls'].available=false
 assert(ui:draw(s));assert(not hasText('THR RDY') and not hasText('THR CMD'))
+s.autopilot.reason='PROPULSION DISABLED'
+s.settings=s.settings or {}
+s.settings.thrust={enabled=false,enableAvailable=true}
+assert(ui:draw(s));assert(not hasText('PROPULSION DISABLED') and hasText('PROP DISABLED IN SETTINGS'))
+s.settings.thrust.enabled=true
+assert(ui:draw(s));assert(hasText('SYSTEMS ONLINE') and not hasText('PROPULSION DISABLED'))
+s.autopilot.active=true
+assert(ui:draw(s));assert(hasText('PROPULSION DISABLED'),'active AP faults still surface')
+s.autopilot.active=false
 s.autopilot.reason='PAUSING SYSTEMS'
 assert(ui:draw(s));assert(hasText('SYSTEMS ONLINE') and not hasText('PAUSING SYSTEMS'))
 s.systemsStartup.phase='PAUSING';s.systemsStartup.reason='WAITING FOR VERTICAL SPEED'

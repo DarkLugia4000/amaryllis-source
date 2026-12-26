@@ -1778,7 +1778,9 @@ function Thrust:manualAccelerationDriveRequest(io,now,controls)
     -- lower speed after its initial drag transient, so restore that speed with
     -- a bounded correction rather than treating neutral as propeller stop.
     if target==0 then
-        if not finite(loop.zeroAccelerationSpeed) then
+        if controls.anchorNeutralHold then
+            loop.zeroAccelerationSpeed=0
+        elseif not finite(loop.zeroAccelerationSpeed) then
             -- Releasing the lever while practically stopped means "stay
             -- stopped", not "keep this residual drift".
             local capture=Registry.number(c,"thrust.zero_hold_capture_speed")

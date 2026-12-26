@@ -828,6 +828,9 @@ function Flight:verifySystemsPause(io,now,record,after)
     return true
 end
 
+-- A steady pause accepts a wider chamber spread than the trim learning gate.
+local PAUSE_MAX_LEVEL_SPREAD_BLOCKS=1
+
 -- Summary: Settle at the current altitude before releasing the lift leases.
 function Flight:requestSystemsPause(io,now)
     local s,v=self.systems.run,io.vessel
@@ -886,7 +889,10 @@ function Flight:updateSystemsPause(io,now)
         elseif not trim then blocker="WAITING FOR TRIM TELEMETRY"
         elseif trim.authorityLimited then blocker="TRIM AUTHORITY LIMITED"
         elseif trim.coarseSteamTrimReason then blocker=trim.coarseSteamTrimReason
-        elseif not trim.levelIndicated then blocker="WAITING FOR LEVEL ATTITUDE"
+        elseif not finite(trim.levelSpreadBlocks) then blocker="WAITING FOR TRIM TELEMETRY"
+        elseif trim.levelSpreadBlocks>PAUSE_MAX_LEVEL_SPREAD_BLOCKS then
+            blocker=string.format("LEVEL SPREAD %.3f B / MAX %.3f B",
+                trim.levelSpreadBlocks,PAUSE_MAX_LEVEL_SPREAD_BLOCKS)
         elseif not rates or not freshAt(now,rates.at,stale) then blocker="TRIM RATE TELEMETRY STALE"
         elseif not finite(rates.pitch) or math.abs(rates.pitch)>LEVEL_LEARNING_MAX_RATE then blocker="WAITING FOR PITCH TO SETTLE"
         elseif not finite(rates.roll) or math.abs(rates.roll)>LEVEL_LEARNING_MAX_RATE then blocker="WAITING FOR ROLL TO SETTLE" end
