@@ -31,14 +31,14 @@ local function fixture()
  local function packet(action,extra)
   count=count+1
   local p={action=action or "ap_send",commandID="command-"..count,coreSession=io.session,
-   generation=ops.generation,sentAt=clock.epoch,destination={name="Remote test",x=100,z=-200,altitude=150,cruiseSpeed=3}}
+   pilotRevision=ops.pilotRevision,sentAt=clock.epoch,destination={name="Remote test",x=100,z=-200,altitude=150,cruiseSpeed=3}}
   for k,v in pairs(extra or {}) do p[k]=v end
   return p
  end
  local function execute(p,pair,sender)
   pair=pair or "one";sender=sender or 63
   local ack=ops:request(sender,pair,p);ops:step(clock.now)
-  return ops:request(sender,pair,{action="ap_result",commandID=p.commandID}),ack
+  return ops:request(sender,pair,{action="remote_result",commandID=p.commandID}),ack
  end
  return io,f,ops,packet,execute,clock,permissions
 end

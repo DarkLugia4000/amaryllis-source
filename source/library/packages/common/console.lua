@@ -1193,7 +1193,7 @@ function Console.pageRows(page,role,capture,runtime,installer,now)
         rows={"[S] Open shell", "[L] Open Lua", "[D] Diagnostic client"}
         if role=="core" then rows[#rows+1]="[F] Fleet setup / detailed core view" end
         if role=="core" then rows[#rows+1]="[R] Install / pair remote" end
-        if role=="core" then rows[#rows+1]="[O] Remote flight access" end
+        if role=="core" then rows[#rows+1]="[O] Remote access" end
         if role:match("^chamber_") then rows[#rows+1]="[H] Edit chamber hardware JSON" end
         rows[#rows+1]="";rows[#rows+1]="Utilities open in separate tabs."
         rows[#rows+1]="Control and installer workers stay running."
@@ -1448,8 +1448,10 @@ end
 -- END POCKET ADMIN RECEIVER
 
 -- Summary: END POCKET ADMIN RECEIVER
-function Console.remoteService()
+-- Summary: Publish the paired remote's cached views and dispatch authenticated commands.
+local function serveRemoteStatus()
     if not Console.isCore() then error("Remote provisioning service is core-only",0) end
+    local remotePanel
     require("avionics.remote_install").serve(function(page)
         local runtime=os.__amaryllisRuntime or {}
         local capture=os.__amaryllisDiagnostics or {}
@@ -1459,8 +1461,34 @@ function Console.remoteService()
         return {lines=result}
     end,function(sender,pair,packet)
         local bridge=os.__amaryllisRemoteAP
-        if not bridge then error("Load updated core runtime for remote AP",0) end
-        return bridge.request(sender,pair,packet)
+        if not bridge then error("Load the updated Core runtime",0) end
+        local reply=bridge.request(sender,pair,packet)
+        if remotePanel and packet.view=="core" and (packet.action=="remote_status" or packet.action=="ap_status") then
+            reply.core=remotePanel:updateState()
+        end
+        return reply
+    end)
+end
+
+-- Summary: Run a confirmed pocket update through the installed web updater.
+local function runRemoteUpdate(packet,authorized,report)
+    assert(http,"HTTP IS DISABLED")
+    local base=Console.newestReleaseBase(http)
+    local meta=getmetatable(_ENV)
+    local outer=type(meta)=="table" and type(meta.__index)=="table" and meta.__index or _ENV
+    local setup=assert(loadfile("/installer/web_setup.lua","t",outer))
+    local mode=packet.action=="update_check" and "remote-check" or "remote-install"
+    return setup(base,mode,{releaseId=packet.releaseId,authorized=authorized,report=report})
+end
+
+-- Summary: Keep paired radio replies and update downloads in separate coroutines.
+function Console.remoteService()
+    parallel.waitForAny(serveRemoteStatus,function()
+        while true do
+            local bridge=os.__amaryllisRemoteAP
+            if bridge and bridge.workUpdate then bridge.workUpdate(runRemoteUpdate) end
+            os.pullEvent("amaryllis_remote_update")
+        end
     end)
 end
 
@@ -1522,7 +1550,7 @@ function Console.start(arguments)
     end
     local mode = arguments[1]
     if mode == "remote-ops" then
-        if not Console.isCore() then print("Remote flight access is available on core only.");return end
+        if not Console.isCore() then print("Remote access is available on core only.");return end
         require("avionics.remote_install").opsMenu();return
     end
     if mode == "remote-install" then

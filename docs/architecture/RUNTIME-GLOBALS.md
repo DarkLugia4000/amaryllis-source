@@ -31,7 +31,8 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 | `__amaryllisInstallerProgress` | `install-screen.lua` asset | none | `panel-console.lua` asset | Installer run. Replaced. |
 | `__amaryllisInstallerProbe` | `installer/server.lua` | none | diagnostics | Installer session. Replaced. |
 | `__amaryllisCoreMonitorOwner` | Core `main.lua` monitor | none | Core monitor (single-owner guard) | Monitor session. Cleared when the monitor stops. |
-| `__amaryllisRemoteAP` | Core `main.lua` | none | consoles, `remote_install.lua` | Core session. Replaced. |
+| `__amaryllisRemoteAP` | Core `main.lua` | none | consoles, `remote_install.lua` | Core session. Paired commands and update worker interface. Replaced. |
+| `__amaryllisCoreUpdateBusy` | `web-setup.lua` | none | `web-setup.lua` | Shared local and remote update transaction lock. Cleared on return or reboot. |
 | `__amaryllisCockpitTiming` | Core `main.lua`; `state_reader.lua` | none | diagnostics | Program session. Replaced. |
 | `__amaryllisPropulsionContext` | Core `main.lua` propulsion worker | none | none outside the worker | Worker session. Replaced on each launch; cleared if the worker tab fails to open. |
 | `__amaryllisDebugContext` | Core `main.lua` debug worker | none | none outside the worker | Worker session. Replaced. |
@@ -40,7 +41,7 @@ Core's propulsion, debug, sampling and failover worker contexts use `avionics/ru
 | `__amaryllisStateWorkers` | `state_reader.lua` | none | none outside the reader | State reader session. Replaced. |
 | `__amaryllisRecoveryProbe` | `reconnect-diagnostics.lua` | none | diagnostics | Probe run. Replaced. |
 | `__amaryllisRemoteInstallLock` | `remote_install.lua` | none | `remote_install.lua` (re-entry guard) | Install attempt. Cleared on success and failure. |
-| `__amaryllisRemotePermissions` | `remote_install.lua` after a completed activation | none | `remote_ap.lua` | Core boot. Replaced after each successful activation. |
+| `__amaryllisRemotePermissions` | `remote_install.lua` | none | `remote_ap.lua` | Core session. Loaded from the saved paired-remote registry at boot and refreshed after successful changes. One grant per pocket covers AP and vessel management. |
 | `__amaryllisCornerAltitude` | `chamber_link.lua` on each altitude frame | none | `chamber-hardware.lua`, `thrust-hardware.lua` | Child boot. Cleared when the child computer reports a new boot. |
 
 ## Notes for changes

@@ -573,8 +573,6 @@ function AP:guidanceControls(controls)
     proxy.routeLateralAuthority=true
     proxy.routeSpeedAuthority=true
     proxy.apPrimaryIdle=self.primaryIdle==true
-    proxy.apAcquisition=self.state=="ALIGN"
-    proxy.headingLead=true
     return proxy
 end
 -- Summary: Advance route heading, speed and arrival guidance from fresh vessel observations.

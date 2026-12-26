@@ -1,10 +1,9 @@
--- Section: Remote provisioning | Docked installation, pairing and flight permission.
+-- Section: Remote provisioning | Docked installation, pairing and saved control access.
 -- User-triggered provisioning of a docked computer. Never installs on disk events.
 local Remote = {}
 local Storage = require("avionics.storage")
 local REGISTRY = "/avionics/data/remotes.json"
 local CLIENT = "/avionics/remote_client.lua"
-local OPS_CLIENT = "/avionics/remote_ap_client.lua"
 local CONFIG = "amaryllis-remote.json"
 local BACKUP = "/remote/original-startup.lua"
 local PROTOCOL = "amaryllis.remote.v1"
@@ -59,8 +58,16 @@ local function registry()
         count=count+1
         assert(count<=32 and type(id)=="string" and #id<80 and type(item)=="table" and
             type(item.token)=="string" and #item.token==64 and (item.remoteID==nil or integer(item.remoteID)) and
-            (item.flightAllowed==nil or type(item.flightAllowed)=="boolean"),
+            (item.controlAllowed==nil or type(item.controlAllowed)=="boolean") and
+            (item.flightAllowed==nil or type(item.flightAllowed)=="boolean") and
+            (item.managementAllowed==nil or type(item.managementAllowed)=="boolean"),
             "Remote registry contains an invalid pairing")
+        -- A split legacy grant cannot authorize the other capability.
+        if item.controlAllowed==nil then
+            item.controlAllowed=item.flightAllowed==true and item.managementAllowed==true
+        end
+        item.flightAllowed=nil
+        item.managementAllowed=nil
     end
     return value
 end
@@ -68,18 +75,50 @@ end
 local function save(value) assert(Storage.writeJson(REGISTRY,value)) end
 local function permissions(value)
     local result={}
-    for pair,item in pairs(value.remotes) do result[pair]=item.flightAllowed==true end
+    for pair,item in pairs(value.remotes) do result[pair]=item.controlAllowed==true end
     os.__amaryllisRemotePermissions=result
 end
--- Summary: Persist the accepted flight permission for a paired remote.
-function Remote.setFlightAccess(pair,allowed)
+-- Summary: Derive the identity and current grant shown in access reviews.
+local function accessEntry(pair,item)
+    local label=clean(item.label):sub(1,32)
+    return {pair=pair,id=item.remoteID,label=label~="" and label or "Unnamed pocket",
+        allowed=item.controlAllowed==true}
+end
+
+-- Summary: Read paired pocket identities and saved grants for the Core access list.
+function Remote.accessList()
+    local entries={}
+    for pair,item in pairs(registry().remotes) do
+        entries[#entries+1]=accessEntry(pair,item)
+    end
+    table.sort(entries,function(a,b)
+        local left,right=a.id or math.huge,b.id or math.huge
+        if left~=right then return left<right end
+        return a.pair<b.pair
+    end)
+    return entries
+end
+
+-- Summary: Persist a pocket grant, rejecting changes to its reviewed identity or access state.
+function Remote.setAccess(pair,allowed,review)
     assert(not os.__amaryllisRemoteInstallLock,"Another remote operation is busy")
-    local value=registry();assert(value.remotes[pair],"Unknown remote")
-    value.remotes[pair].flightAllowed=allowed==true
+    local value=registry()
+    local item=assert(value.remotes[pair],"Unknown remote")
+    local current=accessEntry(pair,item)
+    if review then
+        assert(review.pair==pair and review.id==current.id and review.label==current.label and
+            review.allowed==current.allowed,"Remote changed. Open its access review again.")
+    end
+    local changed=current.allowed~=(allowed==true)
+    item.controlAllowed=allowed==true
     os.__amaryllisRemoteInstallLock=true
     local ok,issue=pcall(save,value)
     os.__amaryllisRemoteInstallLock=nil
-    assert(ok,issue);permissions(value);os.queueEvent("amaryllis_remotes_changed")
+    assert(ok,issue)
+    permissions(value)
+    local bridge=os.__amaryllisRemoteAP
+    if changed and bridge and bridge.accessChanged then bridge.accessChanged(pair,allowed==true) end
+    os.queueEvent("amaryllis_remotes_changed")
 end
 local function randomToken()
     local result={};for i=1,8 do result[i]=string.format("%08x",math.random(0,2147483647)) end
@@ -140,12 +179,11 @@ function Remote.install(review)
     assert(current.mount==review.mount and current.label==review.label and current.startup==review.startup and
         textutils.serializeJSON(current.config or {})==textutils.serializeJSON(review.config or {}),
         "Dock contents changed since review; inspect the computer again")
-    local app=read(CLIENT);local ops=read(OPS_CLIENT)
-    assert(#app+#ops<65536,"Remote application is oversized")
+    local app=read(CLIENT)
+    assert(#app<65536,"Remote application is oversized")
     assert(load(app,"@remote-client","t",_ENV),"Remote application does not compile")
-    assert(load(ops,"@remote-ap-client","t",_ENV),"Remote AP application does not compile")
     local free=fs.getFreeSpace(current.mount)
-    assert(free=="unlimited" or (type(free)=="number" and free>(#app+#ops)*2+#(current.startup or "")+16384),
+    assert(free=="unlimited" or (type(free)=="number" and free>#app*2+#(current.startup or "")+16384),
         "Insufficient free space on the docked computer")
     local records=registry();local pairID=current.config and current.config.pairID
     if pairID then
@@ -156,7 +194,7 @@ function Remote.install(review)
         assert(count<32,"This core already has 32 paired remotes")
         repeat pairID=string.format("remote-%08x-%08x",math.random(0,2147483647),math.random(0,2147483647)) until not records.remotes[pairID]
     end
-    local version=BUILD.."-"..checksum(app..ops)
+    local version=BUILD.."-"..checksum(app)
     local token=current.config and current.config.token or randomToken()
     local sentinel=fs.combine(current.mount,"remote/installing.json")
     local nonce=randomToken()
@@ -189,10 +227,6 @@ function Remote.install(review)
         local application=fs.combine(current.mount,release:sub(2))
         if fs.exists(application) then assert(read(application)==app,"Existing release contents do not match their version")
         else put(release,app) end
-        local opsPath="/remote/releases/"..version.."/ops.lua"
-        local opsApplication=fs.combine(current.mount,opsPath:sub(2))
-        if fs.exists(opsApplication) then assert(read(opsApplication)==ops,"Existing AP application does not match its version")
-        else put(opsPath,ops) end
         local config={schemaVersion=1,coreID=os.getComputerID(),pairID=pairID,token=token,
             protocol=PROTOCOL,build=BUILD}
         records.remotes[pairID]=records.remotes[pairID] or {token=token,createdAt=os.epoch("utc")}
@@ -249,10 +283,10 @@ function Remote.run()
             local ok,review=pcall(Remote.inspect,names[index])
             if ok then
                 display("REVIEW REMOTE INSTALL",{review.label,"Drive: "..review.drive,
-                    "Mount: "..review.mount,"Installs status, REMOTE AP and pairing.",
+                    "Mount: "..review.mount,"Installs the Amaryllis pocket remote.",
                     review.startup and "Existing startup is preserved." or "Creates a startup program.",
                     review.admin and "Existing admin tools remain accessible." or "Other files are left in place.",
-                    "Flight access needs separate onboard approval.","","Type INSTALL to confirm, or Enter to cancel."})
+                    "Manage access in Core > Tools > Remote access.","","Type INSTALL to confirm, or Enter to cancel."})
                 if _G.read()=="INSTALL" then
                     local installed,result=pcall(Remote.install,review)
                     display(installed and "REMOTE INSTALLED" or "INSTALL FAILED",{installed and
@@ -272,37 +306,31 @@ end
 function Remote.opsMenu()
     local offset=0
     while true do
-        local records=registry();local entries={}
-        for pair,item in pairs(records.remotes) do entries[#entries+1]={pair=pair,item=item} end
-        table.sort(entries,function(a,b) return a.pair<b.pair end)
-        local bridge=os.__amaryllisRemoteAP
-        local state=bridge and bridge.status() or {}
-        local lines={"REMOTE AP: "..(state.enabled and "ENABLED" or "DISABLED"),
-            "E enable for this boot / D disable", "Select a remote to allow/revoke flight:"}
+        local entries=Remote.accessList()
+        local lines={"Select a remote to change its saved access."}
         for i=offset+1,math.min(offset+8,#entries) do
-            local item=entries[i].item
-            lines[#lines+1]=i.."  #"..tostring(item.remoteID or "unbound").." "..
-                clean(item.label):sub(1,18).." / "..(item.flightAllowed and "ALLOW" or "DENY")
+            local item=entries[i]
+            lines[#lines+1]=i.."  #"..tostring(item.id or "unbound").." "..
+                item.label:sub(1,18).." / "..(item.allowed and "ALLOWED" or "DENIED")
         end
         lines[#lines+1]="N next / P previous / Q back"
-        lines[#lines+1]=bridge and "Pilot override disables remote AP." or "Load the updated core runtime first."
-        display("AMARYLLIS / REMOTE FLIGHT ACCESS",lines)
+        display("AMARYLLIS / REMOTE ACCESS",lines)
         local answer=_G.read():lower()
         if answer=="q" then return
         elseif answer=="n" then offset=(offset+8<#entries) and offset+8 or 0
         elseif answer=="p" then offset=math.max(0,offset-8)
-        elseif (answer=="e" or answer=="d") and bridge then
-            local ok,why=bridge.enable(answer=="e")
-            display(ok and "REMOTE AP ACCESS UPDATED" or "ACCESS CHANGE REJECTED",{why,"","Press any key."});os.pullEvent("key")
         else
-            local index=tonumber(answer);local selected=index and entries[index]
+            local index=tonumber(answer)
+            local selected=index and entries[index]
             if selected then
-                local allowing=selected.item.flightAllowed~=true
+                local allowing=not selected.allowed
                 local word=allowing and "ALLOW" or "REVOKE"
-                display("CONFIRM REMOTE FLIGHT ACCESS",{"Remote #"..tostring(selected.item.remoteID or "unbound"),
-                    clean(selected.item.label),"Type "..word.." to confirm, or Enter to cancel."})
+                display("CONFIRM REMOTE ACCESS",
+                    {"Remote #"..tostring(selected.id or "unbound"),
+                    selected.label,"AP / Anchor / Altitude / Systems / Core Update.",
+                    "Type "..word.." to confirm, or Enter to cancel."})
                 if _G.read()==word then
-                    local ok,why=pcall(Remote.setFlightAccess,selected.pair,allowing)
+                    local ok,why=pcall(Remote.setAccess,selected.pair,allowing,selected)
                     if not ok then display("ACCESS CHANGE FAILED",{clean(why),"Press any key."});os.pullEvent("key") end
                 end
             end
@@ -360,9 +388,11 @@ function Remote.serve(status,flightRequest)
                         reply.ok=ok;reply.data=ok and data or nil;reply.error=not ok and "Core status unavailable" or nil
                         if ok then pages[p.page]={at=at,data=data}end
                     end
-                elseif flightRequest and (p.action=="ap_status" or p.action=="ap_send" or p.action=="ap_cancel" or p.action=="ap_result") then
+                elseif flightRequest and type(p.action)=="string" and
+                    (p.action=="remote_status" or p.action=="remote_result" or
+                        p.action:match("^ap_") or require("avionics.remote_ap").MANAGEMENT[p.action]) then
                     local ok,data=pcall(flightRequest,sender,p.pairID,p)
-                    reply.ok=ok;reply.data=ok and data or nil;reply.error=not ok and "Remote AP service unavailable" or nil
+                    reply.ok=ok;reply.data=ok and data or nil;reply.error=not ok and "Remote command service unavailable" or nil
                 else reply.error="Unsupported remote action" end
                 rednet.send(sender,reply,PROTOCOL)
             end

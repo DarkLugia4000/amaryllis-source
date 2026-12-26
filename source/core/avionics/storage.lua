@@ -498,13 +498,17 @@ local function readState(statePath, dependencies)
         local value = readDocument(path, dependencies)
         if value and validState(value) then
             if path ~= statePath and statePath ~= PILOT_STATE_PATH then
-                -- Recover saved data while requiring fresh activation and remote flight grants.
+                -- Recover saved data while requiring fresh activation and remote control grants.
                 value.sections.systemsIntent = {schemaVersion = 1, active = false}
                 value.previous.systemsIntent = nil
                 local pairing = value.sections.remotes
                 if object(pairing) and object(pairing.remotes) then
                     for _, remote in pairs(pairing.remotes) do
-                        if object(remote) then remote.flightAllowed = false end
+                        if object(remote) then
+                            remote.controlAllowed=false
+                            remote.flightAllowed=nil
+                            remote.managementAllowed=nil
+                        end
                     end
                 end
                 value.previous.remotes = nil

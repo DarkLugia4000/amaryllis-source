@@ -3053,6 +3053,7 @@ local function captureLiftShares(self,io,s,v,now)
     local eligible=s.phase=="READY" or (s.launchLevelTarget and s.launchAirborne)
     local stable=eligible and s.airborne and not s.pending and not s.telemetryRecovery and
         trim and not trim.grounded and not trim.authorityLimited and not trim.coarseSteamTrimReason and
+        (trim.verticalDragPitchTrim or 0)==0 and
         finite(trim.pitchHeightError) and finite(trim.rollHeightError) and
         math.abs(trim.pitchHeightError)<=self.config.trim_deadband_blocks and
         math.abs(trim.rollHeightError)<=self.config.trim_deadband_blocks and

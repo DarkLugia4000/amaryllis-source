@@ -27,21 +27,38 @@ def apply_console(payload, helper, require):
     payload['/avionics/panel_console.lua'] = helper
 
 
-def apply_remote(payload, helper, require):
+def pocket_client(helper, pixels):
+    """Make the provisioned pocket program self-contained using the shared CC pixel renderer."""
+    return (b"-- Summary: Load the shared bitmap renderer for the standalone pocket client.\n"
+            b"local PocketPixels = (function()\n" + pixels + b"\nend)()\n" + helper)
+
+
+def apply_remote(payload, helper, require, strip_notes, pixels=None):
     """Attach registered computer status to the core console's remote FLEET page."""
     client = '/avionics/remote_client.lua'
-    require(payload.get(client) == helper, 'Remote client differs from the builder remote-panel asset.')
+    expected = {client: helper}
+    strip_notes(expected)
+    if pixels is not None:
+        expected["/generated.lua"] = pocket_client(helper, pixels)
+        strip_notes(expected)
+    given = {client: payload.get(client, b"")}
+    strip_notes(given)
+    require(given[client] in expected.values(), 'Remote client differs from the builder remote-panel asset.')
+    if pixels is not None:
+        payload[client] = pocket_client(helper, pixels)
     console = '/avionics/common/console.lua'
     text = payload[console].decode('utf-8')
     anchor = '        return {lines=result}\n    end,function(sender,pair,packet)'
     require(text.count(anchor) == 1, 'Unsupported remote status callback for Panel Home.')
+    panel = "    local remotePanel\n"
+    require(text.count(panel) == 1, 'Unsupported remote panel dependency slot.')
+    text = text.replace(panel, '    local remotePanel=require("avionics.panel_console")\n', 1)
     replacement = '''        -- Remote fleet page: attach registered computer status for Panel Home.
         local data={lines=result}
         if page=="FLEET" then
-            local Panel=require("avionics.panel_console")
             local fleet=readJson("/fleet.json")or{}
             local catalog=readJson("/installer/library.json")or{}
-            data.computers=Panel.remoteComputers({runtime=runtime,capture=capture,now=os.clock(),
+            data.computers=remotePanel.remoteComputers({runtime=runtime,capture=capture,now=os.clock(),
                 fleet=fleet.computers,catalog=catalog.roles})
         end
         return data

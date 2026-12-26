@@ -736,6 +736,34 @@ function Thrust:speedApplied(now)
     return applied
 end
 
+-- Summary: Estimate net yaw output from all four fresh lateral controller readbacks.
+-- Each quad's applied output also carries any concurrent sideways (strafe)
+-- demand mixed in by Thrust.mixLateral; with that demand near zero it drops
+-- out of the readback and the result is yaw alone, so bail out rather than
+-- return a side-contaminated estimate while a real lateral correction runs.
+function Thrust:appliedLateralYaw(now)
+    local sideDemand=self.request and self.request.sideDemand
+    if finite(sideDemand) and math.abs(sideDemand)>0.05 then return nil end
+    local total=0
+    for _,quad in ipairs(LATERAL_QUADS) do
+        local role="thrust-"..quad
+        local node=self.controllers[role]
+        local status=node and node.status
+        if not status or not self:controllerReady(role,now) then return nil end
+        -- Deliberately tighter than self:staleSeconds() (the controller's
+        -- general connectivity allowance, 10s by default): the heading loop
+        -- needs the physical readback itself to be only moments old, not
+        -- merely a controller that is still polling on schedule.
+        local age=status.readbackAgeSeconds
+        if not finite(node.statusAt) or not finite(age) or age<0 or now-node.statusAt+age>2 then return nil end
+        local port=status.applied and status.applied["lateral-"..quad.."-p"]
+        local starboard=status.applied and status.applied["lateral-"..quad.."-s"]
+        if not finite(port) or not finite(starboard) then return nil end
+        total=total+YAW_SIGN[quad]*(clamp(port,0,1)-clamp(starboard,0,1))
+    end
+    return total/#LATERAL_QUADS
+end
+
 -- Summary: Detect sustained selected-speed demand at the configured or maximum thrust limit.
 function Thrust:updateSpeedLimit(now,measured,error,output)
  local loop=self.speedLoop;local c=self.config.thrust
@@ -1467,13 +1495,56 @@ function Thrust:headingDriveDemand(io,now,controls)
     local alpha=dt/(config.rate_filter_seconds+dt)
     local measuredRate=loop.measuredYawRate and
         loop.measuredYawRate+alpha*(rawRate-loop.measuredYawRate) or rawRate
-    local acquisition=controls.apAcquisition==true or controls.headingLead==true
-    -- SEL uses a longer lead at pivot speeds to begin unloading steering
-    -- before the hull reaches the selected heading.
-    local leadSeconds=acquisition and 4 or 8
-    local steeringError=error-measuredRate*leadSeconds
-    local targetRateRaw=steeringError*config.heading_rate_per_degree
+    local route=controls.routeLateralAuthority==true
+    -- Moving route corrections need less of the short-pivot boost. Blend
+    -- down to half at 20 b/s while retaining the same cap and braking model.
+    local speed=finite(vessel.forwardSpeed) and math.abs(vessel.forwardSpeed) or 0
+    local approachBlend=route and clamp(1-speed/40,0.5,1) or 1
+    local appliedYaw
+    local velocity=vessel.linearVelocity
+    -- A route correction or a near-stationary pivot is the acquisition-style
+    -- regime the lateral readback is meant to size. Before that readback is
+    -- fresh (a cold start right at engagement), keep the gentler lead and
+    -- gain below instead of the full cruise authority meant for a settled turn.
+    local acquiring=velocity and finite(velocity.x) and finite(velocity.z) and
+        (route or velocity.x^2+velocity.z^2<1)
+    if acquiring then appliedYaw=self:appliedLateralYaw(now) end
+    local brakingLead
+    if appliedYaw then
+        local direction=measuredRate>=0 and 1 or -1
+        local supporting=math.max(0,appliedYaw*direction)
+        -- Allow four seconds of free yaw decay plus the projected area
+        -- under the drive's release ramp (1.4 deg/s at full drive, about
+        -- 0.1 output/s to unload in the 23:43 tuning run). Only output
+        -- still pushing the current turn adds to the stopping angle.
+        local yawSpeed=math.abs(measuredRate)
+        brakingLead=direction*math.min(11*yawSpeed,4*yawSpeed+7*supporting^2)
+    elseif acquiring then brakingLead=measuredRate*4
+    else brakingLead=measuredRate*8 end
+    local steeringError=error-brakingLead
     local rateCap=config.maximum_yaw_rate_degrees_per_second
+    local headingError=math.abs(error)
+    local closingRate=error>=0 and measuredRate or -measuredRate
+    local degrees=math.abs(steeringError)
+    local gain=config.heading_rate_per_degree
+    local atOne=math.min(rateCap,0.2*gain)
+    local atFive=math.min(rateCap,1.2*gain)
+    local atTwo=atOne+(atFive-atOne)/4
+    if appliedYaw then
+        -- With fresh lateral readbacks, carry more rate through a short
+        -- pivot. Blend back toward the gentle curve near hold and while
+        -- reversing existing yaw.
+        local blend=approachBlend*clamp(1+closingRate/0.1,0,1)*clamp(headingError-0.55,0,1)
+        atOne=atOne+blend*(math.min(rateCap,0.44*gain)-atOne)
+        atTwo=atTwo+blend*(math.min(rateCap,1.7*gain)-atTwo)
+        atFive=atFive+blend*(math.min(rateCap,2.5*gain)-atFive)
+    end
+    local rate
+    if degrees<=1 then rate=degrees*atOne
+    elseif degrees<=2 then rate=atOne+(atTwo-atOne)*(degrees-1)
+    elseif degrees<=5 then rate=atTwo+(atFive-atTwo)*(degrees-2)/3
+    else rate=atFive+(rateCap-atFive)*math.min(1,(degrees-5)/7) end
+    local targetRateRaw=steeringError<0 and -rate or rate
     local targetRate=clamp(targetRateRaw,-rateCap,rateCap)
     local rateError=targetRate-measuredRate
     local gains=config.rate_pid
@@ -1481,17 +1552,35 @@ function Thrust:headingDriveDemand(io,now,controls)
     local derivativeAlpha=dt/(gains.derivative_filter_seconds+dt)
     local derivative=(loop.rateDerivative or 0)+derivativeAlpha*(rawDerivative-(loop.rateDerivative or 0))
     local oldIntegral=loop.integral or 0
-    local rateKp=acquisition and gains.kp*2 or gains.kp*6
-    local rateKi=acquisition and gains.ki or gains.ki*10
-    if acquisition and oldIntegral*rateError<0 then oldIntegral=0 end
-    if not acquisition and oldIntegral*measuredRate>0 and
+    local rateKp=gains.kp*6
+    if appliedYaw then
+        -- Close a short rate deficit promptly while the drives still have
+        -- headroom. Fade the gain increase as their applied output builds.
+        local close=clamp((7-headingError)/2,0,1)*clamp((headingError-0.5)/1.5,0,1)
+        local turnaround=clamp(1+5*closingRate,0,1)
+        local headroom=clamp((0.9-math.abs(appliedYaw))/0.42,0,1)
+        rateKp=rateKp+12*approachBlend*gains.kp*close*turnaround*headroom
+    elseif acquiring then rateKp=gains.kp*2 end
+    local rateKi=gains.ki*10
+    if oldIntegral*measuredRate>0 and
         math.abs(targetRateRaw)<rateCap then
         local taper=clamp(math.abs(targetRate)/rateCap,0,1)
         if targetRate*measuredRate<=0 or rateError*measuredRate<0 then taper=0 end
         oldIntegral=oldIntegral*math.min(taper,math.max(0,1-dt/2))
     end
-    local candidate=clamp(oldIntegral+rateError*dt,-gains.integral_limit,gains.integral_limit)
-    local raw=rateKp*rateError+rateKi*candidate+gains.kd*derivative
+    local closingSmallTurn=math.abs(error)<=5 and error*measuredRate>0
+    local integralStep=closingSmallTurn and 0 or rateError*dt
+    local candidate=clamp(oldIntegral+integralStep,-gains.integral_limit,gains.integral_limit)
+    local approachAssist=0
+    if targetRate*error>0 and measuredRate*error>=0 then
+        -- Help a slow final turn track its requested rate without storing
+        -- integral. Fade out at the requested rate or before countersteer.
+        local headingBlend=clamp((5-math.abs(error))/3,0,1)
+        local yawBlend=clamp((0.2-math.abs(measuredRate))/0.15,0,1)
+        local shortfall=clamp(2*rateError/targetRate,0,1)
+        approachAssist=clamp(0.7*targetRate*headingBlend*yawBlend*shortfall,-0.2,0.2)
+    end
+    local raw=approachAssist+rateKp*rateError+rateKi*candidate+gains.kd*derivative
     local bounded=clamp(raw,-1,1)
     local previous=loop.initialized and (loop.output or 0) or 0
     local maxStep=config.output_slew_per_second*dt
@@ -1500,7 +1589,7 @@ function Thrust:headingDriveDemand(io,now,controls)
     if drivesSaturation then
         if rateKi>0 then
             local edge=raw>=1 and 1 or -1
-            local backCalculated=clamp((edge-rateKp*rateError-gains.kd*derivative)/rateKi,
+            local backCalculated=clamp((edge-approachAssist-rateKp*rateError-gains.kd*derivative)/rateKi,
                 -gains.integral_limit,gains.integral_limit)
             -- As in the selected-speed loop: when the proportional term alone exceeds
             -- full yaw, the trim that puts the output on the edge lies on the side
@@ -1514,7 +1603,7 @@ function Thrust:headingDriveDemand(io,now,controls)
                 candidate=math.min(math.max(oldIntegral,backCalculated),math.max(oldIntegral,0))
             end
         else candidate=oldIntegral end
-        raw=rateKp*rateError+rateKi*candidate+gains.kd*derivative
+        raw=approachAssist+rateKp*rateError+rateKi*candidate+gains.kd*derivative
         bounded=clamp(raw,-1,1)
         output=clamp(bounded,previous-maxStep,previous+maxStep)
     end

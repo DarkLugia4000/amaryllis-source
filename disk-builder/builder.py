@@ -426,7 +426,8 @@ def collect(core, include_learning=True, log=lambda s: None):
     payload["/installer/library.json"] = encode(catalog)
     payload["/avionics/common/console.lua"] = package_library["/packages/common/console.lua"]
     presentation.apply_console(payload, assets["panel-console.lua"], require)
-    presentation.apply_remote(payload, assets["remote-panel.lua"], require)
+    presentation.apply_remote(payload, assets["remote-panel.lua"], require, information.strip_notes,
+                              package_library["/packages/navigation/pixels.lua"])
     startup = payload["/startup.lua"]
     require(b'/avionics/common/console.lua' in startup, "Unsupported core startup console path.")
     core_notes,_ = source_notes.annotate(payload)

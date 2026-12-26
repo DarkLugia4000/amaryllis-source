@@ -865,8 +865,8 @@ console.start({"update"})
         else:
             source = (MEDIA_FOR[base] / "web-setup.lua").read_bytes().decode("utf-8")
         g.SOURCE = source
-        self.lua.execute('co=coroutine.create(function(...) assert(load(SOURCE,"=web-setup.lua",nil,_ENV))(...) end)')
-        self.state = self.resume(None) if boot else self.resume(base, command)
+        self.lua.execute('co=coroutine.create(function(...) UPDATE_RESULT=assert(load(SOURCE,"=web-setup.lua",nil,_ENV))(...) end)')
+        self.state = self.resume(None) if boot else self.resume(base, command, g.REMOTE_UPDATE)
 
     def decode(self, raw):
         try:
@@ -1972,6 +1972,48 @@ return table.concat(printed,"|").."|waited:"..tostring(waited)""")
                 self.assertIn("CORE UPDATE READY", panel.text())
             else:
                 self.assertIn("PAUSE or STOP SYSTEMS before updating core", panel.text())
+
+    def test_pocket_update_obeys_core_interlock_and_rechecks_management_access(self):
+        network, core, _, _ = self.imported(store=False)
+
+        def prepare(computer, revoke=False, release=RELEASE2["releaseId"]):
+            attach([Drive()])(computer)
+            computer.lua.execute("""
+local release,revoke=...
+local allowed=true
+REMOTE_UPDATE={releaseId=release,authorized=function() return allowed end,report=function() end}
+local serve=SERVE
+SERVE=function(url)
+    if revoke and url:find("/objects/",1,true) then allowed=false end
+    return serve(url)
+end
+""", release, revoke)
+
+        def run(command, running=False, **options):
+            network.pop(0, None)
+            files = dict(core.files)
+            if running:
+                files["/avionics/data/vessel-state.json"] = INTENT_RUNNING
+            return Computer(network, 0, files, base=BASE2, command=command,
+                            prepare=lambda computer: prepare(computer, **options))
+
+        checked = run("remote-check", running=True)
+        self.assertEqual(checked.lua.globals().UPDATE_RESULT.phase, "AVAILABLE")
+        for options, reason in [
+            ({"running": True}, "PAUSE or STOP SYSTEMS"),
+            ({"release": "outdated"}, "PUBLISHED RELEASE CHANGED"),
+            ({"revoke": True}, "REMOTE UPDATE AUTHORITY CHANGED"),
+        ]:
+            with self.subTest(options=options):
+                refused = run("remote-install", **options)
+                self.assertEqual(refused.lua.globals().UPDATE_RESULT.phase, "FAILED")
+                self.assertIn(reason, refused.lua.globals().UPDATE_RESULT.reason)
+                self.assertNotIn(UPDATE_RECORD, refused.files)
+                self.assertEqual(refused.files["/startup.lua"], core.files["/startup.lua"])
+        started = run("remote-install")
+        self.assertTrue(started.lua.globals().REBOOTED)
+        self.assertIn(UPDATE_RECORD, started.files)
+        self.assertNotEqual(started.files["/startup.lua"], core.files["/startup.lua"])
 
     def test_disassembled_vessel_lifts_the_systems_lock(self):
         """A fresh DISASSEMBLED reading in core's published runtime snapshot lets W and the

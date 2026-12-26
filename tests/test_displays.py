@@ -51,8 +51,14 @@ class PresentationTests(unittest.TestCase):
 
     def transform(self, payload):
         """Apply the core console generators in builder order."""
+        builder = project.builder_module()
+        builder.information.strip_notes(payload)
         self.presentation.apply_console(payload, self.panel, require)
-        self.presentation.apply_remote(payload, self.remote, require)
+        self.presentation.apply_remote(payload, self.remote, require, builder.information.strip_notes)
+        console = "/avionics/common/console.lua"
+        annotated = {console: payload[console]}
+        builder.source_notes.annotate(annotated)
+        payload[console] = annotated[console]
         return payload
 
     def test_package_console_transforms_to_maintained_core_console(self):
@@ -74,6 +80,220 @@ class PresentationTests(unittest.TestCase):
         console = self.files["/packages/common/console.lua"].replace(b"        return {lines=result}\n", b"        return result\n")
         with self.assertRaisesRegex(Rejected, "remote status callback"):
             self.transform(self.payload(console))
+
+    def test_core_remote_access_clicks_review_cancel_and_apply_the_displayed_grant(self):
+        lua = support.LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(r"""
+local Panel=assert(load(...))()
+local entries={}
+for i=1,10 do
+    entries[i]={pair="pocket-"..i,id=i,label="Pocket "..i,allowed=(i==1)}
+end
+local writes,tools={},{}
+local remote={
+    accessList=function() return entries end,
+    setAccess=function(pair,allow,review)
+        assert(pair==review.pair)
+        writes[#writes+1]={pair=pair,allow=allow,review=review}
+        if pair=="pocket-2" then error("Remote changed. Open its access review again.") end
+        for _,entry in ipairs(entries) do
+            if entry.pair==pair then entry.allowed=allow end
+        end
+    end
+}
+local app=Panel.new({}, {remote=remote,tool=function(mode) tools[#tools+1]=mode end})
+local context={id=0,now=0}
+local function frame()
+    return app:frame(context,51,19)
+end
+local function click(label)
+    local f=frame()
+    for _,link in ipairs(f.links) do
+        if f.text[link.y]:sub(link.x,link.x+link.w-1):find(label,1,true) then
+            return app:input("mouse_click",1,link.x,link.y)
+        end
+    end
+    error("No linked label: "..label)
+end
+local function shown(text)
+    return table.concat(frame().text,"\\n"):find(text,1,true)
+end
+app:choose("tools")
+local toolsFrame=frame()
+for _=0,app.maxScroll do
+    for _,link in ipairs(toolsFrame.links) do assert(link.action~="tool:remote-install") end
+    app:input("mouse_scroll",1)
+    toolsFrame=frame()
+end
+assert(click("Remote access") and shown("REMOTE ACCESS"))
+assert(click("Install / pair new") and tools[1]=="remote-install")
+app:input("amaryllis_tool_return")
+assert(app.page=="remoteAccess")
+assert(shown("ALLOWED") and shown("DENIED"))
+assert(click("Next >") and shown("Pocket 10"))
+assert(click("< Prev") and shown("Pocket 1"))
+assert(click("Pocket 1") and shown("Revoke access") and #writes==0)
+assert(click("Cancel") and shown("REMOTE ACCESS") and #writes==0)
+assert(click("Pocket 1") and click("Revoke access") and #writes==1)
+assert(shown("REMOTE ACCESS") and not entries[1].allowed and writes[1].pair=="pocket-1")
+assert(click("Pocket 1") and click("Allow access") and entries[1].allowed)
+assert(click("Pocket 2") and click("Allow access") and not entries[2].allowed)
+assert(shown("Access change failed") and shown("Remote changed."))
+entries={}
+assert(shown("No paired pockets."))
+assert(click("Install / pair new") and #tools==2 and tools[2]=="remote-install")
+assert(click("< Back") and shown("TOOLS"))
+""", self.panel.decode())
+
+    def test_pocket_graphics_routes_zero_based_clicks_to_the_same_controls(self):
+        from tests.test_builder import LuaRuntime
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        client = self.presentation.pocket_client(self.remote, self.files["/packages/navigation/pixels.lua"])
+        lua.execute(r"""
+local App=assert(load(...))("__amaryllis_remote_test")
+local graphics,rows,changes=0,{},0
+term={
+    getSize=function(mode) if mode==1 then return 156,180 end;return 26,20 end,
+    setGraphicsMode=function(mode) graphics=mode end,
+    drawPixels=function(x,y,data)
+        if type(data)=="table" then
+            assert(x==0 and y>=0 and y<180 and #data[1]==156)
+            rows[y]=data[1];changes=changes+1
+        end
+    end
+}
+local app=App.new({schemaVersion=1,coreID=0,token="token",pairID="pair",protocol="amaryllis.remote.v1"})
+app.poll=function() end
+app.online=true;app.boot="boot";app.navAt=os.clock()
+app.nav={coreAlive=true,access=true,systems="READY",systemsActive=true,airborne=true,
+    altitude=213.7,speed=0,x=704.2,z=-543.4,session="core",pilotRevision=5,issues={}}
+app:draw()
+assert(graphics==1 and rows[179] and changes==180)
+assert(rows[13]:byte(144)==5 and rows[10]:byte(140)==15,"healthy link shows a green circle")
+assert(rows[134]:byte(7)==7 and rows[135]:byte(8)==15,"neutral action uses a grey outline")
+for _,bounds in ipairs({{6,42},{54,30},{90,24},{120,30}}) do
+    local x,width=table.unpack(bounds)
+    local top,bottom=164,177
+    local edge=rows[top]:byte(x+1)
+    local fill=rows[top+1]:byte(x+2)
+    assert(edge==(x==6 and 0 or 7) and rows[bottom]:byte(x+1)==edge)
+    assert(fill==(x==6 and 0 or 15),"only the active tab is filled")
+    local left,right=width,-1
+    local first,last=bottom,top
+    for y=top+1,bottom-1 do
+        for dx=1,width-2 do
+            if rows[y]:byte(x+dx+1)~=fill then
+                left,right=math.min(left,dx),math.max(right,dx)
+                first,last=math.min(first,y),math.max(last,y)
+            end
+        end
+    end
+    assert(left<=right and math.abs(left-(width-1-right))<=1,"centered footer label")
+    assert(first-top>=3 and bottom-last>=3,"vertical footer padding")
+end
+app:draw()
+assert(changes==180,"an identical frame should not redraw")
+app.nav.issues={{text="CHECK BOILER EFFICIENCY",tone="yellow"}}
+app:draw()
+assert(rows[13]:byte(144)==4,"warning turns the circle yellow")
+app:input("mouse_click",1,143,13)
+assert(app.page=="issues" and app:currentIssues()[1].text=="CHECK BOILER EFFICIENCY")
+app.nav.issues[2]={text="FR: LIFT FAULT",tone="red"}
+for i=3,10 do app.nav.issues[i]={text="ADDITIONAL ISSUE "..i,tone="yellow"} end
+app:draw()
+assert(rows[13]:byte(144)==14,"a fault takes priority")
+app:input("mouse_click",1,132,118)
+app:draw()
+assert(app.offsets.issues==8,"issue list can be paged")
+app:input("mouse_click",1,143,13)
+assert(app.page=="home")
+app.online=false;app.linkFailed=true;app:draw()
+assert(rows[13]:byte(144)==14 and app:currentIssues()[1].text=="CORE LINK LOST")
+app.online=true;app.linkFailed=nil;app.nav.issues={};app:draw()
+app:input("mouse_click",1,60,163)
+assert(app.page=="home","the gap above the footer stays inactive")
+app:input("mouse_click",1,60,165)
+assert(app.page=="systems")
+app:draw()
+app:input("mouse_click",1,50,118)
+assert(app.page=="review" and app.review.action=="manage_stop")
+local sent
+app.send=function(_,action,fields) sent={action,fields};return true end
+os.getComputerID=function() return 7 end
+os.epoch=function() return 100000 end
+app:draw()
+assert(rows[125]:byte(7)==8 and rows[126]:byte(8)==15,"focused neutral action uses a lighter outline")
+app.nav.pilotRevision=6
+app:input("mouse_click",1,50,110)
+assert(not sent and app.page=="review")
+app.nav.pilotRevision=5
+app:draw()
+app:input("mouse_click",1,50,110)
+assert(sent[1]=="manage_stop" and sent[2].pilotRevision==5 and sent[2].coreSession=="core")
+app.command=nil
+app.nav.selectedAltitude=210
+app.nav.minimumY=-64
+app.nav.maximumY=280
+app.nav.altitudeMode="HOLD"
+app.nav.verticalSpeed=.4
+local function tap(action)
+    app:draw()
+    for _,link in ipairs(app.links) do
+        if link.action==action then
+            app:input("mouse_click",1,(link.x-1)*6+2,link.pixelTop+3)
+            return
+        end
+    end
+    error("Missing control: "..action)
+end
+tap("go:altitude")
+assert(app.page=="altitude" and app.form.selectedY==210)
+tap("step:10")
+tap("step:-1")
+assert(app.form.selectedY==219 and app.form.altitude==nil)
+tap("edit:selectedY")
+keys={enter=28,escape=1,backspace=14}
+app:input("paste","235.5")
+app:input("key",keys.enter)
+assert(app.form.selectedY==235.5)
+tap("manage_altitude")
+assert(app.review.fields.previousY==210 and app.review.fields.targetY==235.5 and sent[1]=="manage_stop")
+tap("back")
+assert(app.page=="altitude" and app.form.selectedY==235.5)
+tap("manage_altitude")
+tap("confirm")
+assert(sent[1]=="manage_altitude" and sent[2].previousY==210 and sent[2].targetY==235.5)
+assert(sent[2].altitudeMode=="HOLD" and sent[2].destination==nil and app.page=="systems")
+app.command=nil
+app.page="nav"
+app.nav.active=true
+app.nav.owned=true
+app:startReview(true)
+assert(app.page=="review" and app.review.action=="ap_cancel")
+app:confirm()
+assert(sent[1]=="ap_cancel" and sent[2].pilotRevision==5 and sent[2].coreSession=="core")
+app.command=nil
+app:startReview(true)
+assert(app.review and app.boot=="boot")
+os.cancelTimer=function() end
+local function receive(action,boot,ok,data)
+    app.pending={id="read",action=action,at=os.clock()}
+    app:event("rednet_message",0,{v=1,coreID=0,requestID="read",boot=boot,ok=ok,data=data},
+        "amaryllis.remote.v1")
+end
+receive("remote_status","new-boot",false)
+assert(not app.online and app.boot==nil and not app.review)
+receive("hello","new-boot",true)
+receive("remote_status","new-boot",true,{
+    session="new-core",pilotRevision=0,access=true,coreAlive=true,
+    systems="STOPPED",systemsActive=false
+})
+assert(app.online and app.boot=="new-boot" and app:freshStatus() and app.nav.access)
+app.page="systems"
+app:openReview("manage_start")
+app:confirm()
+assert(sent[1]=="manage_start" and sent[2].pilotRevision==0 and sent[2].coreSession=="new-core")
+""", client.decode())
 
 
 # ======================================================================

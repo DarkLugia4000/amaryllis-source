@@ -1,7 +1,8 @@
 """Course route guidance in closed loop.
 
 The real autopilot and route_guidance Lua modules fly tools.flight_model.PlanarPlant,
-steered through a copy of core's heading cascade (HeadingLoop). The plant uses
+steered through the reference HeadingLoop or Core's actual heading controller.
+The plant uses
 the recorded Amaryllis yaw response (2 s delay, 6 s lag, about 1 deg/s) and a
 closed selected-speed loop. These scenarios check guidance behaviour, not
 physical flight performance.
@@ -43,13 +44,23 @@ function course_fixture(heading,x,z,entries)
     SIM={ap=ap,io=io,controls=controls}
     return ap
 end
-function sim_step(at,x,z,heading,vx,vz)
+function sim_step(at,x,z,heading,vx,vz,appliedYaw)
     local s=SIM
     sample(s.io,at,x,z,heading,vx,vz)
     local proxy,why=s.ap:update(s.io,at,s.controls)
     if not proxy then return false,why,s.ap.state,s.ap.active end
+    local yaw,requestedRate
+    if appliedYaw and s.ap.active then
+        local thrust=s.io.thrust
+        local levels=assert(Thrust.mixLateral(0,appliedYaw,thrust.config.thrust.lateral_mixer))
+        for _,q in ipairs({'lb','rb','ls','rs'}) do
+            thrust.controllers['thrust-'..q]={statusAt=at,status={applied=levels,readbackAgeSeconds=0}}
+        end
+        yaw=thrust:headingDriveDemand(s.io,at,proxy)
+        requestedRate=thrust.headingControl.targetYawRate
+    end
     return true,proxy.targets.heading,proxy.modes.throttle,proxy.targets.speed or 0,proxy.sideways or 0,
-        proxy.apAcquisition==true or proxy.headingLead==true,s.ap.state,s.ap.active
+        proxy.routeLateralAuthority==true,s.ap.state,s.ap.active,yaw,requestedRate
 end
 """
 
@@ -57,9 +68,12 @@ end
 class Sim:
     """Run the Lua autopilot against the planar plant at a fixed sample interval."""
 
-    def __init__(self, lua, plant, entries, *, dt=0.5, noise=0.0, spikes=(), seed=1, outage=None, snapshots=False):
+    def __init__(self, lua, plant, entries, *, dt=0.5, noise=0.0, spikes=(), seed=1, outage=None, snapshots=False,
+                 core_heading=False):
         self.lua, self.plant, self.dt = lua, plant, dt
         self.loop = HeadingLoop()
+        self.core_heading = core_heading
+        self.applied_yaw = 0.0
         self.noise, self.spikes, self.outage = noise, set(spikes), outage
         self.rng = random.Random(seed)
         self.ap = lua.globals().course_fixture(plant.heading, plant.x, plant.z,
@@ -83,10 +97,12 @@ class Sim:
                 vz += 1.5
             outage = self.outage and self.outage[0] <= at < self.outage[1]
             g.SIM.io.identityReady = not outage
-            result = g.sim_step(at, self.plant.x, self.plant.z, self.plant.heading, vx, vz)
+            result = g.sim_step(at, self.plant.x, self.plant.z, self.plant.heading, vx, vz,
+                                self.applied_yaw if self.core_heading else None)
             ok = result[0]
+            yaw, requested_rate = 0.0, None
             if ok:
-                heading_target, throttle, speed, side, acquisition, state, active = result[1:]
+                heading_target, throttle, speed, side, acquisition, state, active, yaw, requested_rate = result[1:]
                 speed_target = 0.0 if throttle == 'DIRECT' else speed
             else:
                 state, active = result[2], result[3]
@@ -98,10 +114,19 @@ class Sim:
                                  mode=(ap.course.mode if ap.course else None), ok=ok,
                                  final=bool(ap.course and ap.course.final), side=side,
                                  altitude=g.SIM.controls.targets.altitude,
+                                 yawRate=self.plant.yaw_rate, requestedYawRate=requested_rate,
                                  displayState=self.snapshot(at) if self.snapshot else None))
             if not active:
                 break
-            yaw = self.loop.step(heading_target, self.plant.heading, self.dt, acquisition) if ok else 0.0
+            if self.core_heading:
+                # The lateral drives release before reversing. Feed the plant
+                # and the next Core readback from the same applied output.
+                goal = 0.0 if yaw * self.applied_yaw < 0 else yaw
+                slew = (0.10 if abs(goal) < abs(self.applied_yaw) else 0.16) * self.dt
+                self.applied_yaw += max(-slew, min(slew, goal - self.applied_yaw))
+                yaw = self.applied_yaw
+            else:
+                yaw = self.loop.step(heading_target, self.plant.heading, self.dt, acquisition) if ok else 0.0
             self.plant.step(yaw, speed_target, side, self.dt)
         return self.log
 
@@ -488,6 +513,31 @@ assert(math.abs(off(500,10)-math.deg(math.atan(-10/250)))<1e-6)
                 self.assertTrue(settled)
                 # Shallow turns have short arcs compared with her heading lag, so they settle wider.
                 self.assertLess(max(abs(row['cross']) for row in settled), 8.0 if angle < 30 else 3.0)
+
+    def test_core_heading_flies_moving_waypoint_turns_under_the_rate_cap(self):
+        for angle, speed in ((20, 10), (-20, 20), (60, 10), (35, 20), (20, 30)):
+            with self.subTest(angle=angle, speed=speed):
+                turn = math.radians(angle)
+                leg = max(2000, 170 * speed)
+                entries = [(leg, 0, speed), (leg + leg * math.cos(turn), leg * math.sin(turn), speed)]
+                sim = Sim(self.lua(), PlanarPlant(heading=90), entries, core_heading=True)
+                cap = sim.ap.config.thrust.heading_control.maximum_yaw_rate_degrees_per_second
+                log = sim.run(1800)
+                self.assertTrue(self.anchor_handover(log), log[-1])
+                rates = [abs(row['requestedYawRate']) for row in log if row['requestedYawRate'] is not None]
+                self.assertTrue(rates)
+                self.assertLessEqual(max(rates), cap)
+                second = [row for row in log if row['index'] == 2]
+                self.assertTrue(second)
+                self.assertNotIn('ALIGN', {row['mode'] for row in second})
+                start = second[0]['t']
+                arc_seconds = abs(angle) / 0.6
+                arc = [row for row in second if row['t'] <= start + arc_seconds]
+                self.assertGreater(min(row['speed'] for row in arc), 0.8 * speed)
+                settled = [row for row in second if start + arc_seconds + 60 < row['t'] < start + arc_seconds + 100
+                           and row['state'] != 'DECEL']
+                self.assertTrue(settled)
+                self.assertLess(max(abs(row['cross']) for row in settled), 8)
 
     def test_sharp_waypoint_turn_stops_and_pivots(self):
         r = math.radians(120)

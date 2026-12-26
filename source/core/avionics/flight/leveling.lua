@@ -9,6 +9,9 @@ local QUADS={"FL","FR","BL","BR"}
 local STEAM_FAST_GAIN=16 -- Cubic metres per chamber per block of height error.
 local STEAM_FAST_LIMIT=96 -- Cubic metres per chamber.
 local STEAM_DAMPING_SECONDS=3
+local VERTICAL_DRAG_DEADBAND=0.2 -- Blocks per second around hover.
+local VERTICAL_DRAG_PITCH_GAIN=20 -- Cubic metres per chamber for each 1 b/s of excess vertical speed.
+local VERTICAL_DRAG_PITCH_LIMIT=64 -- Cubic metres per chamber.
 local STEAM_BIAS_DWELL_SECONDS=6
 local STEAM_BIAS_MAX_AXIS_RATE=0.1 -- Blocks per second.
 local STEAM_BIAS_GAIN=3 -- Cubic metres per chamber per second per block of error.
@@ -66,8 +69,20 @@ end
 function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
     local aligned,reason=self:coarseTrimSamplesAligned(io,now)
     local desired=self.coarseSteamTrimIntegral
+    local dragPitch=0
     self.steamBiasBefore=nil
     if aligned then
+        local vessel=io.vessel
+        local stale=io.config.network.sensor_stale_seconds
+        if run and run.airborne and vessel and vessel.valid==true and
+            finite(vessel.at) and now>=vessel.at and now-vessel.at<=stale and finite(vessel.verticalSpeed) then
+            -- Drag aft of the center of mass pitches the bow up in ascent
+            -- and down in descent. Move steam lift in the opposite direction.
+            local speed=vessel.verticalSpeed
+            local excess=math.max(0,math.abs(speed)-VERTICAL_DRAG_DEADBAND)
+            local amount=math.min(VERTICAL_DRAG_PITCH_LIMIT,excess*VERTICAL_DRAG_PITCH_GAIN)
+            dragPitch=speed>0 and -amount or amount
+        end
         local rates,elapsed=measureRates(self,axes.roll,axes.pitch,now,3)
         local dt=elapsed and elapsed>0 and elapsed<=3 and elapsed or 0
         local errors={roll=-axes.roll,pitch=axes.pitchTarget-axes.pitch}
@@ -81,8 +96,9 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
             local direction=error<0 and -1 or 1
             local demand=direction*math.max(0,math.abs(error)-deadband)
             local dwell=self.steamBiasDwell[axis]
+            -- Keep drag and residual transit tilt out of the learned hover bias.
             if run and (run.phase=="READY" or (run.launchLevelTarget and run.launchAirborne)) and
-                dt>0 and math.abs(rate)<=STEAM_BIAS_MAX_AXIS_RATE and demand~=0 then
+                (axis~="pitch" or dragPitch==0) and dt>0 and math.abs(rate)<=STEAM_BIAS_MAX_AXIS_RATE and demand~=0 then
                 if not dwell or dwell.direction~=direction then
                     dwell={at=now,direction=direction,recovering=false}
                     self.steamBiasDwell[axis]=dwell
@@ -121,7 +137,8 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
     self.trimStatus={active=true,rollHeightError=-axes.roll,pitchHeightError=axes.pitchTarget-axes.pitch,
         foreAftHeightDifferenceBlocks=2*axes.pitch,manualTargetForeAftHeightDifferenceBlocks=axes.manualBias,
         levelIndicated=levelSpread<=levelTolerance,levelSpreadBlocks=levelSpread,levelToleranceBlocks=levelTolerance,
-        coarseSteamTrimRoll=self.coarseSteamTrim.roll,coarseSteamTrimPitch=self.coarseSteamTrim.pitch,
+        coarseSteamTrimRoll=self.coarseSteamTrim.roll,coarseSteamTrimPitch=self.coarseSteamTrim.pitch+dragPitch,
+        verticalDragPitchTrim=dragPitch,
         coarseSteamTrimActive=false,coarseSteamTrimLimited=false,coarseSteamTrimReason=reason,
         fineAuthorityLimited=false,authorityLimited=false,reason="STEAM TRIM ACTIVE"}
     return true
@@ -412,9 +429,11 @@ function Leveling:applyCoarseSteamTrim(io,baseMaps,model,now,aggregate)
     status.coarseSteamTrimLimited=false
     local roll=self.coarseSteamTrim and self.coarseSteamTrim.roll or 0
     local pitch=self.coarseSteamTrim and self.coarseSteamTrim.pitch or 0
-    status.coarseSteamTrimRoll=roll;status.coarseSteamTrimPitch=pitch
     local aligned,alignmentReason=self:coarseTrimSamplesAligned(io,now)
     if not aligned then status.coarseSteamTrimReason=alignmentReason end
+    if aggregate and aligned then pitch=pitch+(status.verticalDragPitchTrim or 0) end
+    status.coarseSteamTrimRoll=roll
+    status.coarseSteamTrimPitch=pitch
 
     -- Restore a candidate slow step when the allocator cannot deliver it.
     local function rejectBiasStep()

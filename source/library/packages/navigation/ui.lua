@@ -484,10 +484,17 @@ function UI:ship(f,s,now)
     if self.shipView=='LIFT' then
         f:center(0,50,342,'LIFT CHAMBERS','cyan');f:text(18,50,'BOW','gray')
         f:line(12,53,4,53);f:line(4,53,8,49);f:line(4,53,8,57)
-        for i,ids in ipairs({{'FL','BL'},{'FR','BR'}}) do
-            local top=i==1 and 65 or 121;local y=top+10
-            f:text(14,top,i==1 and 'PORT' or 'STARBOARD','cyan');f:oval(5,y,331,41,true)
-            for j,id in ipairs(ids) do
+        -- With the bow pointing left, starboard is above port on the vessel plan.
+        local rows={
+            {side='STARBOARD',chambers={'FR','BR'}},
+            {side='PORT',chambers={'FL','BL'}},
+        }
+        for i,row in ipairs(rows) do
+            local top=i==1 and 65 or 121
+            local y=top+10
+            f:text(14,top,row.side,'cyan')
+            f:oval(5,y,331,41,true)
+            for j,id in ipairs(row.chambers) do
                 local x=j==1 and 37 or 187;local c=probing and savedChamber(s,id) or chamber(s,id)
                 f:text(x+30,y+7,id,'cyan');f:text(x+54,y+7,probing and 'PROBE' or c.online and 'ONLINE' or 'OFFLINE',probing and 'purple' or c.online and 'green' or 'red',1,65)
                 f:text(x-5,y+16,'GAS '..number(c.gasAmount,0),'white',1,59)
@@ -1217,6 +1224,9 @@ function UI:settingsPager(f,count,size,y)
     return offset
 end
 -- Summary: Render the same live issue rows on Flight and in Settings.
+-- Core's paired pocket remote shows its own bounded issue list built from
+-- the same snapshot fields (source/core/avionics/remote_ap.lua#pocketIssues),
+-- since Core cannot require this module. Keep the two in sync.
 function UI:currentIssues(f,s,onFlight)
     local rows,seen={},{}
     local function add(text,tone)

@@ -9,7 +9,7 @@ not by itself establish which tasks are running.
 
 - `avionics/main.lua`, `flight.lua`, `io.lua` and `thrust.lua` coordinate the central runtime, lift, sensor/network boundary and propulsion.
 - Auxiliary package files are installation sources for other computers. Each is built from a module under `source/library/packages/`; the links below point to that module. Core boots its console from `avionics/common/console.lua`, generated from `packages/common/console.lua`.
-- `remote_client.lua` and `remote_ap_client.lua` are client programs held for provisioning remote computers. `state_reader.lua` is the STATE program retained among core sources.
+- `remote_client.lua` is the unified AP and vessel management client held for provisioning remote computers. `state_reader.lua` is the STATE program retained among core sources.
 - New installers exported by builder 1.7.1 place auxiliary package sources on removable media and install core's console under `avionics/common/console.lua`. The tables retain historical loose-file names for reference.
 
 ## Boot and identity (3 files)
@@ -54,7 +54,6 @@ not by itself establish which tasks are running.
 | [avionics/radio_inbox.lua](../../source/core/avionics/radio_inbox.lua) | Bounded wireless message queue with priority scheduling and replacement of superseded status reports. IO performs the final message validation. |
 | [avionics/reconnect-diagnostics.lua](../../source/core/avionics/reconnect-diagnostics.lua) | Manual diagnostic recovery utility. Saves a worker/runtime probe and opens a fresh diagnostics tab. |
 | [avionics/remote_ap.lua](../../source/core/avionics/remote_ap.lua) | Core-side remote AP request handling: permission/neutral-input checks, queued requests, duplicate-request handling and execution through the core supervisor. |
-| [avionics/remote_ap_client.lua](../../source/core/avionics/remote_ap_client.lua) | Remote-computer AP interface stored on core for provisioning: destination review, request submission, acknowledgements and progress display. Runs on the provisioned remote. |
 | [avionics/remote_client.lua](<../../disk-builder/assets/remote-panel.lua>) | Remote-computer status interface stored on core for provisioning. Shows overview, fleet, lift, propulsion, navigation and logs on the paired remote. |
 | [avionics/remote_install.lua](../../source/core/avionics/remote_install.lua) | Core Utilities workflow for installing and pairing a docked remote, managing remote flight permissions and serving authenticated remote requests. |
 | [avionics/restart.lua](../../source/core/avionics/restart.lua) | Coordinates deliberate core/navigator restarts, writes a one-shot flight-intent checkpoint and restores it through telemetry recovery. |

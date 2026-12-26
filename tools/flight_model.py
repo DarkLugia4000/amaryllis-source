@@ -268,7 +268,7 @@ class PlanarPlant:
 
 @dataclass
 class HeadingLoop:
-    """Core's selected-heading cascade (thrust.lua) with shipped heading_control settings.
+    """Historical heading cascade used as the route-guidance reference model.
 
     Commanded yaw rate is 0.5 deg/s per degree of error (4 s of measured rate is
     subtracted during AP acquisition), the rate PID uses twice kp, and the output

@@ -73,9 +73,10 @@ existing guards.
 | Debug recording | Bridge Settings > debug recording | Bounded flight/control recording to /amaryllis-logs/ on a writable disk visible to core. Requires a separate recording disk; installer disks are refused. |
 | Windows read-only diagnostic bridge | Diagnostic client plus configured Windows host | Registered runtime snapshots, console history and supported timing data. Requires matching host registry, connected clients and authentication. Normal flight does not require this service. |
 | Reconnection probe | Existing reconnect-diagnostics helper | One-shot read-only diagnostic probe; does not restart/control flight tasks. |
-| Remote provisioning | Core Tools > Install / pair remote | Explicit reviewed installation onto a docked computer, with pairing and original-startup backup. Disk insertion alone does not trigger installation. |
+| Remote provisioning | Core Tools > Remote access > Install / pair new | Explicit reviewed installation onto a docked computer, with pairing and original-startup backup. Disk insertion alone does not trigger installation. |
 | Authenticated remote administration | Paired management client | Status/log inspection, bounded allowlisted file/config editing, reboot and auxiliary reinstall. Uses trusted admin/token and current boot/request checks. Distinct from read-only Windows diagnostics. |
-| Remote flight access | Core Tools > Remote flight access | Explicit grant/revoke of the separate flight capability for paired clients. |
+| Pocket altitude | Remote SYS > Set altitude | Review and confirm a world Y inside Core’s configured limits. With systems stopped, preset the next launch altitude. With systems ready, change the cockpit selection. AP retains control during routes and unfinished arrivals. |
+| Remote access | Core Tools > Remote access | Select a paired pocket and confirm a shared grant or revocation for AP, Anchor, Altitude, Systems, and Core Update. Grants survive Core reboots. Existing pockets with both legacy grants retain access. A pocket with only one legacy grant requires approval for the combined grant. |
 
 ## Windows and maintainer helpers
 

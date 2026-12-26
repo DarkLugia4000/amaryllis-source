@@ -1,4 +1,4 @@
--- Amaryllis Panel Home. Cached telemetry only; no flight or peripheral writes.
+-- Amaryllis Panel Home. Cached fleet views and onboard maintenance actions.
 -- This source lives inside core's existing runtime bundle.
 local Panel={}
 local ORDER={"core","navigator","heading-left","heading-right","heading-main","state",
@@ -251,8 +251,12 @@ function Panel:updateState()
     local snapshot=type(runtime)=="table" and runtime.running~=false and type(runtime.publishedAt)=="number" and
         type(os.clock)=="function" and os.clock()>=runtime.publishedAt and os.clock()-runtime.publishedAt<=2 and runtime.snapshot
     local assembly=type(snapshot)=="table" and snapshot.assembly
+    local systems=type(snapshot)=="table" and snapshot.systemsStartup
     if state.systems=="RUNNING" and type(assembly)=="table" and assembly.state=="DISASSEMBLED" then
         state.systems="RUNNING, DISASSEMBLED"
+    elseif state.systems=="RUNNING" and type(intent.paused)=="table" and type(systems)=="table" and
+        runtime.identityValid==true and systems.phase=="PAUSED" and systems.pauseVerified==true then
+        state.systems="PAUSED"
     end
     local deployment=readJSON("/installer/web/deployment.json")
     state.imported=type(deployment)=="table" and deployment.imported==true
@@ -264,9 +268,12 @@ function Panel.new(console,dependencies)
 end
 function Panel:choose(page)
     self.page=page;self.previous={};self.gasMixConfirm=nil
+    if page~="remoteReview" then self.remoteReview=nil end
+    if page~="remoteAccess" then self.remoteIssue=nil end
 end
 function Panel:back()
     local parent={status="home",computers="home",installation="home",logs="home",tools="home",services="tools",gasMix="tools",update="tools",
+        remoteAccess="tools",remoteReview="remoteAccess",
         computer="computers",errors="computer",details="computer",related="computer",installDetails="installation",
         overview="status",lift="status",propulsion="status",navigation="status",fleet="status"}
     self:choose(parent[self.page]or "home")
@@ -299,6 +306,7 @@ function Panel:frame(context,width,height)
     end
     local titles={home="HOME",status="STATUS",computers="COMPUTERS",computer="COMPUTER",errors="COMPUTER ERRORS",details="COMPUTER DETAILS",
         related="RELATED CORE LOGS",installation="INSTALLATION",installDetails="INSTALLATION DETAILS",logs="LOGS",tools="TOOLS",services="BACKGROUND SERVICES",gasMix="FIX GAS MIX LAG",update="UPDATE CORE",
+        remoteAccess="REMOTE ACCESS",remoteReview="CONFIRM REMOTE ACCESS",
         overview="OVERVIEW",lift="FLIGHT / LIFT",propulsion="PROPULSION",navigation="NAVIGATION",fleet="FLEET DIAGNOSTICS"}
     if self.page=="home" then put(2,3,"HOME")else button(2,3,8,1,"< Back","back");put(12,3,titles[self.page]or self.page:upper())end
     local computers=Panel.computers(context);local selected,firstIssue,online,issueCount=nil,nil,0,0
@@ -387,18 +395,72 @@ function Panel:frame(context,width,height)
     elseif self.page=="tools" then
         put(2,4,"F2: recovery shell")
         local list={{"Shell","shell"},{"Lua","lua"},{"Diagnostic client","diagnostics"},{"Full core view / edit IDs","fleet"},
-            {"Install / pair remote","remote-install"},{"Remote flight access","remote-ops"},{"Fix gas mix lag","gasMix"},
+            {"Remote access","remoteAccess"},{"Fix gas mix lag","gasMix"},
             {"Update core","update"},{"Repair fleet","fleet-repair"},{"Background services","services"}}
         -- Buttons sit on every second row; the list scrolls (arrows, page keys, mouse wheel)
         -- when they do not all fit, with the visible range shown bottom right.
         local fit=math.max(1,math.floor((height-2-5)/2)+1);local max=math.max(0,#list-fit)
         local offset=math.max(0,math.min(max,self.offsets.tools or 0));self.offsets.tools=offset
         for i=offset+1,math.min(#list,offset+fit)do
-            local item=list[i];local page=item[2]=="services"or item[2]=="gasMix"or item[2]=="update"
+            local item=list[i];local page=item[2]=="services"or item[2]=="gasMix"or item[2]=="update"or item[2]=="remoteAccess"
             button(2,5+(i-offset-1)*2,width-3,1,item[1].." >",page and item[2]or"tool:"..item[2])
         end
         if max>0 then put(width-13,height-1,string.format("%d-%d / %d",offset+1,math.min(#list,offset+fit),#list))end
         self.maxScroll,self.scrollKey=max,"tools"
+    elseif self.page=="remoteAccess" then
+        local remote=self.deps.remote or require("avionics.remote_install")
+        local ok,entries=pcall(remote.accessList)
+        self.remoteEntries={}
+        if not ok then
+            body({"REMOTE ACCESS UNAVAILABLE",clean(entries)},5,height-3)
+        elseif #entries==0 then
+            put(2,5,"No paired pockets.")
+        else
+            local capacity=height-12
+            local lastOffset=math.max(0,#entries-capacity)
+            local offset=math.min(lastOffset,self.offsets.remoteAccess or 0)
+            local last=math.min(#entries,offset+capacity)
+            local accessX=width-10
+            put(3,5,"ID");put(16,5,"POCKET");put(accessX,5,"ACCESS")
+            for index=offset+1,last do
+                local entry=entries[index]
+                local y=7+index-offset-1
+                local bg=index%2==0 and "7" or "f"
+                local id=entry.id and ("#"..entry.id) or "UNBOUND"
+                put(2,y,"","0",bg,width-2)
+                put(3,y,id,"0",bg)
+                put(16,y,entry.label,"0",bg,accessX-17)
+                put(accessX,y,entry.allowed and "ALLOWED" or "DENIED",entry.allowed and "5" or "0",bg)
+                put(width-2,y,">","0",bg)
+                self.remoteEntries[entry.pair]=entry
+                frame.links[#frame.links+1]={x=2,y=y,w=width-2,h=1,action="remote:"..entry.pair}
+            end
+            self.offsets.remoteAccess=offset
+            self.maxScroll,self.scrollKey=lastOffset,"remoteAccess"
+            if lastOffset>0 then
+                if offset>0 then button(2,height-3,9,1,"< Prev","remotePrev") end
+                if last<#entries then button(width-10,height-3,9,1,"Next >","remoteNext") end
+                local counter=string.format("%d-%d / %d",offset+1,last,#entries)
+                put(math.floor((width-#counter)/2)+1,height-3,counter)
+            end
+            self.remoteCapacity=capacity
+        end
+        if self.remoteIssue then
+            for i,line in ipairs(wrap(self.remoteIssue,width-4)) do
+                if i>2 then break end
+                put(2,height-6+i,line)
+            end
+        end
+        button(2,height-2,width-3,1,"Install / pair new >","tool:remote-install")
+    elseif self.page=="remoteReview" and self.remoteReview then
+        local review=self.remoteReview
+        pair(5,"Computer",review.id and "#"..review.id or "UNBOUND")
+        pair(6,"Pocket",review.label)
+        pair(8,"Current access",review.allowed and "ALLOWED" or "DENIED")
+        put(2,10,"AP / Anchor / Altitude / Systems")
+        put(2,11,"Core Update")
+        button(2,height-2,half,1,review.allowed and "Revoke access" or "Allow access","remoteConfirm")
+        button(right,height-2,half,1,"Cancel","back")
     elseif self.page=="gasMix" then
         -- Fix gas mix lag: core restarts each chamber's trim probe link (maintenance_probe_cycle).
         local y=5
@@ -462,6 +524,21 @@ function Panel:action(action)
     elseif action=="issue"and self.firstIssue then self.selected=self.firstIssue.role;self:choose("computer")
     elseif action:sub(1,9)=="computer:"then self.selected=action:sub(10);self:choose("computer")
     elseif action:sub(1,5)=="tool:"then if self.deps.tool then self.deps.tool(action:sub(6))end;self.previous={}
+    elseif action=="remotePrev" or action=="remoteNext" then
+        local delta=action=="remotePrev" and -self.remoteCapacity or self.remoteCapacity
+        self.offsets.remoteAccess=math.max(0,math.min(self.maxScroll,self.offsets.remoteAccess+delta))
+    elseif action:sub(1,7)=="remote:" and self.page=="remoteAccess" then
+        local entry=self.remoteEntries[action:sub(8)]
+        if entry then
+            self.remoteReview=entry
+            self:choose("remoteReview")
+        end
+    elseif action=="remoteConfirm" and self.page=="remoteReview" and self.remoteReview then
+        local review=self.remoteReview
+        local remote=self.deps.remote or require("avionics.remote_install")
+        local ok,issue=pcall(remote.setAccess,review.pair,not review.allowed,review)
+        self:choose("remoteAccess")
+        if not ok then self.remoteIssue="Access change failed: "..clean(issue):gsub("^.-:%d+: ","",1) end
     elseif action=="gasmix:ask"then self.gasMixConfirm=true;self.previous={}
     elseif action=="gasmix:cancel"then self.gasMixConfirm=nil;self.previous={}
     elseif action=="gasmix:confirm"then

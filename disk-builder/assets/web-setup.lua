@@ -8,7 +8,7 @@
 --   you pick its role, registers with core, then installs its payload.
 -- base: the release address the loader found; command "update" (core's panel,
 -- Tools > Update core) goes straight to core's update.
-local base,command=...
+local base,command,remote=...
 local PROTOCOL="amaryllis.setup.v1"
 local CORE_MEDIA="/installer/web"
 local NODE_MEDIA="/amaryllis-web"
@@ -301,8 +301,15 @@ end
 -- (Recovery.preparation) shows each step; downloads count files and bytes.
 -- Core's programs stay unchanged until the restart. Returns nil and the
 -- reason when preparation fails; on success core restarts after a key.
-local function startCoreUpdate(id,release,latest)
-    if systemsLocked() then return nil,"PAUSE or STOP SYSTEMS before updating core" end
+local function startCoreUpdate(id,release,latest,request)
+    local function blocked()
+        if systemsLocked() then return "PAUSE or STOP SYSTEMS before updating core" end
+        if request and not request.authorized() then return "REMOTE UPDATE AUTHORITY CHANGED" end
+    end
+    local issue=blocked()
+    if issue then return nil,issue end
+    if os.__amaryllisCoreUpdateBusy then return nil,"CORE UPDATE BUSY" end
+    os.__amaryllisCoreUpdateBusy=true
     screen("AMARYLLIS CORE UPDATE | CORE #"..id)
     line(2,release.installedLabel.." -> "..latest.label,GRAY)
     local ok,recovery,record=pcall(function()
@@ -363,20 +370,27 @@ local function startCoreUpdate(id,release,latest)
         for _,target in ipairs(targets) do
             if target.path:sub(1,1)~="/" then target.path="/"..target.path end
         end
-        if systemsLocked() then error("PAUSE or STOP SYSTEMS before updating core",0) end
+        local blockedReason=blocked()
+        if blockedReason then error(blockedReason,0) end
         local prepared=Recovery.prepare({id=id,base=latest.base,releaseId=nextRelease.releaseId,from=release.installedId,
             fromLabel=release.installedLabel,toLabel=releaseLabel(nextRelease),view=view,
             files=targets,replace={CORE_MEDIA},startup=assert(plan.startup,"Release lacks core's startup"),
-            launcher=files["update-recovery.lua"],admit=function() return not systemsLocked() end})
+            launcher=files["update-recovery.lua"],admit=function() return not blocked() end})
         return Recovery,prepared
     end)
-    if not ok then return nil,recovery end
-    os.pullEvent("key")
-    if systemsLocked() then
-        recovery.cancel(record)
-        return nil,"PAUSE or STOP SYSTEMS before updating core"
+    if not ok then os.__amaryllisCoreUpdateBusy=nil;return nil,recovery end
+    local gateOK,gateReason=pcall(function()
+        if not request then os.pullEvent("key") end
+        return blocked()
+    end)
+    if not gateOK or gateReason then
+        local cancelled,cancelError=pcall(recovery.cancel,record)
+        os.__amaryllisCoreUpdateBusy=nil
+        return nil,cancelled and gateReason or cancelError
     end
+    if request then request.report("REBOOTING") end
     os.reboot()
+    os.__amaryllisCoreUpdateBusy=nil
 end
 local function roleOrder(release)
     local order={"core"};for _,role in ipairs(release.roleOrder) do order[#order+1]=role end
@@ -766,9 +780,29 @@ local function updateCommand(Setup,release,id,latest)
     return message("UPDATE NOT STARTED",lines,RED)
 end
 
+-- Summary: Check a published release or install the release already confirmed on the pocket.
+local function remoteUpdateCommand(Setup,release,id,latest,lookupIssue)
+    if lookupIssue then return {phase="FAILED",reason=lookupIssue} end
+    if not remote.authorized() then return {phase="FAILED",reason="REMOTE UPDATE AUTHORITY CHANGED"} end
+    if command=="remote-check" then
+        if not latest then return {phase="CURRENT",label=release.installedLabel} end
+        return {phase="AVAILABLE",label=latest.label,releaseId=latest.releaseId}
+    end
+    if not latest or latest.releaseId~=remote.releaseId then
+        return {phase="FAILED",reason="PUBLISHED RELEASE CHANGED; CHECK AGAIN"}
+    end
+    if Setup.deployment(CORE_MEDIA,release).imported~=true then
+        return {phase="FAILED",reason="IMPORT ASSIGNMENTS FIRST"}
+    end
+    local _,issue=startCoreUpdate(id,release,latest,remote)
+    if issue then return {phase="FAILED",reason=tostring(issue)} end
+    return {phase="REBOOTING",label=latest.label,releaseId=latest.releaseId}
+end
+
 -- Summary: Continue core registration, or offer core install and computer registration.
 local function main()
     assert(http,"HTTP is disabled in the ComputerCraft config (http.enabled)")
+    if os.__amaryllisCoreUpdateBusy then error("CORE UPDATE BUSY",0) end
     local id=os.getComputerID()
     local journal=readFile("/amaryllis-install.json");journal=journal and textutils.unserializeJSON(journal)
     -- An open update transaction belongs to the recovery launcher that
@@ -776,12 +810,14 @@ local function main()
     -- preparation that never handed over (or a closed transaction's last
     -- step) and is removed; core's programs were unchanged by it.
     if type(journal)=="table" and journal.role=="core" and fs.exists(UPDATE_RECORD) then
+        if remote then return {phase="FAILED",reason="CORE UPDATE RECOVERY PENDING"} end
         if readFile("/startup.lua")==UPDATE_STUB then
             return message("CORE UPDATE IN PROGRESS",{"Restart core to continue the update."},YELLOW)
         end
         fs.delete(UPDATE_FOLDER)
     end
     if type(journal)=="table" and journal.role=="core" and fs.exists(UPDATE_MARKER) then
+        if remote then return {phase="FAILED",reason="CORE UPDATE RECOVERY PENDING"} end
         local ok,issue=pcall(resumeCoreUpdate,id)
         if not ok then return coreUpdateFailed(id,issue) end
         return
@@ -824,21 +860,24 @@ local function main()
             if candidateId and (fromLocal or candidateId~=release.installedId) then
                 latest={base=base,releaseId=candidateId,label=candidateLabel,fromLocal=fromLocal}
             end
-        elseif command=="update" then
+        elseif command=="update" or remote then
             lookupIssue="Published release address is invalid."
         end
         if fs.exists(RESET_MARKER) then
+            if remote then return {phase="FAILED",reason="CORE RESET PENDING"} end
             line(4,"Resetting installation...")
             Setup.unassignCore(CORE_MEDIA,release,id)
             Setup.installCore(CORE_MEDIA,release,id)
             fs.delete(RESET_MARKER)
         end
+        if remote then return remoteUpdateCommand(Setup,release,id,latest,lookupIssue) end
         if command=="update" then
             if lookupIssue then return message("RELEASE LOOKUP FAILED",wrap(lookupIssue,term.getSize()-1),RED) end
             return updateCommand(Setup,release,id,latest)
         end
         return coreScreen(Setup,release,id,source.base,latest)
     end
+    if remote then return {phase="FAILED",reason="CORE WEB INSTALL REQUIRED"} end
     screen("AMARYLLIS WEB SETUP | #"..id)
     line(3,"1  Install core on this computer")
     line(4,"2  Register this computer with core")
@@ -861,4 +900,5 @@ end
 
 local ok,issue=pcall(main)
 term.setTextColor(colors.white)
+if remote then return ok and issue or {phase="FAILED",reason=tostring(issue)} end
 if not ok then printError("Amaryllis web setup: "..tostring(issue)) end

@@ -466,10 +466,14 @@ local flight = Flight.new(config)
 local remoteAP=require("avionics.remote_ap").new(io,flight)
 io.remoteAP=remoteAP
 os.__amaryllisRemoteAP={
-    -- Summary: Dispatch the paired remote packet to remote AP request handling.
+    -- Summary: Dispatch paired status and command packets to the Core supervisor.
     request=function(sender,pair,packet) return remoteAP:request(sender,pair,packet) end,
-    status=function(pair) return remoteAP:status(pair) end,
-    enable=function(value) return remoteAP:setEnabled(value) end}
+    -- Summary: Invalidate pending reviews after a grant changes and cancel a revoked remote's route.
+    accessChanged=function(pair,allowed)
+        local ap=io.autopilot
+        remoteAP:invalidate(not allowed and ap and ap.remoteOwner==pair and "REMOTE ACCESS REVOKED" or nil)
+    end,
+    workUpdate=function(worker) return remoteAP:workUpdate(worker) end}
 flight.storage=Storage
 flight:configureEmergencyLock(Storage,{fs=fs,textutils=textutils})
 flight:configureLevelMemory(Storage,{fs=fs,textutils=textutils})
@@ -748,7 +752,7 @@ local function runtime()
             serviceCockpit(io:nowSeconds())
             local remoteOK,remoteIssue=pcall(metrics.measure,metrics,"remote_ap",remoteAP.step,remoteAP,io:nowSeconds())
             if not remoteOK then
-                remoteAP.enabled=false
+                remoteAP:invalidate("REMOTE COMMAND WORKER ERROR")
                 if type(os.__amaryllisLog)=="function" then pcall(os.__amaryllisLog,"Remote AP worker: "..tostring(remoteIssue),"core.remote-ap") end
             end
             io.stateTargetAltitude=flight.controls and flight.controls.targets and flight.controls.targets.altitude or flight.target

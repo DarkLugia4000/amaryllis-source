@@ -372,13 +372,14 @@ assert(lib.entries[1].name=='Home' and lib.entries[2].name=='Harbour')
 
 CASES.update({
 'remote_activation_and_pairing_preserved': r"""
-reset();FILES['/avionics/remote_client.lua']='return 1';FILES['/avionics/remote_ap_client.lua']='return 2'
+reset();FILES['/avionics/remote_client.lua']='return 1'
 FILES['/disk/startup.lua']='print("original")'
 local result=Modules.Remote.install(Modules.Remote.inspect('drive'))
 assert(FILES['/disk/remote/original-startup.lua']=='print("original")')
 local active=FILES['/disk/remote/active.json'];local cfg=FILES['/disk/amaryllis-remote.json']
 local record=Modules.Storage.readJson('/avionics/data/remotes.json')
 record.remotes[result.pairID].flightAllowed=true
+record.remotes[result.pairID].managementAllowed=true
 assert(Modules.Storage.writeJson('/avionics/data/remotes.json',record))
 FILES['/avionics/remote_client.lua']='return 3'
 result=Modules.Remote.install(Modules.Remote.inspect('drive'))
@@ -386,26 +387,83 @@ local before=textutils.unserializeJSON(cfg)
 local after=textutils.unserializeJSON(FILES['/disk/amaryllis-remote.json'])
 assert(after.pairID==before.pairID and after.token==before.token and after.coreID==before.coreID)
 if not BUNDLED then assert(FILES['/disk/remote/active.json']~=active) end
-assert(Modules.Storage.readJson('/avionics/data/remotes.json').remotes[result.pairID].flightAllowed)
+assert(Modules.Storage.readJson('/avionics/data/remotes.json').remotes[result.pairID].controlAllowed)
 assert(os.__amaryllisRemotePermissions[result.pairID] and not os.__amaryllisRemoteInstallLock)
 assert(FILES['/disk/remote/original-startup.lua']=='print("original")')
 """,
 'remote_failed_activation_restores_registry_and_permissions': r"""
-reset();FILES['/avionics/remote_client.lua']='return 1';FILES['/avionics/remote_ap_client.lua']='return 2'
+reset();FILES['/avionics/remote_client.lua']='return 1'
 FILES['/disk/startup.lua']='original()'
-local registry={schemaVersion=1,coreID=0,remotes={prior={token=string.rep('a',64),flightAllowed=true}}}
+local registry={schemaVersion=1,coreID=0,remotes={prior={token=string.rep('a',64),controlAllowed=true}}}
 local old=textutils.serializeJSON(registry);FILES['/avionics/data/remotes.json']=old
 os.__amaryllisRemotePermissions={prior=true}
 FAIL='write';FAILPATH='/disk/remote/active.json.remote-tmp'
 local ok=pcall(Modules.Remote.install,Modules.Remote.inspect('drive'));assert(not ok)
 assert(FILES['/disk/startup.lua']=='original()' and not FILES['/disk/amaryllis-remote.json'])
 assert(FILES['/avionics/data/remotes.json']==old and not os.__amaryllisRemoteInstallLock)
-assert(Modules.Storage.readJson('/avionics/data/remotes.json').remotes.prior.flightAllowed)
+assert(Modules.Storage.readJson('/avionics/data/remotes.json').remotes.prior.controlAllowed)
 local n=0;for _ in pairs(os.__amaryllisRemotePermissions) do n=n+1 end
 assert(n==1 and os.__amaryllisRemotePermissions.prior,'restore in-memory permissions with registry')
 """,
+'remote_grant_is_restored_on_each_core_boot': r"""
+reset()
+local path='/avionics/data/remotes.json'
+FILES[path]=textutils.serializeJSON({schemaVersion=1,coreID=0,remotes={
+    full={token=string.rep('a',64),flightAllowed=true,managementAllowed=true},
+    apOnly={token=string.rep('b',64),flightAllowed=true},
+    managementOnly={token=string.rep('c',64),managementAllowed=true}
+}})
+os.pullEventRaw=function() return coroutine.yield() end
+peripheral.getNames=function() return {} end
+os.getComputerLabel=function() return "core" end
+local reply,previousRednet=nil,rednet
+rednet={send=function(_,packet) reply=packet end}
+local function boot()
+    os.__amaryllisRemotePermissions=nil
+    local server=coroutine.create(Modules.Remote.serve)
+    assert(coroutine.resume(server,nil,function(_,pair,packet)
+        return {action=packet.action,access=os.__amaryllisRemotePermissions[pair]}
+    end))
+    return os.__amaryllisRemotePermissions,server
+end
+local function request(server,action,bootID)
+    reply=nil
+    local packet={v=1,pairID='apOnly',token=string.rep('b',64),requestID=action,
+        action=action,boot=bootID,sentAt=os.epoch('utc')}
+    assert(coroutine.resume(server,'rednet_message',7,packet,Modules.Remote.protocol))
+    assert(reply)
+    return reply
+end
+local permissions,server=boot()
+assert(permissions.full and not permissions.apOnly and not permissions.managementOnly)
+Modules.Remote.setAccess('apOnly',true)
+Modules.Remote.setAccess('full',false)
+local priorBoot=request(server,'hello').boot
+permissions,server=boot()
+assert(not permissions.full and permissions.apOnly and not permissions.managementOnly)
+assert(not request(server,'manage_start',priorBoot).ok)
+local hello=request(server,'hello')
+assert(hello.ok and hello.boot~=priorBoot)
+for _,action in ipairs({'remote_status','ap_status','ap_send','manage_start','update_check'}) do
+    local response=request(server,action,hello.boot)
+    assert(response.ok and response.data.access and response.data.action==action)
+end
+local access=Modules.Remote.accessList()
+assert(access[1].pair=='apOnly' and access[1].id==7 and access[1].allowed)
+assert(access[1].token==nil)
+local reviewed=access[1]
+Modules.Remote.setAccess('apOnly',false)
+local accepted,reason=pcall(Modules.Remote.setAccess,'apOnly',false,reviewed)
+assert(not accepted and reason:find('Remote changed',1,true))
+assert(not os.__amaryllisRemotePermissions.apOnly)
+Modules.Remote.setAccess('apOnly',true)
+local saved=Modules.Storage.readJson(path).remotes
+assert(saved.apOnly.controlAllowed and not saved.full.controlAllowed)
+assert(saved.apOnly.flightAllowed==nil and saved.apOnly.managementAllowed==nil)
+rednet=previousRednet
+""",
 'remote_media_change_stops_before_activation': r"""
-reset();FILES['/avionics/remote_client.lua']='return 1';FILES['/avionics/remote_ap_client.lua']='return 2'
+reset();FILES['/avionics/remote_client.lua']='return 1'
 FILES['/disk/startup.lua']='original()'
 local move=fs.move
 fs.move=function(a,b)
@@ -619,6 +677,194 @@ def runtime():
  return lua
 class PersistentModesTests(unittest.TestCase):
  """Each TESTS case runs as its own test against the current control modules."""
+
+ def test_remote_altitude_selects_the_cockpit_target_and_respects_authority(self):
+  lua=runtime()
+  lua.execute(fixture_source()+r"""
+local io,f,ops,packet,execute,clock,permissions=fixture()
+local limits=f.config
+local selected=f.controls.targets
+local function request(y)
+    local nav=ops:status("one")
+    return packet("manage_altitude",{previousY=nav.selectedAltitude,targetY=y,altitudeMode=nav.altitudeMode or "HOLD"})
+end
+local function rejected(p,fragment)
+    local before=selected.altitude
+    local outcome,ack=execute(p)
+    local result=ack.status=="REJECTED" and ack or outcome
+    assert(result.status=="REJECTED" and result.reason:find(fragment,1,true),tostring(result.reason))
+    assert(selected.altitude==before)
+end
+f.enabled=false
+local info=ops:status("one")
+assert(info.altitudeMode=="PRESET" and info.minimumY==limits.minimum_world_y and info.maximumY==limits.altitude_ceiling)
+local command=request(155)
+local result=execute(command)
+assert(result.status=="ACCEPTED",result.reason)
+assert(selected.altitude==155 and not f.enabled and not f:activeSystemsRun())
+assert(f:systemsTarget(io)==155)
+rejected(request(limits.minimum_world_y-1),"LIMITS")
+rejected(request(limits.altitude_ceiling+1),"LIMITS")
+rejected(request(0/0),"INVALID ALTITUDE")
+rejected(request("125"),"INVALID ALTITUDE")
+local prelaunch=request(160)
+f.enabled=true
+local run={phase="READY",airborne=true,target=155}
+f.systems.run=run
+local guarded=0
+function f:systemsGuard(ship,now,live)
+    assert(ship==io and now==clock.now and live==run)
+    guarded=guarded+1
+    return true
+end
+rejected(prelaunch,"SELECTION CHANGED")
+io.positionAnchor={active=true}
+local accepted=request(185)
+assert(execute(accepted).status=="ACCEPTED")
+assert(guarded==1 and selected.altitude==185 and io.positionAnchor.active)
+selected.altitude=190
+assert(execute(accepted).status=="ACCEPTED" and selected.altitude==190 and guarded==1)
+local pending=request(180)
+assert(ops:request(63,"one",pending).status=="PENDING")
+selected.altitude=199
+ops:step(clock.now)
+assert(ops:request(63,"one",{action="remote_result",commandID=pending.commandID}).status=="REJECTED")
+assert(selected.altitude==199)
+local pilot=request(185)
+io.inputs.raw.altitude_up=15
+rejected(pilot,"PILOT ALTITUDE")
+io.inputs.raw.altitude_up=0
+local manual=request(180)
+io.autopilot={active=true}
+rejected(manual,"AP CONTROLS")
+io.autopilot=nil
+run.phase="MAIN_LIFT"
+rejected(request(180),"WAIT FOR SYSTEMS READY")
+run.phase="READY"
+f.systemsPaused={}
+rejected(request(180),"PAUSED")
+f.systemsPaused=nil
+io.vessel.at=-50
+rejected(request(180),"FRESH ALTITUDE")
+io.vessel.at=clock.now
+function f:systemsGuard() return false,"LIFT GUARD FAILED" end
+rejected(request(180),"LIFT GUARD FAILED")
+permissions.one=false
+rejected(request(180),"REMOTE ACCESS")
+""")
+
+ def test_pocket_uses_flight_checks_and_a_shared_grant(self):
+  lua=runtime()
+  lua.execute(fixture_source()+r"""
+local io,f,p,clock=setup()
+local grant=false
+local ops=Ops.new(io,f,{
+    epoch=function() return clock.epoch end,
+    permission=function(pair) return grant and pair=="pocket" end
+})
+local function request(action,id)
+    return ops:request(2,"pocket",{action=action,commandID=id,coreSession=io.session,
+        pilotRevision=ops.pilotRevision or 0,sentAt=clock.epoch})
+end
+local function result(id)
+    return request("remote_result",id)
+end
+io.vessel.position={x=704.2,z=-543.4}
+io.vessel.verticalSpeed=0
+assert(ops:status("pocket").x==704.2 and ops:status("pocket").z==-543.4)
+os.__amaryllisRuntime={session=io.session,publishedAt=os.clock(),running=true,
+    snapshot={faults={"FR: LIFT FAULT","CHECK BOILER EFFICIENCY","FR: LIFT FAULT"},
+        emergencyLift={latched=true}}}
+local issues=ops:status("pocket").issues
+assert(#issues==3 and issues[1].tone=="red" and issues[2].text=="FR: LIFT FAULT" and issues[3].tone=="yellow")
+os.__amaryllisRuntime.publishedAt=os.clock()-5
+assert(ops:status("pocket").issues==nil,"stale Core reports cannot claim status clear")
+io.vessel.positionUnavailable=true
+assert(ops:status("pocket").x==nil and ops:status("pocket").z==nil)
+assert(request("manage_start","start").status=="REJECTED")
+assert(request("ap_cancel","no_ap").status=="REJECTED")
+grant=true
+assert(ops:status("pocket").access and ops:status("pocket").permitted and ops:status("pocket").management)
+assert(request("ap_cancel","granted_ap").status=="PENDING")
+ops:step(10)
+assert(result("granted_ap").status=="REJECTED")
+local previousSession=io.session
+io.session="rebooted-core"
+local rebooted=Ops.new(io,f,{
+    epoch=function() return clock.epoch end,
+    permission=function(pair) return grant and pair=="pocket" end
+})
+assert(rebooted:status("pocket").access)
+local old={action="manage_stop",commandID="old",coreSession=previousSession,pilotRevision=0,sentAt=clock.epoch}
+assert(rebooted:request(2,"pocket",old).status=="REJECTED")
+old.coreSession=io.session
+assert(rebooted:request(2,"pocket",old).status=="PENDING")
+ops=rebooted
+ops:step(10)
+assert(request("manage_start","start").status=="PENDING")
+ops:step(10)
+assert(result("start").status=="REJECTED","remote start must run the flight preflight")
+f.stopReview={token="onboard",expires=40}
+assert(request("manage_stop","onboard").status=="PENDING")
+ops:step(10)
+assert(result("onboard").reason=="ONBOARD STOP REVIEW ACTIVE" and f.stopReview.token=="onboard")
+f.stopReview=nil
+local original=f.request
+local calls={}
+function f:request(ship,action,now)
+    calls[#calls+1]=action.type
+    if action.type=="systems_stop_confirm" then
+        assert(self.stopReview and self.stopReview.token==action.token)
+        return false,"STOP GATE REJECTED"
+    end
+    return original(self,ship,action,now)
+end
+assert(request("manage_stop","stop").status=="PENDING")
+ops:step(10)
+assert(result("stop").reason=="STOP GATE REJECTED")
+assert(table.concat(calls,",")=="systems_stop,systems_stop_confirm")
+assert(request("manage_stop","stop").status=="REJECTED" and #calls==2)
+assert(request("manage_pause","pause").status=="PENDING")
+grant=false
+ops:step(10)
+assert(result("pause").reason=="REMOTE ACCESS REVOKED" and #calls==2)
+""")
+
+ def test_pocket_update_work_runs_outside_flight_and_rechecks_authority(self):
+  lua=runtime()
+  lua.execute(fixture_source()+r"""
+local io,f,p,clock=setup()
+local grant=true
+local wake=0
+os.queueEvent=function(event) assert(event=="amaryllis_remote_update");wake=wake+1 end
+local ops=Ops.new(io,f,{epoch=function() return clock.epoch end,permission=function() return grant end})
+local function submit(action,id,release)
+    local response=ops:request(2,"pocket",{action=action,commandID=id,coreSession=io.session,
+        pilotRevision=ops.pilotRevision or 0,sentAt=clock.epoch,releaseId=release})
+    assert(response.status=="PENDING")
+    ops:step(10)
+end
+submit("update_install","early","published")
+assert(wake==0 and ops.updateJob==nil)
+submit("update_check","check")
+assert(wake==1 and ops.updateJob and ops:status("pocket").update.phase=="CHECKING")
+ops:workUpdate(function(packet, authorized)
+    assert(packet.action=="update_check" and authorized())
+    return {phase="AVAILABLE",releaseId="published",label="v4"}
+end)
+submit("update_install","wrong","other")
+assert(wake==1 and ops.updateJob==nil)
+submit("update_install","install","published")
+assert(wake==2 and ops:status("pocket").update.phase=="PREPARING")
+ops:workUpdate(function(packet, authorized)
+    assert(packet.releaseId=="published" and authorized())
+    grant=false
+    assert(not authorized())
+    return {phase="FAILED",reason="REMOTE UPDATE AUTHORITY CHANGED"}
+end)
+assert(not ops.updateJob and ops:status("pocket").update.phase=="FAILED")
+""")
+
 for name,case in MODE_TESTS.items():
  def run(self,case=case):
   lua=runtime();count=lua.execute(fixture_source()+'\n'+case+'\nreturn checks');self.assertGreater(count,0)

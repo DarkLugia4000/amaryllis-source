@@ -416,13 +416,20 @@ f.request=function(self,context,action,at) assert(action.type=='ap_engage');retu
 local Ops=require('avionics.remote_ap')
 io.propulsionHeartbeat=10
 local ops=Ops.new(io,f,{epoch=function() return 1000 end,permission=function() return true end})
-assert(ops:setEnabled(true))
+assert(ops:status('pair').access)
 local result=ops:request(99,'pair',{action='ap_send',commandID='one',coreSession=io.session,
-    generation=ops.generation,sentAt=1000,destination={name='ignored',x=500,z=0,altitude=180,cruiseSpeed=3}})
+    pilotRevision=ops.pilotRevision,sentAt=1000,destination={name='ignored',x=500,z=0,altitude=180,cruiseSpeed=3}})
 assert(result.status=='PENDING');ops:step(10)
 assert(ap.active and ap.remoteOwner=='pair' and ap.route.entries[1].name=='Remote CMD')
 assert(ap.draft.name==original.name and ap.draft.x==original.x and ap:checkpoint()==nil)
 assert(step(ap,io,c,11,0,0,90,3,0).apPrimaryIdle)
+local previousRevision=ops.pilotRevision
+ops:pilotAction({type='cockpit_mode'})
+ops:step(11)
+assert(not ap.active and ops:status('pair').access)
+local stale=ops:request(99,'pair',{action='ap_cancel',commandID='stale',coreSession=io.session,
+    pilotRevision=previousRevision,sentAt=1000})
+assert(stale.status=='REJECTED')
 """,
 'remote_status_shows_the_same_display_state': r"""
 local ap,io,c=fixture()
@@ -1598,6 +1605,77 @@ assert(step(14,90).state=='SATURATED')
 assert(step(14.5,91.4).state=='TURNING','rate recovery clears saturation')
 """)
 
+    def test_sel_heading_small_and_large_turns_settle_without_recrossing(self):
+        from tools.flight_model import PlanarPlant
+
+        persistence.PersistenceTests.setUpClass()
+        lua = persistence.PersistenceTests().runtime(False)
+        lua.globals().CONFIG = table(lua, json.loads((project.ROOT / "source/core/avionics/config.json").read_bytes()))
+        lua.execute(AP_HARNESS + """
+function headingTurn(target)
+    local _,io,c,t=fixture()
+    io.autopilot=nil
+    c.modes.heading='SEL';c.targets.heading=target
+    local config=t.config.thrust
+    config.heading_control.maximum_yaw_rate_degrees_per_second=1.5
+    return function(at,heading,applied)
+        local levels=assert(Thrust.mixLateral(0,applied,config.lateral_mixer))
+        for _,quad in ipairs({'lb','rb','ls','rs'}) do
+            t.controllers['thrust-'..quad]={statusAt=at,
+                status={applied=levels,readbackAgeSeconds=0}}
+        end
+        assert(math.abs(t:appliedLateralYaw(at)-applied)<=1e-6,'applied output must round-trip through the mixer deadband')
+        assert(t:appliedLateralYaw(at+3)==nil,'a stale drive must not contribute to braking lead')
+        sample(io,at,0,0,heading,0,0)
+        local demand=t:headingDriveDemand(io,at,c)
+        return demand,t.headingControl.targetYawRate
+    end
+end
+""")
+        for delta in (5, -5, 30):
+            with self.subTest(delta=delta):
+                target = 90 + delta
+                controller = lua.globals().headingTurn(target)
+                plant = PlanarPlant(heading=90)
+                side = 1 if delta > 0 else -1
+                last_side = side
+                crossings, overshoot, peak_request, peak_demand = 0, 0, 0, 0
+                approach_start, last_outside_hold, last_outside_one = None, 0, 0
+                applied = 0
+                for tick in range(600):
+                    demand, request = controller(10 + tick * 0.5, plant.heading, applied)
+                    # Follow the lateral output slew and release before reversing the drives.
+                    goal = 0 if demand * applied < 0 else demand
+                    step = (0.10 if abs(goal) < abs(applied) else 0.16) * 0.5
+                    applied += max(-step, min(step, goal - applied))
+                    plant.step(applied, 0, 0, 0.5)
+                    error = target - plant.heading
+                    if approach_start is None and abs(error) <= 5:
+                        approach_start = plant.time
+                    if abs(error) > 1:
+                        last_outside_one = plant.time
+                    if abs(error) > 0.5 or abs(plant.yaw_rate) > 0.1:
+                        last_outside_hold = plant.time
+                    if abs(error) > 0.01:
+                        current_side = 1 if error > 0 else -1
+                        if current_side != last_side:
+                            crossings += 1
+                            last_side = current_side
+                    overshoot = max(overshoot, -side * error)
+                    peak_request = max(peak_request, abs(request or 0))
+                    peak_demand = max(peak_demand, abs(demand))
+                self.assertLess(overshoot, 1)
+                self.assertLessEqual(crossings, 1)
+                self.assertIsNotNone(approach_start)
+                self.assertLess(last_outside_hold - approach_start, 70)
+                self.assertLess(abs(target - plant.heading), 0.25)
+                self.assertLess(abs(plant.yaw_rate), 0.1)
+                self.assertAlmostEqual(peak_request, 1.5 if delta == 30 else 1.25)
+                if delta == 30:
+                    self.assertGreaterEqual(peak_demand, 0.98)
+                else:
+                    self.assertLessEqual(last_outside_one + 0.5, 20)
+
     def test_heading_state_reads_holding_on_target_with_a_trace_of_demand(self):
         # Recording 0-1796134135045: 0.002-0.06 deg off with no measurable yaw, the
         # loop kept 0.001-0.003 yaw demand and the status read TURNING throughout.
@@ -2726,6 +2804,58 @@ f:configureLevelMemory({readJson=function(name) path=name;return nil end})
 assert(path=="/avionics/data/steam-level-bias.json")
 """)
 
+    def test_vertical_drag_trim_redistributes_steam_without_learning_transit_pitch(self):
+        self.run_case(r"""
+local io,f=setup()
+f.systems.run={phase="READY",airborne=true}
+io.nodeFresh=function() return true end
+local quads={"FL","FR","BL","BR"}
+io.nodes=nodes({FL=161.15,FR=161.15,BL=158.85,BR=158.85})
+local baseline={}
+for i,q in ipairs(quads) do
+    local providers=io.nodes[q].providers
+    providers.probe={controlRole="fine",gasType="default",gasTypeValid=true}
+    providers.vent=nil
+    baseline[q]={probe=100}
+    for j=1,i do
+        local name="vent"..j
+        providers[name]={controlRole="bulk",gasType="steam",gasTypeValid=true,present=true,
+            writable=true,targetValid=true,signalValid=true,signalStrength=15,attachedValid=true,attached=true,
+            maxTarget=2000,minimumNonzeroTarget=50}
+        baseline[q][name]=1200/i
+    end
+end
+local function step(now,speed,age,capacity)
+    io.vessel.valid=true
+    io.vessel.at=now-age
+    io.vessel.verticalSpeed=speed
+    for _,q in ipairs(quads) do io.nodes[q].lastSeen=now end
+    assert(f:updateTrim(io,baseline,1,1,now))
+    local maps,applied=f:applyCoarseSteamTrim(io,baseline,{rawPerQuadrantMaximum=capacity},now)
+    local front,total=0,0
+    for i,q in ipairs(quads) do
+        assert(maps[q].probe==baseline[q].probe)
+        for _,delta in pairs(applied[q]) do
+            total=total+delta
+            if i<=2 then front=front+delta end
+        end
+    end
+    assert(total==0)
+    return front
+end
+local hover=step(10,0,0)
+assert(step(11,2.2,0)==hover-80)
+assert(step(12,-2.2,0)==hover+80)
+assert(step(13,0.2,0)==hover)
+assert(step(14,3,100)==hover,"discard stale speed")
+for now=15,40 do step(now,2.2,0) end
+assert(f.leveling.coarseSteamTrimIntegral.pitch==0 and f.leveling.steamBiasApplied.pitch==0)
+assert(step(41,0,0)==hover,"leave no drag trim in the hover output")
+assert(step(42,-30,0)==hover+128,"bound the drag correction")
+local capped=step(43,-30,0,2000)
+assert(capped>0 and capped<hover+128 and f.leveling.trimStatus.coarseSteamTrimLimited)
+""")
+
     def test_retired_trial_options_do_not_change_systems_trim(self):
         self.run_case(r"""
 CONFIG.altitude_control.fine_steam_trim_enabled=false
@@ -3616,31 +3746,31 @@ function put(path,text) local h=fs.open(path,"w");h.write(text or "");h.close() 
         lua.execute('panel:choose("tools")')
         text = lua.execute("return screen()")
         self.assertIn("Shell >", text)
-        self.assertIn("1-7 / 10", text)
+        self.assertIn("1-7 / 9", text)
         self.assertNotIn("Background services >", text)
         lua.execute('panel:input("key",keys.down)')
         text = lua.execute("return screen()")
         self.assertNotIn("Shell >", text)
         self.assertIn("Update core >", text)
-        self.assertIn("2-8 / 10", text)
+        self.assertIn("2-8 / 9", text)
         lua.execute('panel:input("key",keys.down)')
         text = lua.execute("return screen()")
         self.assertIn("Repair fleet >", text)
-        self.assertIn("3-9 / 10", text)
+        self.assertIn("3-9 / 9", text)
         lua.execute('TOOLS={};panel.deps.tool=function(mode) TOOLS[#TOOLS+1]=mode end')
         lua.execute('press("Repair fleet >")')
         self.assertEqual(lua.execute("return TOOLS[1]"), "fleet-repair")
         lua.execute('panel:input("key",keys.down)')
         text = lua.execute("return screen()")
         self.assertIn("Background services >", text)
-        self.assertIn("4-10 / 10", text)
+        self.assertIn("3-9 / 9", text)
         lua.execute('panel:input("mouse_scroll",-3)')
         self.assertIn("Shell >", lua.execute("return screen()"))
         lua.execute('press("Fix gas mix lag >")')
         self.assertIn("FIX GAS MIX LAG", lua.execute("return screen()"))
         tall = lua.execute('panel:choose("tools");local f=panel:frame(CONTEXT,51,26);return table.concat(f.text,"\\n")')
         self.assertIn("Background services >", tall)
-        self.assertNotIn("/ 10", tall)
+        self.assertNotIn("/ 9", tall)
 
 
 # ======================================================================

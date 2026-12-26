@@ -1,5 +1,5 @@
 -- Section: Pixel drawing | Bounded 16-colour navigator framebuffer operations.
-local P={width=342,height=216}
+local P={width=342,height=216,name="NAVIGATOR"}
 P.colors={white=0,cyan=9,yellow=4,purple=10,green=5,red=14,gray=7,black=15}
 -- Navigator branding uses the owner's purple and three shaded blue ribbon faces.
 P.palette={[10]=0x622A87,[12]=0x19366D,[1]=0x538BDB,[3]=0x99B2F2,[11]=0x3366CC}
@@ -56,6 +56,7 @@ P.font['_']='00000/00000/00000/00000/00000/00000/11111'
 P.font['|']='00100/00100/00100/00100/00100/00100/00100'
 P.font[';']='00000/00110/00110/00000/00110/00100/01000'
 P.font['%']='11001/11010/00100/01000/10110/00110/00000'
+P.font['#']='01010/01010/11111/01010/11111/01010/01010'
 P.font['&']='01100/10010/10100/01000/10101/10010/01101'
 P.font['<']='00001/00010/00100/01000/00100/00010/00001'
 P.font['>']='10000/01000/00100/00010/00100/01000/10000'
@@ -231,13 +232,16 @@ end
 -- Render geometry also drives zero-based monitor_touch mapping after resize.
 function P:flush(renderer)
  local m=renderer.monitor;local w,h=m.getSize(1)
- if type(w)~='number' or type(h)~='number' or w<342 or h<216 then return false,'NAVIGATOR NEEDS 342 X 216 PIXELS' end
- local scale=math.min(w/342,h/216);local dw,dh=math.floor(342*scale),math.floor(216*scale)
+ local width,height=self.width,self.height
+ if type(w)~='number' or type(h)~='number' or w<width or h<height then
+  return false,string.format('%s NEEDS %d X %d PIXELS',self.name,width,height)
+ end
+ local scale=math.min(w/width,h/height);local dw,dh=math.floor(width*scale),math.floor(height*scale)
  local ox,oy=math.floor((w-dw)/2),math.floor((h-dh)/2)
  local rows={}
  for y=0,dh-1 do
-  local source=self.rows[math.min(216,math.floor(y/scale)+1)];local row={}
-  for x=0,dw-1 do row[#row+1]=string.char(source[math.min(342,math.floor(x/scale)+1)]) end
+  local source=self.rows[math.min(height,math.floor(y/scale)+1)];local row={}
+  for x=0,dw-1 do row[#row+1]=string.char(source[math.min(width,math.floor(x/scale)+1)]) end
   rows[y+1]=table.concat(row)
  end
  local changed=renderer.pixelW~=w or renderer.pixelH~=h
