@@ -61,8 +61,7 @@ def lua_bootstrap(module):
 
 
 def refresh(root):
-    """Regenerate setup's embedded pre-install migration and refresh reviewed asset hashes."""
-    import hashlib,json
+    """Regenerate setup's embedded pre-install migration."""
     root=Path(root)
     module=(root/'source/library/packages/common/app-identity.lua').read_text(encoding='utf-8')
     p=root/'disk-builder/assets/setup.lua'
@@ -75,12 +74,5 @@ def refresh(root):
     else:
         source=block+'\n'+source
     p.write_bytes(source.replace('\n','\r\n').encode() if b'\r\n' in original else source.encode())
-    manifest=root/'disk-builder/assets/asset-hashes.json'
-    hashes=json.loads(manifest.read_bytes())
-    for name in ('setup.lua','installer.lua','web-setup.lua'):
-        hashes[name]=hashlib.sha256((manifest.parent/name).read_bytes()).hexdigest()
-    manifest.write_bytes((json.dumps(hashes,indent=2,sort_keys=True)+'\n').encode())
-
-
 if __name__=='__main__':
     refresh(Path(__file__).resolve().parents[1])

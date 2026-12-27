@@ -22,6 +22,25 @@ import zlib
 
 VERSION = "3.0.0"
 HOME = Path(__file__).resolve().parent
+SOURCE_BUILD = (HOME.parent / "project.py").is_file() and not (HOME / "VERSION").exists()
+ASSET_NAMES = (
+    "auxiliary-startup.lua",
+    "bootstrap-launcher.lua",
+    "core-media.lua",
+    "disk-download.lua",
+    "identity-watch.lua",
+    "install-pixels.lua",
+    "install-screen.lua",
+    "installer.lua",
+    "panel-console.lua",
+    "pastebin-loader.lua",
+    "remote-panel.lua",
+    "runtime-loader.lua",
+    "setup.lua",
+    "startup.lua",
+    "update-recovery.lua",
+    "web-setup.lua",
+)
 SOURCE_RUNTIME_PATHS = {
     "core/avionics/navigation/autopilot.lua": "avionics/autopilot.lua",
     "core/avionics/navigation/destinations.lua": "avionics/destinations.lua",
@@ -75,6 +94,26 @@ def decode(data, label):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+def asset_hashes(assets):
+    """Fingerprint exactly the bytes being packaged."""
+    return {name: sha(data) for name, data in assets.items()}
+
+
+def load_assets():
+    """Trust checkout edits, but require the complete shipped manifest in distributions."""
+    folder = HOME / "assets"
+    assets = {name: (folder / name).read_bytes() for name in ASSET_NAMES}
+    actual = asset_hashes(assets)
+    if not SOURCE_BUILD:
+        manifest = folder / "asset-hashes.json"
+        require(manifest.is_file(), "Missing builder asset manifest. Restore the utility's assets folder.")
+        expected = decode(manifest.read_bytes(), "builder assets")
+        require(isinstance(expected, dict) and set(expected) == set(ASSET_NAMES), "Invalid builder asset inventory.")
+        for name, digest in actual.items():
+            require(expected[name] == digest, f"Builder support file changed or is damaged: {name}. Restore the utility's assets folder.")
+    return assets
+
 
 
 def linked(path):
@@ -149,10 +188,9 @@ def project_inputs(root):
     for path in sorted(HOME.glob("*.py")):
         paths["builder/" + path.name] = path
     paths["builder/Start Builder.cmd"] = HOME / "Start Builder.cmd"
-    paths["builder/assets/asset-hashes.json"] = HOME / "assets/asset-hashes.json"
-    assets = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
-    for name in assets:
-        require(Path(name).name == name, "Invalid builder asset name.")
+    if not SOURCE_BUILD:
+        paths["builder/assets/asset-hashes.json"] = HOME / "assets/asset-hashes.json"
+    for name in ASSET_NAMES:
         paths["builder/assets/" + name] = HOME / "assets" / name
     return root, paths
 
@@ -323,9 +361,7 @@ def collect(core, include_learning=True, log=lambda s: None):
         if record.get("id") is not None:
             require(type(record["id"]) is int and 0 <= record["id"] <= 65535 and record["id"] not in ids, "The fleet registry contains invalid or duplicate IDs.")
             ids.add(record["id"])
-    loader = (HOME / "assets/runtime-loader.lua").read_bytes()
-    asset_hashes = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
-    require(sha(loader) == asset_hashes.get("runtime-loader.lua"), "Builder runtime loader changed or is damaged.")
+    assets = load_assets()
     payload = {}
     for directory in ("avionics", "packages", "installer"):
         root = core / directory
@@ -403,12 +439,6 @@ def collect(core, include_learning=True, log=lambda s: None):
                 notes.append("Included fine-steam roll/pitch bias.")
     else:
         notes.append("Saved learning was intentionally excluded.")
-    assets_manifest = decode((HOME / "assets/asset-hashes.json").read_bytes(), "builder assets")
-    assets = {}
-    for name in ("setup.lua", "startup.lua", "auxiliary-startup.lua", "bootstrap-launcher.lua", "installer.lua", "install-screen.lua", "core-media.lua", "runtime-loader.lua", "panel-console.lua", "remote-panel.lua", "disk-download.lua", "web-setup.lua", "update-recovery.lua", "pastebin-loader.lua", "install-pixels.lua"):
-        data = (HOME / "assets" / name).read_bytes()
-        require(sha(data) == assets_manifest.get(name), f"Builder support file changed or is damaged: {name}. Restore the utility's assets folder.")
-        assets[name] = data
     server = payload["/installer/server.lua"]
     require(b'"/installer/progress.lua"' in server and b"deps.progress:setFleet(fleet,ROLE_FILES)" in server and
             b"deps.progress:update(status)" in server and b"deps.progress:draw(status)" in server,
@@ -725,8 +755,8 @@ def build(selection, output_parent, include_learning=True, log=lambda s: None, b
             for name in ("updater.py", "bundling.py", "cc_settings.py"):
                 (update_helper / name).write_bytes((HOME / name).read_bytes())
             (update_helper / "assets/runtime-loader.lua").write_bytes(source["assets"]["runtime-loader.lua"])
-            for name in ("bootstrap-launcher.lua", "asset-hashes.json"):
-                (update_helper / "assets" / name).write_bytes((HOME / "assets" / name).read_bytes())
+            (update_helper / "assets/bootstrap-launcher.lua").write_bytes(source["assets"]["bootstrap-launcher.lua"])
+            (update_helper / "assets/asset-hashes.json").write_bytes(encode(asset_hashes(source["assets"])))
             (update_helper / "Update Amaryllis.cmd").write_bytes(helper_launcher("updater.py"))
             python_folder, python_note = bundle_python_runtime(staging / "python")
             log(python_note)

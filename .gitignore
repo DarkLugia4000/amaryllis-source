@@ -11,6 +11,7 @@ __pycache__/
 **/AGENTS.md
 **/.agents/
 **/comms.md
+**/codex/
 
 # Local work and outputs at the top level
 /.cache/
@@ -36,3 +37,6 @@ __pycache__/
 # Test leftovers
 /tests/.cache/
 /tests/windows-builder-tests-*/
+
+# Generated only in Disk Builder distributions
+/disk-builder/assets/asset-hashes.json

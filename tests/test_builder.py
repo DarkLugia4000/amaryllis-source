@@ -24,6 +24,32 @@ LOADER = (HOME / "assets/runtime-loader.lua").read_bytes()
 SOURCE = ROOT
 
 
+class AssetManifestTests(unittest.TestCase):
+    def test_source_edits_and_packaged_verification(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            assets = home / "assets"
+            assets.mkdir()
+            for name in bundled_builder.ASSET_NAMES:
+                (assets / name).write_bytes((HOME / "assets" / name).read_bytes())
+            manifest = assets / "asset-hashes.json"
+            panel = assets / "panel-console.lua"
+            with patch.object(bundled_builder, "HOME", home), patch.object(bundled_builder, "SOURCE_BUILD", True):
+                original = bundled_builder.load_assets()
+                panel.write_bytes(b"edited")
+                self.assertEqual(bundled_builder.load_assets()[panel.name], b"edited")
+                self.assertFalse(manifest.exists())
+                with patch.object(bundled_builder, "SOURCE_BUILD", False):
+                    with self.assertRaises(bundled_builder.BuildError):
+                        bundled_builder.load_assets()
+                    manifest.write_bytes(bundled_builder.encode(bundled_builder.asset_hashes(original)))
+                    with self.assertRaises(bundled_builder.BuildError):
+                        bundled_builder.load_assets()
+                    panel.write_bytes(original[panel.name])
+                    self.assertEqual(bundled_builder.load_assets(), original)
+
+
 @functools.cache
 def collected_checkout():
     """Collect and prepare this checkout's maintained sources once per test process.
@@ -796,8 +822,11 @@ class WindowsBuilderTests(unittest.TestCase):
         shutil.copytree(windows_builder.HOME / "assets", fake_home / "assets")
         for name in [p.name for p in windows_builder.HOME.glob("*.py")] + ["Start Builder.cmd"]:
             shutil.copy2(windows_builder.HOME / name, fake_home / name)
+        manifest = fake_home / "assets/asset-hashes.json"
+        manifest.write_bytes(windows_builder.encode(windows_builder.asset_hashes(windows_builder.load_assets())))
         (fake_home / "assets/setup.lua").write_text("broken")
-        with patch.object(windows_builder, "HOME", fake_home), self.assertRaisesRegex(windows_builder.BuildError, "damaged"):
+        with patch.object(windows_builder, "HOME", fake_home), patch.object(windows_builder, "SOURCE_BUILD", False), \
+                self.assertRaisesRegex(windows_builder.BuildError, "damaged"):
             windows_builder.build(self.project, self.output)
         self.assertEqual(list(self.output.iterdir()), [])
 

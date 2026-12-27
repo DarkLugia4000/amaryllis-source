@@ -12,14 +12,14 @@ spec = importlib.util.spec_from_file_location('builder', UTILITY/'builder.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 assert re.fullmatch(r'\d+\.\d+\.\d+', builder.VERSION)
-hashes = json.loads((UTILITY/'assets/asset-hashes.json').read_bytes())
-for name, digest in hashes.items():
-    assert hashlib.sha256((UTILITY/'assets'/name).read_bytes()).hexdigest() == digest
-names = ['builder.py', 'bundling.py', 'presentation.py', 'information.py', 'source_notes.py', 'updater.py', 'app_identity.py', 'cc_settings.py', 'Start Builder.cmd', 'README.md', 'CHANGELOG.md', 'assets/asset-hashes.json']
-names += ['assets/'+name for name in hashes]
+names = ['builder.py', 'bundling.py', 'presentation.py', 'information.py', 'source_notes.py', 'updater.py', 'app_identity.py', 'cc_settings.py', 'Start Builder.cmd', 'README.md', 'CHANGELOG.md']
 contents = {'Amaryllis Disk Builder/'+name: (UTILITY/name).read_bytes() for name in names}
 # Include a release snapshot so the standalone utility can build without a save or Git.
 snapshot = builder.ProjectSnapshot(HERE)
+assets = {name: snapshot.files[UTILITY/'assets'/name] for name in builder.ASSET_NAMES}
+for name, data in assets.items():
+    contents['Amaryllis Disk Builder/assets/'+name] = data
+contents['Amaryllis Disk Builder/assets/asset-hashes.json'] = builder.encode(builder.asset_hashes(assets))
 contents['Amaryllis Disk Builder/VERSION'] = snapshot.files[HERE/'VERSION']
 revision = builder.project_revision(HERE, builder.sha(builder.encode(snapshot.inputs)))
 for path, data in snapshot.files.items():

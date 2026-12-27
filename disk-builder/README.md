@@ -1,5 +1,8 @@
 # Amaryllis Disk Builder
 
+Source builds hash the registered Lua assets in memory. Edit existing assets directly. Register new files in ASSET_NAMES in builder.py. Windows packaging writes assets/asset-hashes.json into the ZIP. Standalone builds require that manifest and verify the packaged files against it.
+
+
 Build installation media from maintained Amaryllis source and update an existing
 installation. The utility works offline on Windows.
 
