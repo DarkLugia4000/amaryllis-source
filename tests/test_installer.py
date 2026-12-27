@@ -961,7 +961,7 @@ class WebSetupTests(unittest.TestCase):
     def core(self):
         network = {}
         core = Computer(network, 0)
-        core.key("one", "y")
+        core.key("one", "y", "y")
         self.assertIn("1/16 registered", core.text())
         return network, core
 
@@ -973,6 +973,11 @@ class WebSetupTests(unittest.TestCase):
         core.press(WEB_KEYS["y"], "z")  # QWERTZ: the key at the US Y position types z
         self.assertIn("Install core on computer #0? (y/n)", core.text())
         core.press(KEY_Z, "y")          # QWERTZ: the key marked Y reports keys.z and types y
+        self.assertIn("Make #0 fleet Core?", core.text())
+        self.assertNotIn("/amaryllis-install.json", core.files)
+        core.key("n")
+        self.assertNotIn("/startup.lua", core.files)
+        core.key("one", "y", "y")
         self.assertIn("1/16 registered", core.text())
 
     def test_core_installs_from_the_web_and_opens_registration(self):
@@ -997,7 +1002,7 @@ class WebSetupTests(unittest.TestCase):
         self.assertIn("/installer/web/core-startup.lua", core.files)
 
     def test_web_setup_installs_fine_steam_calibration_when_published(self):
-        core = Computer({}, 0, base=BASE2).key("one", "y")
+        core = Computer({}, 0, base=BASE2).key("one", "y", "y")
         self.assertIn("1/16 registered", core.text())
         self.assertEqual(core.json("/avionics/data/steam-level-bias.json"), _STEAM_SEED)
         self.assertNotIn("/avionics/data/level-bias.json", core.files)
@@ -1086,7 +1091,7 @@ term.write=function(...) DRAWS.write=DRAWS.write+1;return write(...) end
 class WebUndoTests(unittest.TestCase):
     def registered(self):
         network = {}
-        core = Computer(network, 0).key("one", "y")
+        core = Computer(network, 0).key("one", "y", "y")
         order = json.loads((WEB_MEDIA / "release.json").read_text())["roleOrder"]
         nodes = [Computer(network, 10 + n).key("two").key(*(["down"] * n), "enter", "y", "enter") for n in range(len(order))]
         return network, core, nodes, order
@@ -1112,7 +1117,7 @@ class WebUndoTests(unittest.TestCase):
 
     def test_uninstall_core_before_import_removes_its_files(self):
         network = {}
-        core = Computer(network, 0).key("one", "y", "u", "y")
+        core = Computer(network, 0).key("one", "y", "y", "u", "y")
         self.assertIn("Core uninstalled", core.text())
         self.assertEqual([p for p in core.files if not p.startswith("/rom")], [])
 
@@ -1125,7 +1130,7 @@ class WebUndoTests(unittest.TestCase):
 
     def test_computer_removes_its_registration_and_core_clears_the_role(self):
         network, core = {}, None
-        core = Computer(network, 0).key("one", "y")
+        core = Computer(network, 0).key("one", "y", "y")
         node = Computer(network, 5).key("two").key("enter", "y", "enter")
         first = json.loads((WEB_MEDIA / "release.json").read_text())["roleOrder"][0]
         network.pop(5)
@@ -1138,7 +1143,7 @@ class WebUndoTests(unittest.TestCase):
 
     def test_registered_computer_restarts_without_a_key(self):
         network = {}
-        Computer(network, 0).key("one", "y")
+        Computer(network, 0).key("one", "y", "y")
         node = Computer(network, 5).key("two").key("enter", "y")
         self.assertIn("Restarting in 3 s", node.text())
         for _ in range(3):
@@ -1148,7 +1153,7 @@ class WebUndoTests(unittest.TestCase):
 
     def test_removal_before_the_package_arrives_clears_the_avionics_folder(self):
         network = {}
-        Computer(network, 0).key("one", "y")
+        Computer(network, 0).key("one", "y", "y")
         node = Computer(network, 5).key("two").key("enter", "y", "enter")
         files = dict(node.files)
         files["/avionics/common/console.lua"] = "-- partly copied package"
@@ -1160,7 +1165,7 @@ class WebUndoTests(unittest.TestCase):
         # The wireless installer creates /avionics before the package arrives; a
         # registration removed before then can leave the folder with nothing in it.
         network = {}
-        core = Computer(network, 0).key("one", "y")
+        core = Computer(network, 0).key("one", "y", "y")
         node = Computer(network, 5)
         node.lua.execute("""
 local exists,isDir,list=fs.exists,fs.isDir,fs.list
@@ -1180,7 +1185,7 @@ end""")
 
     def test_state_reader_registration_can_be_removed(self):
         network = {}
-        core = Computer(network, 0).key("one", "y")
+        core = Computer(network, 0).key("one", "y", "y")
         order = json.loads((WEB_MEDIA / "release.json").read_text())["roleOrder"]
         state = Computer(network, 7).key("two").key(*(["down"] * order.index("state")), "enter", "y", "enter")
         self.assertIn("/avionics/config.json", state.files)
@@ -1341,7 +1346,7 @@ class WebUpdateTests(unittest.TestCase):
         core's 4 MB drive is filled as on the ship. With store_matches=False
         the store's catalog belongs to another library."""
         network = {}
-        core = Computer(network, 0).key("one", "y")
+        core = Computer(network, 0).key("one", "y", "y")
         order = RELEASE1["roleOrder"]
         nodes = {}
         for n, role in enumerate(order):
