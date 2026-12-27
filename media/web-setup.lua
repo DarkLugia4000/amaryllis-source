@@ -898,7 +898,9 @@ local function main()
     while true do
         local _,ch=os.pullEvent("char");ch=ch:lower()
         if ch=="1" then
-            if confirm("Install core on computer #"..id.."?") then return installCore(id) end
+            if confirm("Install core on computer #"..id.."?") then
+                if confirm("Make #"..id.." fleet Core? Press Y again") then return installCore(id) end
+            end
         elseif ch=="2" then return registerComputer(id)
         elseif ch=="3" and registered then return removeRegistration(id,journal)
         elseif ch=="4" and stateUpdate then
