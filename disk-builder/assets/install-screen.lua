@@ -297,6 +297,7 @@ function Progress:model(status)
         -- Every package is in: name the result and, on first boot, the restart.
         detail[1]={text="All "..installed.." packages installed",tone="lime"}
         if self.firstBoot and self.zeroWaiting then
+            detail[1]={text=clean(self.zeroReason or "Checking chambers"),tone="white"}
             detail[2]={text="Zeroing lift: "..self.zeroWaiting,tone="yellow"}
         elseif self.firstBoot and self.countdown then
             detail[2]={text="Restarting into normal boot in "..math.max(0,math.ceil(self.countdown)),tone="white"}

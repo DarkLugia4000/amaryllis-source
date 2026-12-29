@@ -1180,7 +1180,10 @@ local function refreshSnapshot(state, peripheralApi, now)
     for name, provider in pairs(snapshot.providers or {}) do
         -- Bulk-vent status faults come from signal-gated information checks
         -- in hardware.lua. Command/pre-write activity checks remain strict.
-        if provider.controlRole~="bulk" and not (provider.controlRole=="fine" and provider.signalValid and provider.signalStrength==0 and provider.targetAmount==0) then addFault(faults, providerActivityFault(provider, name)) end
+        local parked=provider.controlRole=="fine" and provider.signalValid and provider.signalStrength==0 and
+            provider.targetValid and (provider.targetAmount==0 or
+                (state.installPark and provider.targetAmount==(provider.minimumNonzeroTarget or 5)))
+        if provider.controlRole~="bulk" and not parked then addFault(faults, providerActivityFault(provider, name)) end
     end
     if state.lastCommandFault then addFault(faults, state.lastCommandFault) end
     if state.lastApplyFault then addFault(faults, state.lastApplyFault) end

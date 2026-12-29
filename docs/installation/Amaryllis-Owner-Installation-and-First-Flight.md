@@ -166,7 +166,8 @@ Connect state to core with its wired modems before checking operational readines
    computer that has not contacted core for 30 s while nothing else is installing; check
    its power and wireless modem. When all 14 are DONE, **Zeroing lift** lists the chambers still
    waiting for confirmation. Keep the ship supported. Core turns off both lift links per
-   chamber and sets all gas targets to zero. Once all four chambers confirm, Core counts
+   chamber and parks the unpowered steam vents at 50 and the trim burner at 5.
+   Once all four chambers confirm, Core counts
    down 3 seconds and restarts with Systems offline. The trim probes stay off until
    **Start Systems**. If a quadrant stays listed, check its modem, providers and link bridge.
 6. To start flight software before every package is in, press **S**, then **Y**. Core

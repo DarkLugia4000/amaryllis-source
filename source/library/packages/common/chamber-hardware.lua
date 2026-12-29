@@ -954,12 +954,22 @@ function Hardware.zeroInstallation(config,api,current)
     end
     for _,p in ipairs(config.providers) do
         if not current() then return false,"SUPERSEDED" end
-        local ok,why=Hardware.applyTarget(api,p.name,0)
+        -- Park each unpowered provider at its physical floor, verified by readback.
+        local floor=p.controlRole=="fine" and 5 or 50
+        local target=math.max(floor,p.minimumNonzeroTarget or floor)
+        local ok,why=Hardware.applyTarget(api,p.name,target)
         if not ok then faults[#faults+1]=p.name..":"..tostring(why) end
     end
     for _,group in ipairs({"bulk","fine"}) do
+        if not current() then return false,"SUPERSEDED" end
         local signal=Hardware.sampleActivation(config,api,group)
         if not signal.valid or signal.signalStrength~=0 then faults[#faults+1]=group.." LINK NOT OFF" end
+    end
+    -- Read every receiver after propagation, including the trim burner.
+    for _,p in ipairs(config.providers) do
+        if not current() then return false,"SUPERSEDED" end
+        local strength,valid=value(api,p.name,"getSignalStrength","integer")
+        if not valid or strength~=0 then faults[#faults+1]=p.name.." SIGNAL "..tostring(strength) end
     end
     return #faults==0 and current(),table.concat(faults,"; ")
 end

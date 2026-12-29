@@ -95,7 +95,7 @@ function M.run(deps)
     local progress=Progress.new(screen,osApi.clock,{firstBoot=true,graphics=true,coreID=io.localID})
     local stop=false
     local result
-    local pending={}
+    local pending,issues={},{}
     local chambers={"FL","FR","BL","BR"}
     -- Installation must never resume an imported pause or restart checkpoint.
     for _,path in ipairs({"/avionics/data/systems-intent.json","/avionics/data/systems-restart.json"}) do
@@ -134,7 +134,10 @@ function M.run(deps)
                     if io:nodeFresh(q) and (not request or request.boot~=node.boot or
                         (node.installZeroSeq~=request.seq and now-request.at>=8)) then
                         local ok,seq=io:sendSystemsStop(q,true,true)
-                        if ok then pending[q]={seq=seq,boot=node.boot,at=now} end
+                        if ok then
+                            pending[q]={seq=seq,boot=node.boot,at=now}
+                            issues[q]=nil
+                        else issues[q]=tostring(seq) end
                     end
                 end
             end
@@ -142,7 +145,21 @@ function M.run(deps)
             if sender and type(message)=="table" and message.kind=="registry_request" then
                 pcall(io.handleRegistryRequest,io,sender,message,protocol)
             elseif sender and type(message)=="table" and message.kind=="lift_status" and progress:complete() then
-                io:processMessage(sender,message,protocol,io:nowSeconds())
+                local accepted,why=io:processMessage(sender,message,protocol,io:nowSeconds())
+                local q=message.quadrant
+                local node=io.nodes[q]
+                if node and sender==node.id then
+                    if not accepted then issues[q]=tostring(why or "STATUS REJECTED")
+                    else
+                        issues[q]=nil
+                        for _,fault in ipairs(node.faults or {}) do
+                            if fault:find("SHUTDOWN_FAILED:",1,true) then
+                                issues[q]=fault:gsub("^SHUTDOWN_FAILED:","");break
+                            end
+                        end
+                        issues[q]=issues[q] or (node.faults or {})[1]
+                    end
+                end
             end
         end
     end
@@ -180,6 +197,16 @@ function M.run(deps)
                 end
             end
             progress.zeroWaiting=complete and #waiting>0 and table.concat(waiting," ") or nil
+            progress.zeroReason=nil
+            if progress.zeroWaiting then
+                local q=waiting[1+math.floor(now/4)%#waiting]
+                local r,node=pending[q],io.nodes[q]
+                local why=issues[q] or (not io:nodeFresh(q) and "NO FRESH LIFT STATUS") or
+                    (not r and "WAITING FOR COMMAND") or
+                    ((node.lastReceivedSeq or 0)<r.seq and "WAITING FOR RECEIPT") or
+                    (node.shutdownAppliedSeq==r.seq and "NO ZERO ACK: CHECK NODE VERSION") or "VERIFYING GAS AND LINKS"
+                progress.zeroReason=q.." "..why
+            end
             if progress.prompt~="skip" and complete and not progress.zeroWaiting then
                 countdownFrom=countdownFrom or now
                 local remaining=M.COUNTDOWN_SECONDS-(now-countdownFrom)

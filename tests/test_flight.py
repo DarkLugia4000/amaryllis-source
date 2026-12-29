@@ -3594,20 +3594,32 @@ class ProbeLinkCycleTests(unittest.TestCase):
         CONFIG.activationFrequency={first="a",second="b"}
         CONFIG.providers={{name="steam1",controlRole="bulk"},{name="steam2",controlRole="bulk"},
             {name="probe",controlRole="fine"}}
-        local values={steam1=44444,steam2=22222,probe=5}
+        local values={steam1=44444,steam2=22222,probe=80}
         local links={a=15,["minecraft:blaze_rod"]=15}
         local api={hasType=function()return true end,getMethods=function()return {"getLinkSignal","sendLinkSignal"} end,
          call=function(name,method,key,other,level)
           if method=="sendLinkSignal" then links[key]=level;return true end
           if method=="getLinkSignal" then return links[key] end
-          if method=="setTargetAmount" then values[name]=key;return true end
+          if method=="setTargetAmount" then values[name]=math.max(name=="probe" and 5 or 50,key);return true end
           if method=="getTargetAmount" then return values[name] end
+          if method=="getSignalStrength" then return links[name=="probe" and "minecraft:blaze_rod" or "a"] end
          end}
         local function current() return true end
         assert(Hardware.zeroInstallation(CONFIG,api,current))
-        assert(values.steam1==0 and values.steam2==0 and values.probe==0)
+        assert(values.steam1==50 and values.steam2==50 and values.probe==5)
+        assert(Hardware.zeroInstallation(CONFIG,api,current))
         assert(links.a==0 and links["minecraft:blaze_rod"]==0)
         local call=api.call
+        api.call=function(name,method,...)
+            if name=="steam2" and method=="getSignalStrength" then return 15 end
+            return call(name,method,...)
+        end
+        assert(not Hardware.zeroInstallation(CONFIG,api,current))
+        api.call=function(name,method,...)
+            if name=="probe" and method=="getTargetAmount" then return 6 end
+            return call(name,method,...)
+        end
+        assert(not Hardware.zeroInstallation(CONFIG,api,current))
         api.call=function(name,method,...)
             if name=="steam2" and method=="getTargetAmount" then return 42 end
             return call(name,method,...)
