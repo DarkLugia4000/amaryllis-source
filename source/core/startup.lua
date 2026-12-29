@@ -19,7 +19,7 @@ local arguments = { ... }
 -- First start after the fleet's assignments are imported: install every
 -- computer's package before the console and flight software start. The
 -- first-boot module restarts core when it finishes; it returns here only when it
--- cannot run, after which its marker is removed and normal boot continues.
+-- cannot run. Keep the marker until commissioning succeeds or is explicitly skipped.
 if arguments[1] == nil and fs.exists("/installer/first-boot.json") then
     local firstLoaded, FirstBoot = pcall(function()
         return assert(loadfile("/installer/first_boot.lua", nil, programEnv))()
@@ -28,13 +28,12 @@ if arguments[1] == nil and fs.exists("/installer/first-boot.json") then
         local ran, issue = pcall(FirstBoot.run)
         if not ran then
             printError("First boot installation stopped: " .. tostring(issue))
-            printError("Continuing with normal boot; packages install in the background.")
-            pcall(FirstBoot.finish, fs)
-            sleep(3)
+            printError("First boot pending. Correct the fault and reboot Core.")
+            return
         end
-    elseif not firstLoaded then
+    elseif not firstLoaded or type(FirstBoot)~="table" then
         printError("First boot installation could not load: " .. tostring(FirstBoot))
-        pcall(fs.delete, "/installer/first-boot.json")
+        return
     end
 end
 Console.start(arguments)

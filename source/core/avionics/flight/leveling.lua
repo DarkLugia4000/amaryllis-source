@@ -86,7 +86,7 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
         local rates,elapsed=measureRates(self,axes.roll,axes.pitch,now,3)
         local dt=elapsed and elapsed>0 and elapsed<=3 and elapsed or 0
         local errors={roll=-axes.roll,pitch=axes.pitchTarget-axes.pitch}
-        local deadband=self.config.trim_deadband_blocks
+        local deadband=run and run.forceLevel and math.min(self.config.trim_deadband_blocks,0.15) or self.config.trim_deadband_blocks
         local applied=self.steamBiasApplied or {roll=desired.roll,pitch=desired.pitch}
         self.steamBiasApplied=applied
         self.steamBiasDwell=self.steamBiasDwell or {}
@@ -127,7 +127,14 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
             end
             local step=STEAM_BIAS_SLEW*dt
             applied[axis]=applied[axis]+clamp(desired[axis]-applied[axis],-step,step)
-            local fast=STEAM_FAST_GAIN*(demand-STEAM_DAMPING_SECONDS*rate)
+            local projected=demand-STEAM_DAMPING_SECONDS*rate
+            local fast=STEAM_FAST_GAIN*projected
+            -- Boost only while predicted motion still calls for this correction.
+            -- Leave braking and long-term bias learning at normal authority.
+            if run and run.forceLevel and levelSpread>1 and projected*demand>0 then
+                local weight=clamp(levelSpread-1,0,1)
+                fast=fast*(1+0.5*weight)
+            end
             self.coarseSteamTrim[axis]=applied[axis]+clamp(fast,-STEAM_FAST_LIMIT,STEAM_FAST_LIMIT)
         end
     else
@@ -220,6 +227,9 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
         end
     end
     local c=self.config
+    if run and run.forceLevel then
+        c=setmetatable({manual_fore_aft_trim_blocks=0,trim_deadband_blocks=math.min(c.trim_deadband_blocks,0.15)},{__index=c})
+    end
     local axes,axesReason=Leveling.measureAxes(io,c)
     if not axes then return nil,axesReason end
     local y,manualBias=axes.heights,axes.manualBias

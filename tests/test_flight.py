@@ -2975,6 +2975,29 @@ _,f=leveled(125,2,10)
 assert(f.leveling.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING",tostring(f.leveling.trimStatus.levelingWarning))
 """)
 
+    def test_force_level_boosts_both_axes_and_tapers_at_capture(self):
+        self.run_case(r"""
+local function correction(axis,spread,force)
+ local io,f,now=leveled(1,0,10)
+ local run=f.systems.run
+ run.forceLevel=force
+ f.leveling.levelRates=nil
+ for _,q in ipairs({"FL","FR","BL","BR"}) do
+  local high=axis=="roll" and q:sub(2)=="L" or axis=="pitch" and q:sub(1,1)=="F"
+  io.nodes[q].altitude.sensorWorldY=160+(high and spread or 0)
+ end
+ assert(f:updateTrim(io,{},1,1,now))
+ return math.abs(f.leveling.coarseSteamTrim[axis])
+end
+for _,axis in ipairs({"roll","pitch"}) do
+ for _,spread in ipairs({1,1.5,2,4,20}) do
+  local regular=correction(axis,spread,false)
+  local forced=correction(axis,spread,true)
+  assert(math.abs(forced-math.min(96,regular*(1+0.5*math.min(1,spread-1))))<.0001)
+ end
+end
+""")
+
     def test_reset_leveling_targets_zero_even_with_saved_bias(self):
         self.run_case(r"""
 local io,f,now=leveled(60,2,10)
@@ -2984,11 +3007,25 @@ f.learning.levelBiasSaved=saved
 local applied=f.leveling.steamBiasApplied.roll
 assert(applied~=0)
 local ok,why=f:resetLeveling(io,now)
-assert(ok and why=="LEVELING RESET TO ZERO",tostring(why))
+assert(ok and why=="FORCE LEVEL ACTIVE" and f.systems.run.forceLevel,tostring(why))
 assert(f.leveling.coarseSteamTrimIntegral.roll==0 and f.leveling.coarseSteamTrimIntegral.pitch==0)
 assert(f.leveling.rollTrim.i==0 and f.leveling.pitchTrim.i==0)
 assert(f.leveling.steamBiasApplied.roll==applied,"the applied split moves at the slew rate")
 assert(f.learning.levelBiasSaved==saved)
+local s=f.systems.run
+s.target=225
+io.vessel={altitude=160,verticalSpeed=0}
+local calls=0
+f.vertical.systemsHoverFeedForward=function()return {targetSupportRatio=1} end
+f.systemsAcquisitionControl=function() calls=calls+1;return 1.03 end
+f.systemsControlTargets=function(self,io,run,dt,ratio)return {ratio=ratio} end
+assert(f:systemsHoldTargets(io,s,1,1,now,1).ratio==1 and calls==0 and s.forceLevel)
+for _,q in ipairs({"FL","FR","BL","BR"}) do
+ io.nodes[q].altitude.sensorWorldY=q:sub(1,1)=="F" and 161 or 160
+ io.nodes[q].lastSeen=now+1
+end
+assert(f:systemsHoldTargets(io,s,1,1,now+1,1).ratio==1.03)
+assert(calls==1 and not s.forceLevel and s.target==225 and f.learning.levelBiasSaved==saved)
 f.systems.run.phase="MAIN_LIFT"
 ok,why=f:resetLeveling(io,now)
 assert(not ok and why=="RESET LEVELING NEEDS START SYSTEMS READY")
@@ -3549,6 +3586,34 @@ class ProbeLinkCycleTests(unittest.TestCase):
         lua.globals().SOURCE = HARDWARE
         lua.execute(LINK, level)
         return lua
+
+    def test_install_zero_disables_both_links_and_checks_every_provider(self):
+        lua = self.lua(15)
+        lua.execute(r"""
+        local Hardware=assert(load(SOURCE))().lift
+        CONFIG.activationFrequency={first="a",second="b"}
+        CONFIG.providers={{name="steam1",controlRole="bulk"},{name="steam2",controlRole="bulk"},
+            {name="probe",controlRole="fine"}}
+        local values={steam1=44444,steam2=22222,probe=5}
+        local links={a=15,["minecraft:blaze_rod"]=15}
+        local api={hasType=function()return true end,getMethods=function()return {"getLinkSignal","sendLinkSignal"} end,
+         call=function(name,method,key,other,level)
+          if method=="sendLinkSignal" then links[key]=level;return true end
+          if method=="getLinkSignal" then return links[key] end
+          if method=="setTargetAmount" then values[name]=key;return true end
+          if method=="getTargetAmount" then return values[name] end
+         end}
+        local function current() return true end
+        assert(Hardware.zeroInstallation(CONFIG,api,current))
+        assert(values.steam1==0 and values.steam2==0 and values.probe==0)
+        assert(links.a==0 and links["minecraft:blaze_rod"]==0)
+        local call=api.call
+        api.call=function(name,method,...)
+            if name=="steam2" and method=="getTargetAmount" then return 42 end
+            return call(name,method,...)
+        end
+        assert(not Hardware.zeroInstallation(CONFIG,api,current))
+        """)
 
     def test_link_goes_off_then_back_to_its_level(self):
         lua = self.lua(15)

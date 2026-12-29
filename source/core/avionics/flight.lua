@@ -307,11 +307,14 @@ function Flight:seedLevelBias()
     self.leveling.coarseSteamTrimIntegral={roll=bias.roll,pitch=bias.pitch}
     self.leveling.steamBiasApplied={roll=bias.roll,pitch=bias.pitch}
 end
--- Summary: Reset the live leveling bias target to zero during altitude hold.
+-- Summary: Give leveling priority over altitude tracking until chamber spread is within one block.
 function Flight:resetLeveling(io,now)
     local s=self.systems.run
     if not s or s.phase~="READY" then return false,"RESET LEVELING NEEDS START SYSTEMS READY" end
     if s.telemetryRecovery then return false,"WAIT FOR LIFT TELEMETRY RECOVERY" end
+    if not s.airborne or self.systemsPauseJob then return false,"LEVELING NEEDS AIRBORNE CONTROL" end
+    s.forceLevel=true
+    self.learning.hoverSettledSince=nil
     -- Let the applied bias follow the zero target at the normal slew rate.
     self.leveling.coarseSteamTrimIntegral={roll=0,pitch=0}
     self.leveling.coarseSteamTrimEngaged={roll=false,pitch=false}
@@ -320,7 +323,7 @@ function Flight:resetLeveling(io,now)
     self.leveling.levelRates=nil;self.leveling.levelTiltSince=nil
     self.leveling.steamBiasDwell=nil
     self.learning.levelWindow=nil
-    local reason="LEVELING RESET TO ZERO"
+    local reason="FORCE LEVEL ACTIVE"
     emitCoreLog(reason,"core.flight.leveling")
     return true,reason
 end
@@ -846,7 +849,7 @@ local PAUSE_MAX_LEVEL_SPREAD_BLOCKS=1
 function Flight:requestSystemsPause(io,now)
     local s,v=self.systems.run,io.vessel
     if not self.storage or type(self.storage.writeJson)~="function" then return false,"SYSTEMS STORAGE UNAVAILABLE" end
-    if self.systemsPauseJob or not s or s.phase~="READY" or not s.airborne or s.telemetryRecovery or not self.controls or
+    if self.systemsPauseJob or not s or s.forceLevel or s.phase~="READY" or not s.airborne or s.telemetryRecovery or not self.controls or
         not v or not finite(v.altitude) or not Flight.assemblyGate(io,now) then
         return false,"PAUSE NEEDS AIRBORNE SYSTEMS READY"
     end
@@ -2031,6 +2034,28 @@ end
 function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
     local trimOk,trimReason=self:updateTrim(io,s.baseline,dt,slewDt,now)
     if not trimOk then return nil,trimReason end
+    if s.forceLevel then
+        local status=self.leveling.trimStatus
+        local spread=status and status.levelSpreadBlocks
+        if not finite(spread) then return nil,"LEVEL SPREAD UNAVAILABLE" end
+        status.levelToleranceBlocks=1
+        status.levelIndicated=spread<=1
+        if spread>1 or not self.leveling:coarseTrimSamplesAligned(io,now) then
+            -- Continue bounded support and differential trim without accumulating altitude demand.
+            local support,why=self.vertical:systemsHoverFeedForward(io,s,now)
+            if not support then return nil,why end
+            self.vertical.verticalTarget=0;self.vertical.effort=0
+            s.lastDesiredRatio=support.targetSupportRatio
+            s.speedLimiter="FORCE LEVEL";status.reason="FORCE LEVEL"
+            local maps=self:systemsControlTargets(io,s,dt,s.lastDesiredRatio,actualRatio,now,slewDt)
+            return maps
+        end
+        s.forceLevel=nil;s.speedLimiter=nil
+        self.vertical.outer:reset(io.vessel.altitude)
+        self.vertical.inner:reset(io.vessel.verticalSpeed)
+        self.vertical.verticalTarget=io.vessel.verticalSpeed
+        emitCoreLog("LEVEL CAPTURED; RESUMING ALTITUDE CONTROL","core.flight.leveling")
+    end
     local desiredRatio,reason=self:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt)
     if not finite(desiredRatio) then return nil,reason or "HOLD PLANT INPUTS UNAVAILABLE" end
     local maps=self:systemsControlTargets(io,s,dt,desiredRatio,actualRatio,now,slewDt)
@@ -3138,6 +3163,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     -- local pressure, gravity, gas composition and current bulk output; the
     -- existing slew/taper/balanced-cap path remains the only actuator route.
     local outerIBefore,innerIBefore=self.vertical:integrals()
+    local wasLeveling=s.forceLevel
     s.lastLiftCalculationAt=now
     local desiredRatio=1
     if s.phase=="MAIN_LIFT" then
@@ -3154,7 +3180,8 @@ local function systemsActiveControl(self,io,now,s,balanced)
         local mapReason
         maps,mapReason=self:systemsHoldTargets(io,s,pidDt,actualRatio,now,slewDt)
         if not maps then self:stopSystems(io,mapReason or "SYSTEMS HOLD DATA UNAVAILABLE",now);return end
-        pcall(self.rememberHoverOffset,self,io.vessel,s,actualRatio,now)
+        if wasLeveling and not s.forceLevel then outerIBefore,innerIBefore=0,0 end
+        if not s.forceLevel then pcall(self.rememberHoverOffset,self,io.vessel,s,actualRatio,now) end
         pcall(self.autoEnablePropulsion,self,io,s,now)
         desiredRatio=finite(s.lastDesiredRatio) and s.lastDesiredRatio or desiredRatio
     else
@@ -3216,7 +3243,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
     local sent=self:beginSystemsBatch(io,"control",maps,now,appliedCoarse)
     if s.phase=="MAIN_LIFT" and sent and self.systems.run==s and not s.telemetryRecovery then
         captureLaunchPitch(self,io,s,v,now)
-    elseif s.phase=="READY" and sent then
+    elseif s.phase=="READY" and sent and not s.forceLevel then
         self:rememberLevelBias(now,s,io.vessel)
     end
     self.systemsSnapshot=FlightSnapshot.guidedRun(s,true,s.phase=="READY",{

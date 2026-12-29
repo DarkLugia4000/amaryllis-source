@@ -962,7 +962,7 @@ SUMMARIES.update({'Receiver:accept': 'Validate and accept the newest navigator s
  'frame': 'Build the current bounded display frame from cached status.',
  'handleRestart': 'Acknowledge and execute the validated role restart request.',
  'loadConfig': 'Read and validate the current role configuration.',
- 'resetLeveling': 'Reset the live leveling bias target to zero during altitude hold.',
+ 'resetLeveling': 'Give leveling priority until the four chamber heights are within one block.',
  'makeSurface': 'Allocate a character-cell display surface with foreground and background colours.',
  'GLYPH.cells': 'Split text into monitor cells: printable ASCII and the delta and degree glyphs as themselves, any other character as one question mark.',
  'openWirelessModems': 'Find and open wireless modems for fleet status reception.',
@@ -1584,6 +1584,8 @@ SUMMARIES.update({
  'updateStateReader': 'Update the state reader from a web release, keeping its settings, and restart.',
 })
 SUMMARIES.update({
+    "/packages/chamber/*/hardware.lua#Hardware.shutdown": "Stop bulk lift and retain the fine probe for normal shutdown.",
+    "/packages/chamber/*/hardware.lua#Hardware.zeroInstallation": "Disable both chamber links and verify zero gas targets during commissioning.",
     "/packages/chamber/*/hardware.lua#Hardware.cycleProbeLink": "Turn the trim probe link off and back on, then verify its readback.",
 })
 

@@ -779,6 +779,20 @@ fresh()
 ''')
         return lua
 
+    def test_first_boot_park_suppresses_idle_probe_in_all_chambers(self):
+        for quadrant in ("fl", "fr", "bl", "br"):
+            for bundled in (False, True):
+                with self.subTest(quadrant=quadrant, bundled=bundled):
+                    lua = self.chamber_idle_runtime(quadrant, bundled)
+                    lua.execute(r"""
+                        S.installPark=true
+                        maintain();maintain()
+                        assert(PROBE_CALLS==0)
+                        S.installPark=nil
+                        maintain()
+                        assert(PROBE_CALLS==1)
+                    """)
+
     def test_idle_probe_cancellation_retries_without_sticky_faults(self):
         """Supersede idle work during peripheral waits, retain newer faults, then recover on retry."""
         for quadrant in ("fl", "fr", "bl", "br"):

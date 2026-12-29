@@ -1496,6 +1496,8 @@ function IO:validateLiftStatus(sender, message, now,radioTiming)
     if message.operationBusy~=nil and type(message.operationBusy)~="boolean" then return false,"operationBusy must be a boolean" end
     if message.systemsSupported~=nil and type(message.systemsSupported)~="boolean" then return false,"systemsSupported must be a boolean" end
     if message.shutdownSupported~=nil and type(message.shutdownSupported)~="boolean" then return false,"shutdownSupported invalid" end
+    if message.installZeroSeq~=nil and (message.installZeroSeq~=message.shutdownAppliedSeq or
+        message.installZeroSeq~=message.lastAppliedSeq or message.armed~=false) then return false,"installZeroSeq invalid" end
     if message.shutdownAppliedSeq~=nil and not integer(message.shutdownAppliedSeq,1,self.lastIssuedSeq) then return false,"shutdownAppliedSeq invalid" end
     if message.emergencyDisarmAppliedSeq~=nil and not integer(message.emergencyDisarmAppliedSeq,1,self.lastIssuedSeq) then return false,"emergencyDisarmAppliedSeq invalid" end
     for _,key in ipairs({"thrustControlState","liftControlState"}) do
@@ -1647,6 +1649,7 @@ function IO:validateLiftStatus(sender, message, now,radioTiming)
     node.systemsSupported=message.systemsSupported==true
     node.shutdownSupported=message.shutdownSupported==true
     node.shutdownAppliedSeq=message.shutdownAppliedSeq
+    node.installZeroSeq=message.installZeroSeq
     node.emergencyDisarmAppliedSeq=message.emergencyDisarmAppliedSeq
     node.thrustControlState=message.thrustControlState
     node.liftControlState=message.liftControlState
@@ -1913,7 +1916,7 @@ end
 -- Cancelling START SYSTEMS removes controller authority and keeps the most
 -- recently applied ceilings. It deliberately sends no redstone-off signal.
 -- Summary: Send a systems lease release or explicitly requested main-lift shutdown.
-function IO:sendSystemsStop(quadrant,zeroLift)
+function IO:sendSystemsStop(quadrant,zeroLift,commissioning)
     local allowed,identityReason=self:routeAllowed()
     if not allowed then return false,identityReason end
     local node=self.nodes[quadrant]
@@ -1924,7 +1927,7 @@ function IO:sendSystemsStop(quadrant,zeroLift)
     if not integer(seq,1,self.config.network.max_sequence) then return false,"COMMAND SEQUENCE LIMIT" end
     self.commandSeq=seq;self.lastIssuedSeq=seq
     local packet={v=1,kind="lift_systems_stop",session=self.session,seq=seq,quadrant=quadrant,nodeBoot=node.boot}
-    if zeroLift then packet.zeroLift=true;packet.confirmation="STOP SYSTEMS ZERO LIFT" end
+    if zeroLift then packet.zeroLift=true;packet.confirmation=commissioning and "FIRST BOOT ZERO ALL" or "STOP SYSTEMS ZERO LIFT" end
     local ok,sent=pcall(self.rednet.send,node.id,packet,self.config.protocol)
     if not ok or sent==false then return false,"SYSTEMS STOP SEND FAILED" end
     return true,seq

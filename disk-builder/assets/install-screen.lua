@@ -296,7 +296,9 @@ function Progress:model(status)
     if model.complete then
         -- Every package is in: name the result and, on first boot, the restart.
         detail[1]={text="All "..installed.." packages installed",tone="lime"}
-        if self.firstBoot and self.countdown then
+        if self.firstBoot and self.zeroWaiting then
+            detail[2]={text="Zeroing lift: "..self.zeroWaiting,tone="yellow"}
+        elseif self.firstBoot and self.countdown then
             detail[2]={text="Restarting into normal boot in "..math.max(0,math.ceil(self.countdown)),tone="white"}
         else
             detail[2]={text="Package setup complete. Verify hardware before flight.",tone="lime"}

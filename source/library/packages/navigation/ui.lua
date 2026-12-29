@@ -523,7 +523,8 @@ function UI:ship(f,s,now)
         f:text(5,163,(t.steamTrimGasPerChamber and 'SAVED M3/CH  ROLL ' or 'SAVED BIAS   ROLL ')..number(t.savedLevelRoll,2,true),'gray')
         f:text(184,163,'PITCH '..number(t.savedLevelPitch,2,true),'gray')
         self:button(f,5,175,159,15,'RESET BIAS TO ZERO',{type='manual_trim_reset'},s,available)
-        self:button(f,178,175,157,15,'RESET LEVELING',localAction('level_review'),s,true)
+        local forcing=t.reason=='FORCE LEVEL'
+        self:button(f,178,175,157,15,forcing and 'LEVELING...' or 'RESET LEVELING',localAction('level_review'),s,not forcing)
         return
     else
         local t=s.thrust or {};local requested=t.requested or {}
@@ -1430,7 +1431,8 @@ function UI:review(f,s,now)
             {'It will not appear in saved destinations.','white'}}
         confirm={type='ap_route_new',routeOnly=true};cancel=localAction('close_review')
     else
-        title='RESET LEVELING TO ZERO';lines={}
+        title='RESET LEVELING';lines={{'Pause altitude control and level the ship.','white'},
+            {'Resume at 1 block of spread or less.','yellow'}}
         confirm={type='level_reset'};cancel=localAction('close_review')
     end
     f:center(5,58,332,title,danger and 'red' or 'cyan')

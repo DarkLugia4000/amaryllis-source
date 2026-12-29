@@ -458,13 +458,15 @@ local function receiveSystems(state,message,now)
 end
 
 -- Summary: Validate a core lease release or confirmed probe-preserving shutdown.
+local INSTALL_PARK="/amaryllis-install-park"
 local function receiveSystemsStop(state,message)
     if message.nodeBoot~=state.boot then return false,"SYSTEMS_BOOT_CHANGED",true end
     if message.zeroLift==true then
-        if message.confirmation~="STOP SYSTEMS ZERO LIFT" then return false,"SHUTDOWN_NOT_CONFIRMED",true end
+        local commissioning=message.confirmation=="FIRST BOOT ZERO ALL"
+        if not commissioning and message.confirmation~="STOP SYSTEMS ZERO LIFT" then return false,"SHUTDOWN_NOT_CONFIRMED",true end
         state.systemsLease=nil;state.tuningLease=nil;state.pendingMaintenance=nil
         state.armed=false;state.shutdownComplete=false
-        state.pendingCommand={shutdown=true,seq=message.seq,session=message.session,
+        state.pendingCommand={shutdown=true,commissioning=commissioning,seq=message.seq,session=message.session,
             sessionGeneration=state.sessionGeneration,nodeBoot=state.boot}
         return true,"QUEUED",true
     end
@@ -715,7 +717,7 @@ function Main.receiveMessage(state, sender, message, now)
             state.sessionGeneration = state.sessionGeneration + 1
             state.lastReceivedSeq = 0
             state.lastAppliedSeq = 0
-            state.shutdownAppliedSeq=nil
+            state.shutdownAppliedSeq=nil;state.installZeroSeq=nil
             state.emergencyStopAppliedSeq=nil
             state.emergencyDisarmAppliedSeq=nil;state.emergencyDisarmPending=false
             state.appliedTargets = {}
@@ -1083,7 +1085,7 @@ local function refreshBindings(state, peripheralApi)
         state.systemsHandoverPendingSeq=nil; state.systemsHandoverReason=nil
         state.boot=newBootId(state.actualComputerId); state.statusSeq=0
         state.lastReceivedSeq=0; state.lastAppliedSeq=0; state.appliedTargets={}
-        state.shutdownAppliedSeq=nil
+        state.shutdownAppliedSeq=nil;state.installZeroSeq=nil
         state.lastCommandAt=nil
         state.config=resolved
         state.bootReason = identityCause
@@ -1247,7 +1249,7 @@ local function buildStatus(state, now, peripheralApi)
             state.systemsLease~=nil or state.tuningLease~=nil,
         systemsSupported=state.configValid and Hardware.systemsSupported(state.config) or false,
         shutdownSupported=true,
-        shutdownAppliedSeq=state.shutdownAppliedSeq,
+        shutdownAppliedSeq=state.shutdownAppliedSeq,installZeroSeq=not state.armed and state.lastAppliedSeq==state.installZeroSeq and state.installZeroSeq or nil,
         emergencyStopAppliedSeq=state.emergencyStopAppliedSeq,
         emergencyDisarmAppliedSeq=state.emergencyDisarmAppliedSeq,
         emergencyStopLatched=state.emergencyStopLatched==true,
@@ -1595,6 +1597,10 @@ local function applySystemsCommand(state,command,peripheralApi,rednetApi,handove
         command.targets,command.systems,state.providerSnapshot,requiredPrior)
     if not ok then fail(reason);return end
 
+    if state.installPark and command.systems=="probe" then
+        if not pcall(fs.delete,INSTALL_PARK) or fs.exists(INSTALL_PARK) then fail("INSTALL PARK CLEAR FAILED");return end
+        state.installPark=nil
+    end
     local preservedProbeSignals={}
     -- The snapshot above was read inside this command's authority window and
     -- serves as the pre-write check. Every provider is validated before any
@@ -1824,12 +1830,24 @@ local function applyCommand(state, command, peripheralApi, rednetApi, handoverTe
         local function current() return currentCommand(state,command) and command.nodeBoot==state.boot end
         if not current() then return end
         state.commandInProgress=command.seq
-        local ok,reason=Hardware.shutdown(state.config,peripheralApi,current)
+        local ok,reason
+        if command.commissioning then
+            refreshSnapshot(state,peripheralApi,os.clock())
+            if current() and state.configValid then
+                local file=fs.open(INSTALL_PARK,"w")
+                if file then
+                    file.close()
+                    state.installPark=true
+                    ok,reason=Hardware.zeroInstallation(state.config,peripheralApi,current)
+                else reason="CANNOT SAVE INSTALL PARK" end
+            else reason="INSTALL BINDINGS UNAVAILABLE" end
+        else ok,reason=Hardware.shutdown(state.config,peripheralApi,current) end
         if current() then
             state.armed=false;state.systemsLease=nil;state.tuningLease=nil
             if ok then
                 refreshSnapshot(state,peripheralApi,os.clock())
                 state.lastAppliedSeq=command.seq;state.shutdownAppliedSeq=command.seq
+                state.installZeroSeq=command.commissioning and command.seq or nil
                 state.appliedTargets=readbackTargets(state.config,state.providerSnapshot)
                 state.shutdownComplete=true;state.lastApplyFault=nil;state.lastCommandFault=nil
             else state.lastApplyFault="SHUTDOWN_FAILED:"..tostring(reason) end
@@ -2265,6 +2283,7 @@ end
 
 -- Summary: Retry eligible idle probes and clear their faults after cancellation or recovery.
 local function maintainIdleProbe(state,api)
+    if state.installPark then return end
     -- Superseded maintenance is retried under the next eligible control context.
     if state.lastApplyFault=="IDLE_PROBE_FAILED:PROBE_HARDWARE_GENERATION_CHANGED" then
         clearIdleProbeFault(state)
@@ -2344,6 +2363,7 @@ function Main.run()
     end
     peripheral = Hardware.remotePeripheral(config)
     local state = Main.newState(config, computerId)
+    state.installPark=fs.exists(INSTALL_PARK)
     reportComponentStartup(state)
     if not state.configValid then
         print("Amaryllis lift node stopped safely. Fix config.json:")
@@ -2352,7 +2372,7 @@ function Main.run()
     end
 
     print("Amaryllis lift node " .. tostring(computerId) .. " / " .. config.label .. " / " .. config.quadrant)
-    print("Low trim probe is maintained while main lift is off.")
+    print(state.installPark and "First boot: lift parked until START SYSTEMS." or "Low trim probe is maintained while main lift is off.")
     -- Preliminary hardware tests/data collection precede opening the uplink.
     -- These checks use getters only; no production pulse or enable change.
     local preliminary = refreshSnapshot(state, peripheral, os.clock())

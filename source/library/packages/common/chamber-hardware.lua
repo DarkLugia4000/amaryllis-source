@@ -939,7 +939,32 @@ end
 -- Confirmed shutdown keeps a low trim probe running, then turns steam links off.
 -- A zero activation link is the off control; preserve each stored bulk ceiling.
 -- Section: Endpoint context | Configuration, discovery and command identity.
--- Summary: Confirmed shutdown keeps a low trim probe running, then turns steam links off. A zero activation link is the off control; preserve each stored bulk ceiling.
+-- Summary: Verify both activation links off and every target at zero for first boot.
+function Hardware.zeroInstallation(config,api,current)
+    local faults={}
+    for _,group in ipairs({"bulk","fine"}) do
+        if not current() then return false,"SUPERSEDED" end
+        local pair=group=="bulk" and config.activationFrequency or config.trimActivationFrequency
+        if not pair or not config.activationBridge then return false,"MISSING LINK" end
+        local ok,result=callPeripheral(api,config.activationBridge,"sendLinkSignal",pair.first,pair.second,0)
+        if not ok or result==false then faults[#faults+1]=group.." LINK WRITE FAILED" end
+    end
+    if #(config.providers or {})~=Hardware.steamCount(config)+1 or #config.providers<2 then
+        return false,"INCOMPLETE PROVIDER SET"
+    end
+    for _,p in ipairs(config.providers) do
+        if not current() then return false,"SUPERSEDED" end
+        local ok,why=Hardware.applyTarget(api,p.name,0)
+        if not ok then faults[#faults+1]=p.name..":"..tostring(why) end
+    end
+    for _,group in ipairs({"bulk","fine"}) do
+        local signal=Hardware.sampleActivation(config,api,group)
+        if not signal.valid or signal.signalStrength~=0 then faults[#faults+1]=group.." LINK NOT OFF" end
+    end
+    return #faults==0 and current(),table.concat(faults,"; ")
+end
+
+-- Summary: Stop bulk lift and keep the fine probe available for normal shutdown.
 function Hardware.shutdown(config,api,isCurrent)
     local failures={}
     local trim

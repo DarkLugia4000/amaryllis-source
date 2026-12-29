@@ -2920,7 +2920,16 @@ function pullEvent() return coroutine.yield() end
 REGISTRY={requests=0,broadcasts=0}
 rednetStub={receive=function() coroutine.yield() if PENDING_REQUEST then PENDING_REQUEST=nil
  return 9,{kind="registry_request"},"amaryllis.v1" end end}
-IO={identityReady=true,localID=0,session="s1",config={protocol="amaryllis.v1"},
+IO={nodes={FL={boot="fl"},FR={boot="fr"},BL={boot="bl"},BR={boot="br"}},
+ sendHello=function(self) self.lastHelloAt=NOW end,
+ nodeFresh=function(self,q) return q~="BR" or NOW>=(BR_READY or 0) end,
+ sendSystemsStop=function(self,q,zero,install)
+  assert(zero and install)
+  self.nodes[q].installZeroSeq=1
+  return true,1
+ end,
+ shutdownWasApplied=function(self,q,seq) return seq==1 and NOW>=(ACK_AT or 0) end,
+ identityReady=true,localID=0,session="s1",config={protocol="amaryllis.v1"},
  computers={core={id=0,label="core"}},
  openModems=function() return true end,
  broadcastFleetRegistry=function() REGISTRY.broadcasts=REGISTRY.broadcasts+1 end,
@@ -2997,6 +3006,17 @@ class FirstBootTests(unittest.TestCase):
         self.assertEqual(result[7], 0, "the terminal returns to text mode")
         self.assertEqual(result[8], "s1")
 
+    def test_zero_requires_every_chamber_and_clears_resume_state(self):
+        self.lua.execute(r"""
+            FILES["/avionics/data/systems-intent.json"]="active"
+            FILES["/avionics/data/systems-restart.json"]="pending"
+            BR_READY=10;ACK_AT=15
+            assert(FirstBoot.run(deps())=="installed")
+            assert(NOW>=18 and REBOOTED==1)
+            assert(not FILES["/avionics/data/systems-intent.json"] and not FILES["/avionics/data/systems-restart.json"])
+            for _,node in pairs(IO.nodes) do assert(node.installZeroSeq==1) end
+        """)
+
     def test_skip_confirmation_waits_for_y_and_n_returns_to_the_table(self):
         result = self.lua.execute(r"""
             INSTALL_AFTER=1000
@@ -3053,9 +3073,9 @@ class CoreStartupFirstBootTests(unittest.TestCase):
         self.assertEqual(calls, ["console installer"])
         self.assertIsNotNone(marker)
 
-    def test_failed_first_boot_clears_the_marker_and_boots_normally(self):
+    def test_failed_first_boot_retains_marker_and_blocks_flight(self):
         calls, marker = self.run_startup((), "Core identity: CORE ID DOES NOT MATCH FLEET REGISTRY")
         self.assertEqual(calls[0], "first boot")
         self.assertIn("error: First boot installation stopped: Core identity: CORE ID DOES NOT MATCH FLEET REGISTRY", calls)
-        self.assertEqual(calls[-1], "console nil")
-        self.assertIsNone(marker)
+        self.assertNotIn("console nil", calls)
+        self.assertIsNotNone(marker)

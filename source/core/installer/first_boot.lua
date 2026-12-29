@@ -95,6 +95,12 @@ function M.run(deps)
     local progress=Progress.new(screen,osApi.clock,{firstBoot=true,graphics=true,coreID=io.localID})
     local stop=false
     local result
+    local pending={}
+    local chambers={"FL","FR","BL","BR"}
+    -- Installation must never resume an imported pause or restart checkpoint.
+    for _,path in ipairs({"/avionics/data/systems-intent.json","/avionics/data/systems-restart.json"}) do
+        if fsApi.exists(path) then fsApi.delete(path);assert(not fsApi.exists(path),"Cannot clear "..path) end
+    end
 
     -- Summary: Run the package installer until the screen task finishes, restarting it after 2 s if it stops.
     local function installerTask()
@@ -120,9 +126,23 @@ function M.run(deps)
                 pcall(io.broadcastFleetRegistry,io)
                 nextBroadcast=now+M.REGISTRY_SECONDS
             end
+            if progress:complete() then
+                if now>=(io.lastHelloAt or -100)+2 then io:sendHello() end
+                for _,q in ipairs(chambers) do
+                    local node=io.nodes[q]
+                    local request=pending[q]
+                    if io:nodeFresh(q) and (not request or request.boot~=node.boot or
+                        (node.installZeroSeq~=request.seq and now-request.at>=8)) then
+                        local ok,seq=io:sendSystemsStop(q,true,true)
+                        if ok then pending[q]={seq=seq,boot=node.boot,at=now} end
+                    end
+                end
+            end
             local sender,message,protocol=rednetApi.receive(io.config.protocol,1)
             if sender and type(message)=="table" and message.kind=="registry_request" then
                 pcall(io.handleRegistryRequest,io,sender,message,protocol)
+            elseif sender and type(message)=="table" and message.kind=="lift_status" and progress:complete() then
+                io:processMessage(sender,message,protocol,io:nowSeconds())
             end
         end
     end
@@ -142,13 +162,25 @@ function M.run(deps)
                 timer=startTimer(0.5)
             elseif event=="key" then
                 if progress.prompt=="skip" then
-                    if value==keyCodes.y then result="skipped";return end
+                    if value==keyCodes.y and not progress:complete() then result="skipped";return end
                     if value==keyCodes.n then progress:setPrompt(nil) end
-                elseif value==keyCodes.s and not countdownFrom then
+                elseif value==keyCodes.s and not countdownFrom and not progress:complete() then
                     progress:setPrompt("skip")
                 end
             end
-            if progress.prompt~="skip" and progress:complete() then
+            local complete=progress:complete()
+            if complete and progress.prompt=="skip" then progress:setPrompt(nil) end
+            local waiting={}
+            if complete then
+                for _,q in ipairs(chambers) do
+                    local r,node=pending[q],io.nodes[q]
+                    if not r or node.boot~=r.boot or node.installZeroSeq~=r.seq or not io:shutdownWasApplied(q,r.seq) then
+                        waiting[#waiting+1]=q
+                    end
+                end
+            end
+            progress.zeroWaiting=complete and #waiting>0 and table.concat(waiting," ") or nil
+            if progress.prompt~="skip" and complete and not progress.zeroWaiting then
                 countdownFrom=countdownFrom or now
                 local remaining=M.COUNTDOWN_SECONDS-(now-countdownFrom)
                 if remaining<=0 then result="installed";return end
