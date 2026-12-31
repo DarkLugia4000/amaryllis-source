@@ -3273,10 +3273,18 @@ io.stateLink.lastFrameAt=50;io.stateFailoverCheck(50);assert(stops==2)
         lua=self.runtime()
         lua.execute("function sensorValid(v)return type(v.altitude)=='number' end\nRAW='READY';function altitudeHoldIndicatorRaw() return RAW,'white' end\nCLOCK=0;os.clock=function() return CLOCK end\n"+source[start:frame['end']]+"\nindicator=altitudeHoldIndicator")
         lua.execute(r"""
-local s={vessel={altitude=284.9}};assert(indicator(s,false)=='READY')
+local s={vessel={altitude=284.9}}
+local label,color=indicator(s,false)
+assert(label=='----' and color=='gray')
+s.vessel.sourceMode='PRIMARY'
+label,color=indicator(s,false)
+assert(label=='SBLE' and color=='gray')
+s.vessel.sourceMode='FALLBACK'
+label,color=indicator(s,false)
+assert(label=='PRHP' and color=='yellow')
 s.vessel.altitude=285;local text,tone=indicator(s,false);assert(text=='LOW PRESS' and tone=='yellow')
 s.vessel.altitude=284;assert(indicator(s,false)=='LOW PRESS')
-s.vessel.altitude=283.9;assert(indicator(s,false)=='READY')
+s.vessel.altitude=283.9;assert(indicator(s,false)=='PRHP')
 s.vessel.altitude=304.9;CLOCK=1;text,tone=indicator(s,false);assert(text=='LOW PRESS' and tone=='yellow')
 s.vessel.altitude=305;CLOCK=0;text,tone=indicator(s,false);assert(text=='LOW PRESS' and tone=='red')
 CLOCK=1;assert(indicator(s,false)=='DESCEND')
