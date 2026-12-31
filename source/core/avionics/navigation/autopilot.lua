@@ -747,6 +747,8 @@ end
 function AP:displayState(io)
     local state=self:reportedState(io)
     if state=="DECEL" and self.active==true and self.course and self.course.final==true then return "FINAL" end
+    if (state=="ACCEL" or state=="DECEL" or state=="CRUISE") and self.active and self.course and
+        not self.course.final and self.course.speedLimitSource=="TRACKING" then return "REJOIN" end
     return state
 end
 -- Summary: Build current route progress, destination and engagement availability.

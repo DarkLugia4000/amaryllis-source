@@ -313,6 +313,7 @@ function Flight:resetLeveling(io,now)
     if not s or s.phase~="READY" then return false,"RESET LEVELING NEEDS START SYSTEMS READY" end
     if s.telemetryRecovery then return false,"WAIT FOR LIFT TELEMETRY RECOVERY" end
     if not s.airborne or self.systemsPauseJob then return false,"LEVELING NEEDS AIRBORNE CONTROL" end
+    if s.forceLevel then return false,"LEVELING ALREADY ACTIVE" end
     s.forceLevel=true
     self.learning.hoverSettledSince=nil
     -- Let the applied bias follow the zero target at the normal slew rate.
@@ -1303,6 +1304,12 @@ function Flight:request(io,action,now)
         return self:manualTrimRequest(io,action,now)
     end
     if action.type=="recover_systems" then return self:recoverSystems(io,now) end
+    if action.type=="level_cancel" then
+        local run=self.systems.run
+        if not run or not run.forceLevel then return false,"LEVELING NOT ACTIVE" end
+        run.cancelLevel=true
+        return true,"CANCELLING LEVELING"
+    end
     if action.type=="level_reset" then return self:resetLeveling(io,now) end
     if action.type=="restart_systems" then
         if not self.restart then return false,"SYSTEMS RESTART UNAVAILABLE" end
@@ -2032,6 +2039,8 @@ function Flight:captureSystemsBaseline(io,s,now)
 end
 -- Summary: Combine trim and altitude demand into the next hold target maps.
 function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
+    local cancelled=s.cancelLevel
+    if cancelled then s.forceLevel=nil;s.cancelLevel=nil end
     local trimOk,trimReason=self:updateTrim(io,s.baseline,dt,slewDt,now)
     if not trimOk then return nil,trimReason end
     if s.forceLevel then
@@ -2040,7 +2049,18 @@ function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
         if not finite(spread) then return nil,"LEVEL SPREAD UNAVAILABLE" end
         status.levelToleranceBlocks=1
         status.levelIndicated=spread<=1
-        if spread>1 or not self.leveling:coarseTrimSamplesAligned(io,now) then
+        local aligned=self.leveling:coarseTrimSamplesAligned(io,now)
+        if spread>Leveling.FORCE_LEVEL_HANDOFF and aligned then
+            -- Only the live controller gets the recovery height. Keep SEL ALT for handover.
+            s.forceLevelY=math.max(self.config.minimum_world_y,math.min(200,self.config.altitude_ceiling))
+            status.reason="FORCE LEVEL"
+            local ratio,why=self:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt)
+            if not finite(ratio) then return nil,why or "LEVEL RECOVERY INPUTS UNAVAILABLE" end
+            local maps=self:systemsControlTargets(io,s,dt,ratio,actualRatio,now,slewDt)
+            return maps
+        end
+        s.forceLevelY=nil
+        if spread>1 or not aligned then
             -- Continue bounded support and differential trim without accumulating altitude demand.
             local support,why=self.vertical:systemsHoverFeedForward(io,s,now)
             if not support then return nil,why end
@@ -2050,11 +2070,13 @@ function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
             local maps=self:systemsControlTargets(io,s,dt,s.lastDesiredRatio,actualRatio,now,slewDt)
             return maps
         end
-        s.forceLevel=nil;s.speedLimiter=nil
+    end
+    if cancelled or s.forceLevel then
+        s.forceLevel=nil;s.forceLevelY=nil;s.speedLimiter=nil
         self.vertical.outer:reset(io.vessel.altitude)
         self.vertical.inner:reset(io.vessel.verticalSpeed)
         self.vertical.verticalTarget=io.vessel.verticalSpeed
-        emitCoreLog("LEVEL CAPTURED; RESUMING ALTITUDE CONTROL","core.flight.leveling")
+        emitCoreLog(cancelled and "LEVELING CANCELLED" or "LEVEL CAPTURED; RESUMING ALTITUDE CONTROL","core.flight.leveling")
     end
     local desiredRatio,reason=self:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt)
     if not finite(desiredRatio) then return nil,reason or "HOLD PLANT INPUTS UNAVAILABLE" end
@@ -3857,6 +3879,7 @@ function Flight:decorate(snapshot,io,now)
             trimControl.foreAftHeightDifferenceBlocks=(heights.FL+heights.FR)/2-(heights.BL+heights.BR)/2
         end
     end
+    trimControl.forceLevel=self.systems.run and self.systems.run.forceLevel==true or false
     snapshot.trimControl=trimControl
     snapshot.maintenance=self.maintenanceSnapshot
     snapshot.tuning=self.tuning.snapshot
@@ -3892,7 +3915,7 @@ function Flight:decorate(snapshot,io,now)
     snapshot.systemsRecovery={available=recoverRun~=nil,reason=recoverReason,
         target=self.systems.lastOutcome and self.systems.lastOutcome.target or nil}
     snapshot.altitudeControl={enabled=self.enabled,available=self.available==true,reason=self.reason,
-        target=self.systems.run and self.systems.run.target or self.target,
+        target=self.systems.run and (self.systems.run.forceLevelY or self.systems.run.target) or self.target,
         effort=self.vertical.effort,verticalSpeedTarget=self.vertical.verticalTarget,saturated=self.saturated==true,
         baselineGasMix=self.enabled and self.mixBaseline or nil,
         ceiling=Controls.altitudeCeiling(self.config)}

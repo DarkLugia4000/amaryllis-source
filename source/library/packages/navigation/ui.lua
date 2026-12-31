@@ -74,6 +74,7 @@ local function issue(r,s)
     local systems=s.systemsStartup or {}
     if systems.phase=='PAUSING' then return systems.reason or 'PAUSING SYSTEMS','yellow',true end
     if systems.pauseTimeout then return systems.pauseTimeout,'yellow' end
+    if (s.trimControl or {}).forceLevel then return 'LEVELING IN PROGRESS','yellow',true end
     local ap=s.autopilot or {}
     -- An accepted systems run supersedes the earlier shutdown cancellation.
     -- Keep other AP failure reasons visible, including while AP is inactive.
@@ -523,8 +524,11 @@ function UI:ship(f,s,now)
         f:text(5,163,(t.steamTrimGasPerChamber and 'SAVED M3/CH  ROLL ' or 'SAVED BIAS   ROLL ')..number(t.savedLevelRoll,2,true),'gray')
         f:text(184,163,'PITCH '..number(t.savedLevelPitch,2,true),'gray')
         self:button(f,5,175,159,15,'RESET BIAS TO ZERO',{type='manual_trim_reset'},s,available)
-        local forcing=t.reason=='FORCE LEVEL'
-        self:button(f,178,175,157,15,forcing and 'LEVELING...' or 'RESET LEVELING',localAction('level_review'),s,not forcing)
+        if t.forceLevel then
+            self:button(f,178,175,157,15,'CANCEL LEVELING',{type='level_cancel'},s,true)
+        else
+            self:button(f,178,175,157,15,'RESET LEVELING',localAction('level_review'),s,true)
+        end
         return
     else
         local t=s.thrust or {};local requested=t.requested or {}
@@ -1431,7 +1435,8 @@ function UI:review(f,s,now)
             {'It will not appear in saved destinations.','white'}}
         confirm={type='ap_route_new',routeOnly=true};cancel=localAction('close_review')
     else
-        title='RESET LEVELING';lines={{'Pause altitude control and level the ship.','white'},
+        title='RESET LEVELING';lines={{'Above 20 blocks, seek Y 200 while leveling.','yellow'},
+            {'Then pause altitude control for fine trim.','white'},
             {'Resume at 1 block of spread or less.','yellow'}}
         confirm={type='level_reset'};cancel=localAction('close_review')
     end

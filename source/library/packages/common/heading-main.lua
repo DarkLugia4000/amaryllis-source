@@ -540,6 +540,12 @@ local function altitudeHoldIndicator(snapshot, stale)
     local label,tone=altitudeHoldIndicatorRaw(snapshot,stale)
     if stale or label=="ABORTED" then return label,tone end
     local vessel=type(snapshot.vessel)=="table" and snapshot.vessel or {}
+    if label=="READY" then
+        local mode=vessel.sourceMode or (type(vessel.sources)=="table" and vessel.sources.mode)
+        if mode=="PRIMARY" then label,tone="SBLE","gray"
+        elseif mode=="FALLBACK" then label,tone="PRHP","yellow"
+        else label,tone="----","gray" end
+    end
     if not sensorValid(vessel,"altitude") then return label,tone end
     if vessel.altitude>=285 then lowPressureActive=true elseif vessel.altitude<284 then lowPressureActive=false end
     if not lowPressureActive then return label,tone end
@@ -1298,8 +1304,13 @@ function Pixel.frame(snapshot, display, columns, lines, width, height)
         Pixel.speedometer(image, speedLeft, width, height, small, actualSpeed,
             throttleMode == "SEL" and requested or nil, selector, unit, commandIndex)
     end
-    local anchored = snapshot.anchor == "BRAKING" or snapshot.anchor == "ANCHORED"
-    if anchored then Pixel.text(image, margin, footerY, "ANCHORED", 4, small) end
+    local anchored = not snapshot.displayStale and (snapshot.anchor == "BRAKING" or snapshot.anchor == "ANCHORED")
+    if anchored then
+        -- Draw before column reordering so the badge stays centered on the heading tape.
+        local x=math.floor((split-55*small)/2)
+        Pixel.rect(image,x,footerY-small,55*small,9*small,10)
+        Pixel.text(image,x+4*small,footerY,"ANCHORED",15,small)
+    end
     if not speedColumn then
         Pixel.text(image, split - margin, footerY, "SPD " .. shownSensor(vessel, "forwardSpeed", 1, false, false) .. " b/s",
             0, small, "right")
@@ -1725,7 +1736,7 @@ local function sanitizeSnapshot(state)
     -- Keep core provenance and sample age for Status/Logs without consulting
     -- local sensors. Display receipt age and measurement age are distinct.
     result.vessel.sampleAgeSeconds=cleanNumber(vessel.sampleAgeSeconds)
-    for _,field in ipairs({"altitudeSource","headingSource","altitudeUnit"}) do
+    for _,field in ipairs({"altitudeSource","headingSource","altitudeUnit","sourceMode"}) do
         if type(vessel[field])=="string" then result.vessel[field]=string.sub(safeText(vessel[field]),1,128) end
     end
     if type(vessel.validFields) == "table" then

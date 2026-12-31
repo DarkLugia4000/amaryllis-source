@@ -732,9 +732,13 @@ PIXEL.text=function(image,x,y,value,index,scale,align,available)
  return original(image,x,y,value,index,scale,align,available)
 end
 SNAP.systemsStartup={active=true,phase='READY'}
+SNAP.vessel.sourceMode='PRIMARY'
 local rows=PIXEL.seal(assert(PIXEL.frame(SNAP,'center',57,10,342,90)))
 assert(labels['SEL SPD']==15 and labels['SEL HDG']==15,'mode labels have black lettering')
-assert(labels['READY']==5,'ready status uses green text')
+assert(labels['SBLE']==7 and not labels['READY'],'Sable uses gray')
+SNAP.vessel.sourceMode='FALLBACK';labels={}
+PIXEL.frame(SNAP,'center',57,10,342,90)
+assert(labels['PRHP']==4 and not labels['SBLE'],'peripheral fallback uses yellow')
 assert(rows[1]:byte(35)==0 and rows[1]:byte(170)==0,'mode boxes are white')
 for x=276,342 do assert(rows[1]:byte(x)==15,'status has no filled box') end
 SNAP.systemsStartup={phase='ABORTED'};labels={}

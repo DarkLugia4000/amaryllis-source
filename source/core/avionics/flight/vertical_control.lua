@@ -13,7 +13,7 @@ local Vertical={LAUNCH_LEVEL_TOLERANCE_BLOCKS=1.5}
 
 -- Ground starts track the live selector throughout pitch capture.
 local function controlAltitude(s)
-    return s.launchLevelTarget or s.target
+    return s.forceLevelY or s.launchLevelTarget or s.target
 end
 
 -- Summary: Bind altitude and vertical speed controllers to the live gains.

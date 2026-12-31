@@ -8,6 +8,7 @@ local MANUAL_TRIM_MIN,MANUAL_TRIM_MAX=Leveling.manualMinimum,Leveling.manualMaxi
 local QUADS={"FL","FR","BL","BR"}
 local STEAM_FAST_GAIN=16 -- Cubic metres per chamber per block of height error.
 local STEAM_FAST_LIMIT=96 -- Cubic metres per chamber.
+Leveling.FORCE_LEVEL_HANDOFF=20 -- Blocks of chamber spread.
 local STEAM_DAMPING_SECONDS=3
 local VERTICAL_DRAG_DEADBAND=0.2 -- Blocks per second around hover.
 local VERTICAL_DRAG_PITCH_GAIN=20 -- Cubic metres per chamber for each 1 b/s of excess vertical speed.
@@ -129,13 +130,18 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
             applied[axis]=applied[axis]+clamp(desired[axis]-applied[axis],-step,step)
             local projected=demand-STEAM_DAMPING_SECONDS*rate
             local fast=STEAM_FAST_GAIN*projected
+            local limit=STEAM_FAST_LIMIT
             -- Boost only while predicted motion still calls for this correction.
             -- Leave braking and long-term bias learning at normal authority.
             if run and run.forceLevel and levelSpread>1 and projected*demand>0 then
                 local weight=clamp(levelSpread-1,0,1)
                 fast=fast*(1+0.5*weight)
+                -- Release extra authority as the spread closes from 40 to 20 blocks.
+                -- A closing axis also sheds the boost before projected overshoot.
+                local recovery=clamp((levelSpread-Leveling.FORCE_LEVEL_HANDOFF)/Leveling.FORCE_LEVEL_HANDOFF,0,1)
+                limit=limit*(1+recovery*clamp(projected/demand,0,1))
             end
-            self.coarseSteamTrim[axis]=applied[axis]+clamp(fast,-STEAM_FAST_LIMIT,STEAM_FAST_LIMIT)
+            self.coarseSteamTrim[axis]=applied[axis]+clamp(fast,-limit,limit)
         end
     else
         self.steamBiasDwell=nil

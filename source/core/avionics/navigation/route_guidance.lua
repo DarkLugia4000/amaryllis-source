@@ -41,6 +41,8 @@ local HEADING_ERROR_FILTER_SECONDS=2
 -- offset after the turn on both, 7.7 and 8.2 blocks (5 s with 0.6 deg/s: 14.0
 -- and 11.1). Longer anticipation makes large turns start early and cut inside.
 local TURN_ANTICIPATION_SECONDS=7
+-- Measured moving yaw response at 2, 6.4 and 20.5 b/s.
+local YAW_DELAY,YAW_TAU,YAW_GAIN=2.5,4,0.88
 R.TURN_ANTICIPATION_SECONDS=TURN_ANTICIPATION_SECONDS
 -- Recorded manual strafe: about 1.4 b/s sideways at full lateral demand.
 local LATERAL_SPEED=1.4
@@ -252,7 +254,7 @@ end
 function R.startAlign(ap,s,now)
     s.mode="ALIGN";s.alignSince=nil;s.alignLooseSince=nil;s.alignStartedAt=now;s.trim=0;s.turnUntil=nil;s.arc=nil;s.final=nil;s.finalIntegral=nil
     -- Each departure (engage, after a pivot, CONTINUE, DIRECT TO, realign) re-checks the cruise climb.
-    s.climbGateOpen=nil
+    s.climbGateOpen=nil;s.rejoin=nil;s.rejoinLimited=nil;s.settledAt=nil
     ap.state="ALIGN";ap.primaryIdle=true;ap.speedTarget=0;ap.sideways=0;ap.crossDemand=0
     ap.acqSince=now;ap.acqDetail=nil
 end
@@ -374,7 +376,9 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     local newHeading=s.turnAt==nil or headingAt>s.turnAt
     if newHeading then
         local elapsed=s.turnAt and headingAt-s.turnAt
-        s.yawRate=elapsed and elapsed>0 and elapsed<=3 and math.abs(wrap(v.heading-s.turnHeading))/elapsed or nil
+        local rate=elapsed and elapsed>0 and elapsed<=3 and wrap(v.heading-s.turnHeading)/elapsed or nil
+        s.yawRate=rate and math.abs(rate) or nil
+        s.signedYaw=rate and clamp(rate,-1.5,1.5) or 0
         s.turnAt=headingAt;s.turnHeading=v.heading
     end
 
@@ -556,8 +560,34 @@ function R.update(ap,io,now,controls,v,tuning,AP)
         local arcHeading,theta=R.arcPursuit(AP.bearing,s.arc,ahead,lookahead,tuning)
         if theta<s.arc.angle then heading=arcHeading else s.arc=nil end
     end
-    ap.routeHeading=legBearing;ap.headingTarget=heading
     ap.crossTrack=g.cross;ap.crossSpeed=vx*g.nx+vz*g.nz
+    -- Rejoin a straight leg without carrying the intercept through its centreline.
+    -- Keep planned turns, pivot holds and final approach on their own guidance.
+    if s.mode~="TRACK" or s.final or s.arc or s.pivotHold or (s.turnUntil and now<s.turnUntil) then
+        s.rejoin=nil;s.settledAt=nil
+    elseif math.abs(g.cross)>5 or math.abs(ap.crossSpeed)>=0.2 then
+        s.rejoin=true;s.settledAt=nil
+    elseif s.rejoin and newSample then
+        s.settledAt=gap and now or s.settledAt or now
+        if now-s.settledAt>=3 then s.rejoin=nil;s.settledAt=nil end
+    end
+    if s.rejoin and not gap then
+        local rate=s.signedYaw or 0
+        local drive=io.thrust and io.thrust.appliedLateralYaw and io.thrust:appliedLateralYaw(now)
+        local pending=finite(drive) and clamp(drive,-1,1)*YAW_GAIN or rate
+        -- Integrate the delayed yaw response, then allow for the remaining turn to parallel.
+        local angle=clamp(wrap(v.heading-legBearing),-40,40)
+        local coast=rate*YAW_TAU+pending*YAW_DELAY
+        local turn=clamp((angle+coast)/YAW_GAIN,-30,30)
+        local cross=clamp(ap.crossSpeed,-speedNow-LATERAL_SPEED,speedNow+LATERAL_SPEED)
+        local extra=math.max(0,YAW_DELAY+YAW_TAU+0.5*math.abs(turn)-tuning.predict_seconds)
+        local drift=cross*extra+math.rad(coast)*speedNow*0.5*(YAW_DELAY+YAW_TAU)
+        local carry=clamp((math.abs(cross)-LATERAL_SPEED)/LATERAL_SPEED,0,1)*5
+        local projected=g.cross+cross*(tuning.predict_seconds+carry)+drift
+        local correction=math.deg(math.atan(projected/math.max(1,lookahead)))
+        heading=(legBearing-clamp(correction,-tuning.intercept_limit_deg,tuning.intercept_limit_deg))%360
+    end
+    ap.routeHeading=legBearing;ap.headingTarget=heading
     -- Lateral trim: a slow integral against steady sideways drift. Recorded flights
     -- show none, so it normally stays near zero; heading carries position correction.
     -- Sideways speed below 0.05 b/s is ignored, so velocity noise does not wind it up.
@@ -667,6 +697,15 @@ function R.update(ap,io,now,controls,v,tuning,AP)
     if s.arc and s.turnUntil and now<s.turnUntil then q=1 end
     local qualityLimit=crawl+(cruise-crawl)*q
     if qualityLimit<limit then limit,source=qualityLimit,"TRACKING" end
+    -- Hold a tracking reduction while crossing quickly. On a slow parallel
+    -- approach keep enough acceleration to avoid trapping her at crawl speed.
+    if not s.rejoin then s.rejoinLimited=nil
+    elseif source=="TRACKING" then s.rejoinLimited=true
+    elseif s.rejoinLimited and source=="CRUISE" and (ap.speedTarget or 0)>=crawl and ap.speedTarget<limit then
+        local increase=math.abs(ap.crossSpeed)<0.2 and tuning.speed_ramp*dt*0.25 or 0
+        limit=math.min(limit,ap.speedTarget+increase)
+        if limit<cruise then source="TRACKING" end
+    end
     s.speedLimit=limit;s.speedLimitSource=source;s.quality=q
 
     local previous=ap.speedTarget or 0

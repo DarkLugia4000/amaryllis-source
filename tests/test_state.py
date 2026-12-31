@@ -485,6 +485,13 @@ assert(not Modules.Storage.readJson(path).remotes.apOnly and not os.__amaryllisR
 assert(not os.__amaryllisRemoteRegistry.apOnly and not pcall(Modules.Remote.setAccess,"apOnly",true))
 rednet=previousRednet
 """,
+'remote_protected_media_identifies_mount': r"""
+reset()
+FILES['/disk/installer.lua']='protected'
+local ok,why=pcall(Modules.Remote.inspect,'drive')
+assert(not ok and why=="Protected file: /disk/installer.lua",tostring(why))
+assert(FILES['/disk/installer.lua']=='protected')
+""",
 'remote_media_change_stops_before_activation': r"""
 reset();FILES['/avionics/remote_client.lua']='return 1'
 FILES['/disk/startup.lua']='original()'

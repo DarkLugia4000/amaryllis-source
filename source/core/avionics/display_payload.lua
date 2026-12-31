@@ -20,6 +20,7 @@ function Payload.heading(state)
     local fields={"altitude","heading","pitch","roll","verticalSpeed","forwardSpeed","mass"}
     local vessel=state.vessel or {}
     result.vessel=pick(vessel,{"valid","reason","sampleAgeSeconds","altitudeSource","headingSource","altitudeUnit"})
+    if type(vessel.sources)=="table" then result.vessel.sourceMode=vessel.sources.mode end
     if type(vessel.validFields)=="table" then result.vessel.validFields=pick(vessel.validFields,fields) end
     for _,field in ipairs(fields) do
         result.vessel[field]=vessel[field];result.vessel[field.."Valid"]=vessel[field.."Valid"]

@@ -172,7 +172,7 @@ function Remote.inspect(name)
     mount="/"..mount:gsub("^/+","")
     assert(not fs.isReadOnly(mount),"Mounted computer storage is read-only")
     for _,path in ipairs({"release.json","setup.lua","deployment.json","avionics","installer.lua"}) do
-        assert(not fs.exists(fs.combine(mount,path)),"Installer media or an onboard controller cannot be provisioned as a remote")
+        if fs.exists(fs.combine(mount,path)) then error("Protected file: "..fs.combine(mount,path),0) end
     end
     local cfg=json(fs.combine(mount,CONFIG))
     if cfg then
@@ -320,7 +320,7 @@ function Remote.run()
                     os.pullEvent("key")
                 end
             else
-                display("REMOTE NOT AVAILABLE",{clean(review),"","Press any key to return."});os.pullEvent("key")
+                display("REMOTE NOT AVAILABLE",{"Drive: "..names[index],clean(review),"Check the docked pocket and drive.","","Press any key to return."});os.pullEvent("key")
             end
         end
     end

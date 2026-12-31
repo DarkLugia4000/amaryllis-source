@@ -2990,12 +2990,44 @@ local function correction(axis,spread,force)
  return math.abs(f.leveling.coarseSteamTrim[axis])
 end
 for _,axis in ipairs({"roll","pitch"}) do
- for _,spread in ipairs({1,1.5,2,4,20}) do
+ for _,spread in ipairs({1,1.5,2,4,19,20}) do
   local regular=correction(axis,spread,false)
   local forced=correction(axis,spread,true)
   assert(math.abs(forced-math.min(96,regular*(1+0.5*math.min(1,spread-1))))<.0001)
  end
+ for _,spread in ipairs({21,30,40,50,92.35}) do
+  assert(correction(axis,spread,false)==96)
+  assert(math.abs(correction(axis,spread,true)-96*(1+math.min(1,(spread-20)/20)))<.001)
+ end
 end
+""")
+
+    def test_coarse_level_override_and_cancel(self):
+        self.run_case(r"""
+local io,f,now=leveled(1,0,10)
+local s=f.systems.run
+s.target=225
+io.vessel={altitude=160,verticalSpeed=0}
+f.config.minimum_world_y=0;f.config.altitude_ceiling=280
+f.systemsAcquisitionControl=function(self,io,run) return run.forceLevelY and 1.02 or 1.04 end
+f.systemsControlTargets=function(self,io,run,dt,ratio)return {ratio=ratio} end
+f.vertical.systemsHoverFeedForward=function()return {targetSupportRatio=1} end
+local function step(spread,t)
+ for _,q in ipairs({"FL","FR","BL","BR"}) do
+  io.nodes[q].altitude.sensorWorldY=q:sub(1,1)=="F" and 160+spread or 160
+  io.nodes[q].lastSeen=t
+ end
+ return f:systemsHoldTargets(io,s,1,1,t,1).ratio
+end
+assert(f:resetLeveling(io,now))
+assert(step(92.35,now+1)==1.02 and s.forceLevelY==200 and s.target==225)
+assert(step(20,now+2)==1 and not s.forceLevelY and s.forceLevel)
+assert(step(1,now+3)==1.04 and not s.forceLevel and s.target==225)
+assert(f:resetLeveling(io,now+4))
+assert(step(40,now+5)==1.02)
+assert(f:request(io,{type="level_cancel"},now+5))
+assert(step(39,now+6)==1.04 and not s.forceLevel and not s.forceLevelY and s.target==225)
+assert(not f:request(io,{type="level_cancel"},now+6))
 """)
 
     def test_reset_leveling_targets_zero_even_with_saved_bias(self):

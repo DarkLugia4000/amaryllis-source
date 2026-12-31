@@ -388,6 +388,29 @@ local same=R.turnPlan(A,B,{x=2000,z=0,cruiseSpeed=10},10,t);assert(same.pivot an
         self.assertTrue(all(row['altitude'] == 160 for row in log if row['index'] == 1))
         self.assertTrue(self.anchor_handover(log), log[-1])
 
+    def test_predictive_rejoin_from_both_sides_at_measured_speeds(self):
+        lua = self.lua()
+        cases = [(v, sign * offset, 90, 0) for v in (2, 6.4, 13, 20)
+                 for sign in (-1, 1) for offset in (20, 40, 50)]
+        # New World (8) initial conditions, rotated onto an eastbound leg.
+        cases.extend([(16.9, -23.28, 86.21, .22), (13.84, -38.9, 92.03, 1.02)])
+        for speed, offset, heading, rate in cases:
+            with self.subTest(speed=speed, offset=offset):
+                plant = PlanarPlant(heading=90, speed=speed)
+                sim = Sim(lua, plant, [(35000, 0, speed)], core_heading=True, snapshots=True)
+                lua.globals().sim_step(0, 0, 0, 90, speed, 0, 0)
+                sim.ap.course.mode = "TRACK"
+                sim.ap.state = "CRUISE"
+                sim.ap.speedTarget = speed
+                sim.ap.primaryIdle = False
+                plant.z, plant.heading, plant.yaw_rate = offset, heading, rate
+                rows = sim.run(210)
+                self.assertLess(max(-math.copysign(1, offset) * r["z"] for r in rows), 5)
+                self.assertTrue(all(abs(r["z"])<=5 for r in rows[-20:]))
+                self.assertEqual(rows[-1]["state"], "CRUISE")
+                if abs(offset)>=40 and speed>=13:
+                    self.assertTrue(any(r["displayState"]=="REJOIN" for r in rows))
+
     def test_aligned_start_reaches_cruise_tracks_the_line_and_anchors(self):
         sim, log = self.fly(PlanarPlant(heading=90), [(2000, 0, 10)])
         self.assertTrue(self.anchor_handover(log), log[-1])

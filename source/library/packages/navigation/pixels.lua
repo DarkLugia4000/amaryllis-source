@@ -133,9 +133,10 @@ end
 -- Summary: Draw a selectable action and retain its exact logical hit rectangle.
 function P:button(x,y,w,h,label,action,enabled,selected,danger)
  -- Selected: dark gray on a white fill; danger: white on red; otherwise a gray outline.
- local color=danger and 'red' or selected and 'white' or 'gray'
- self:rect(x,y,w,h,color,not selected and not danger)
- self:center(x,y+math.floor((h-7)/2),w,label,(enabled==false or selected) and 'gray' or 'white')
+ local cancelLevel=action and action.type=='level_cancel' and enabled~=false
+ local color=cancelLevel and 'yellow' or danger and 'red' or selected and 'white' or 'gray'
+ self:rect(x,y,w,h,color,not selected and not danger and not cancelLevel)
+ self:center(x,y+math.floor((h-7)/2),w,label,cancelLevel and 'black' or (enabled==false or selected) and 'gray' or 'white')
  if action then self.regions[#self.regions+1]={x=x,y=y,w=w,h=h,action=action,enabled=enabled~=false} end
 end
 -- Summary: Draw a labelled checkbox row and retain the whole row as one hit rectangle.
