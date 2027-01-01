@@ -338,6 +338,12 @@ function Thrust:rejected(io,kind,role,sender,reason)
     entry.kind,entry.sender,entry.reason=kind,sender,clean(reason,120)
     entry.at=io and type(io.nowSeconds)=="function" and io:nowSeconds() or nil
     self.rejections[key]=entry
+    -- Track only the bound endpoint's latest refused status. A hello or an
+    -- unrelated sender cannot establish a current status validation failure.
+    local node=(self.controllers or {})[key] or (self.units or {})[key]
+    if kind=="status" and node and node.id==sender then
+        node.statusRejection={at=entry.at,reason=entry.reason,boot=node.boot}
+    end
     if io and type(io.logState)=="function" then
         io:logState("propulsion "..kind.." "..key,clean(reason,120).." (from #"..tostring(sender)..")")
     end
@@ -528,6 +534,7 @@ function Thrust:acceptStatus(io,sender,message,now)
             primaryRundownWriteIssue=writeIssue}
         if type(io.logState)=="function" then io:logState("propulsion rundown trace "..role,writeIssue) end
     end
+    node.statusRejection=nil
     node.statusSeq,node.statusAt,node.lastSeen=message.seq,now,now
     node.statusReason=nil
     self:accepted(io,"status",role)
@@ -2245,7 +2252,7 @@ function Thrust:stop(io,reason)
     self.requested={}; self.reason=clean(reason or "PROPULSION STOP",160)
     if self.reason=="ZERO PROPULSION DEMAND" then
         clearPropulsionIssue(self,"Core propulsion recovered: zero demand is available")
-    elseif self.reason~="PROPULSION STOP" and self.reason~="EMERGENCY LIFT KILL" then
+    elseif self.reason~="PROPULSION STOP" and self.reason~="EMERGENCY LIFT KILL" and self.reason~="LEVELING IN PROGRESS" then
         logPropulsionIssue(self,self.reason)
     end
     return sent
@@ -2702,8 +2709,17 @@ function Thrust:snapshot(now)
         speedControl=self:speedSnapshot(now),
         headingControl=copy(self.headingControl or {}),
         manualAcceleration=copy(self.manualAcceleration or {}),reversal=copy(self.reversal)}
-    for _,role in ipairs(CONTROLLERS) do result.roles[role]=self:controllerSnapshot(role,now) end
-    for _,role in ipairs(UNITS) do result.units[role]=self:unitSnapshot(role,now) end
+    -- Report a recent refused status only when the bound endpoint lacks fresh accepted data.
+    local function diagnostic(out,node)
+        local rejection=node and node.statusRejection
+        if rejection and not out.statusFresh and rejection.boot==node.boot and
+            finite(rejection.at) and now>=rejection.at and now-rejection.at<=self:staleSeconds() then
+            out.statusRejection={reason=rejection.reason,age=now-rejection.at,sender=node.id}
+        end
+        return out
+    end
+    for _,role in ipairs(CONTROLLERS) do result.roles[role]=diagnostic(self:controllerSnapshot(role,now),self.controllers[role]) end
+    for _,role in ipairs(UNITS) do result.units[role]=diagnostic(self:unitSnapshot(role,now),self.units[role]) end
     result.available=self.available==true
     return result
 end

@@ -310,11 +310,12 @@ end
 -- Summary: Give leveling priority over altitude tracking until chamber spread is within one block.
 function Flight:resetLeveling(io,now)
     local s=self.systems.run
-    if not s or s.phase~="READY" then return false,"RESET LEVELING NEEDS START SYSTEMS READY" end
+    if not s or s.phase~="READY" then return false,"LEVEL VESSEL NEEDS START SYSTEMS READY" end
     if s.telemetryRecovery then return false,"WAIT FOR LIFT TELEMETRY RECOVERY" end
     if not s.airborne or self.systemsPauseJob then return false,"LEVELING NEEDS AIRBORNE CONTROL" end
     if s.forceLevel then return false,"LEVELING ALREADY ACTIVE" end
     s.forceLevel=true
+    s.checkBalance=true
     self.learning.hoverSettledSince=nil
     -- Let the applied bias follow the zero target at the normal slew rate.
     self.leveling.coarseSteamTrimIntegral={roll=0,pitch=0}
@@ -2037,10 +2038,97 @@ function Flight:captureSystemsBaseline(io,s,now)
     s.reason="HOLDING SELECTED ALTITUDE"
     clearOperationIssue(self,"flight","systems","Core flight systems recovered: stable altitude hold reached")
 end
+-- Summary: Freeze one common chamber volume from measured inventory. Share
+-- the bulk request across vents within their limits, retaining a common fine
+-- setting. The usual balanced capacity guard and command batch still run.
+local function balanceChambers(io,run)
+    local total,fine=0,0
+    local groups={}
+    local probeMin,probeMax=0,math.huge
+    local minimum,maximum=0,math.huge
+    for _,q in ipairs(QUADS) do
+        local node=io.nodes[q]
+        local balloon=node.balloon or {}
+        if balloon.gasMixValid~=true or not finite(balloon.gasMixAmount) then return nil end
+        total=total+balloon.gasMixAmount
+        local entries,low,high={},0,0
+        local probe
+        for name,p in pairs(node.providers) do
+            if p.controlRole=="bulk" then
+                local floor=p.minimumNonzeroTarget or p.minTarget or 50
+                entries[#entries+1]={name=name,floor=floor,maximum=p.maxTarget}
+                low=low+floor
+                high=high+p.maxTarget
+            elseif p.controlRole=="fine" then
+                local value=run.currentTargets[q] and run.currentTargets[q][name]
+                if not finite(value) or probe then return nil end
+                probe=name
+                fine=fine+value
+                probeMin=math.max(probeMin,p.minimumNonzeroTarget or p.minTarget or 5)
+                probeMax=math.min(probeMax,p.maxTarget)
+            end
+        end
+        if not probe or #entries==0 then return nil end
+        minimum=math.max(minimum,low)
+        maximum=math.min(maximum,high)
+        groups[q]={entries=entries,probe=probe}
+    end
+    if minimum>maximum then return nil end
+    if probeMin>probeMax then return nil end
+    local probeTarget=fine>0 and clamp(math.floor(fine/4+0.5),probeMin,probeMax) or 0
+    local bulk=clamp(math.floor(total/4+0.5)-probeTarget,minimum,maximum)
+    local maps={}
+    for _,q in ipairs(QUADS) do
+        local group=groups[q]
+        local targets,left=distributeInitialGasTotal(group.entries,bulk)
+        if not targets or left~=0 then return nil end
+        targets[group.probe]=probeTarget
+        maps[q]=targets
+    end
+    return {maps=maps,amount=bulk+probeTarget}
+end
+
 -- Summary: Combine trim and altitude demand into the next hold target maps.
 function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
     local cancelled=s.cancelLevel
-    if cancelled then s.forceLevel=nil;s.cancelLevel=nil end
+    if cancelled then
+        s.forceLevel=nil
+        s.cancelLevel=nil
+        s.balance=nil
+        s.checkBalance=nil
+        s.levelSample=nil
+    end
+    if s.forceLevel and s.checkBalance and s.currentTargets and self.leveling:coarseTrimSamplesAligned(io,now) then
+        local axes=Leveling.measureAxes(io,self.config)
+        if axes then
+            local low,high=math.huge,-math.huge
+            for _,height in pairs(axes.heights) do
+                low=math.min(low,height)
+                high=math.max(high,height)
+            end
+            s.checkBalance=nil
+            if high-low>40 then
+                s.balance=balanceChambers(io,s)
+                if s.balance then
+                    self.leveling:resetTrim()
+                    s.supportCorrectionRemainders={}
+                end
+            end
+        end
+    end
+    if s.balance then
+        if not self.leveling:balanceFilled(io,s.balance,now) then
+            self.vertical.verticalTarget=0
+            self.vertical.effort=0
+            s.speedLimiter="EQUALIZING CHAMBERS"
+            return copyMaps(s.balance.maps)
+        end
+        -- Keep the measured rates from inflation so differential trim can
+        -- oppose an ongoing swing on its first active batch.
+        s.balance=nil
+        self.vertical.outer:reset(io.vessel.altitude)
+        self.vertical.inner:reset(io.vessel.verticalSpeed)
+    end
     local trimOk,trimReason=self:updateTrim(io,s.baseline,dt,slewDt,now)
     if not trimOk then return nil,trimReason end
     if s.forceLevel then
@@ -2048,11 +2136,12 @@ function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
         local spread=status and status.levelSpreadBlocks
         if not finite(spread) then return nil,"LEVEL SPREAD UNAVAILABLE" end
         status.levelToleranceBlocks=1
-        status.levelIndicated=spread<=1
+        status.levelIndicated=self.leveling:levelStable(io,s,now)
         local aligned=self.leveling:coarseTrimSamplesAligned(io,now)
         if spread>Leveling.FORCE_LEVEL_HANDOFF and aligned then
             -- Only the live controller gets the recovery height. Keep SEL ALT for handover.
             s.forceLevelY=math.max(self.config.minimum_world_y,math.min(200,self.config.altitude_ceiling))
+            status.recoveryY=s.forceLevelY
             status.reason="FORCE LEVEL"
             local ratio,why=self:systemsAcquisitionControl(io,s,dt,actualRatio,now,slewDt)
             if not finite(ratio) then return nil,why or "LEVEL RECOVERY INPUTS UNAVAILABLE" end
@@ -2060,19 +2149,20 @@ function Flight:systemsHoldTargets(io,s,dt,actualRatio,now,slewDt)
             return maps
         end
         s.forceLevelY=nil
-        if spread>1 or not aligned then
+        if not status.levelIndicated then
             -- Continue bounded support and differential trim without accumulating altitude demand.
             local support,why=self.vertical:systemsHoverFeedForward(io,s,now)
             if not support then return nil,why end
             self.vertical.verticalTarget=0;self.vertical.effort=0
             s.lastDesiredRatio=support.targetSupportRatio
-            s.speedLimiter="FORCE LEVEL";status.reason="FORCE LEVEL"
+            s.speedLimiter="FORCE LEVEL"
+            status.reason=spread<=1 and "VERIFYING LEVEL" or "LEVELING AND BRAKING"
             local maps=self:systemsControlTargets(io,s,dt,s.lastDesiredRatio,actualRatio,now,slewDt)
             return maps
         end
     end
     if cancelled or s.forceLevel then
-        s.forceLevel=nil;s.forceLevelY=nil;s.speedLimiter=nil
+        s.forceLevel=nil;s.forceLevelY=nil;s.speedLimiter=nil;s.levelSample=nil
         self.vertical.outer:reset(io.vessel.altitude)
         self.vertical.inner:reset(io.vessel.verticalSpeed)
         self.vertical.verticalTarget=io.vessel.verticalSpeed
@@ -3079,6 +3169,13 @@ local function finalizeLiftTargets(self,io,base,model,now)
         -- per-quadrant clipping cannot turn trim into a net lift command.
         local bounded,reason,limited=self:capBalancedTargets(io,base,model)
         if not bounded then return nil,reason,limited end
+        local balance=self.systems.run.balance
+        if balance then
+            -- A capacity clamp can make the original average unreachable.
+            -- Check fill against the safe batch, retaining the frozen request.
+            balance.limits=limited and systemsProviderTargetTotals(io,bounded) or nil
+            return bounded,reason,limited,bounded
+        end
         return self:applyCoarseSteamTrim(io,bounded,model,now),reason,limited,bounded
     end
     local trimmed=self:applyCoarseSteamTrim(io,base,model,now)
@@ -3204,7 +3301,7 @@ local function systemsActiveControl(self,io,now,s,balanced)
         if not maps then self:stopSystems(io,mapReason or "SYSTEMS HOLD DATA UNAVAILABLE",now);return end
         if wasLeveling and not s.forceLevel then outerIBefore,innerIBefore=0,0 end
         if not s.forceLevel then pcall(self.rememberHoverOffset,self,io.vessel,s,actualRatio,now) end
-        pcall(self.autoEnablePropulsion,self,io,s,now)
+        if not s.forceLevel then pcall(self.autoEnablePropulsion,self,io,s,now) end
         desiredRatio=finite(s.lastDesiredRatio) and s.lastDesiredRatio or desiredRatio
     else
         maps,direction,allAtMaximum,curveTelemetry=self:systemsControlTargets(io,s,dt,desiredRatio,actualRatio,now,slewDt)
@@ -3852,7 +3949,7 @@ function Flight:decorate(snapshot,io,now)
     local trimPidActive=not self.systems.run or
         ((self.systems.run.phase=="READY" or self.systems.run.phase=="MAIN_LIFT") and
             self.systems.run.acquisitionPidActive==true)
-    local trimControl=self.enabled and trimPidActive and
+    local trimControl=self.enabled and (trimPidActive or (self.systems.run and self.systems.run.forceLevel)) and
         self.leveling.trimStatus and clone(self.leveling.trimStatus) or {active=false}
     local bias=self.config and self.config.manual_fore_aft_trim_blocks
     if not finite(bias) then bias=0 end

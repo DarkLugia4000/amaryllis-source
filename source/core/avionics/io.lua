@@ -502,6 +502,7 @@ function IO:invalidateBridge(reason)
     self.bridge=nil;self.bridgeName=nil
     self.bridgeGeneration=(self.bridgeGeneration or 0)+1
     self.propulsionPowerReading=nil
+    self.lastPoweredAt=nil
     self.inputs={valid=false,at=self:nowSeconds(),raw={},errors={bridge=reason},reason=reason}
 end
 -- Summary: Discover configured sensor, monitor and modem interfaces and record their bindings.
@@ -727,7 +728,12 @@ function IO:propulsionPowerStatus(now)
     local wired = self.statePropulsionPowerReading
     if wired and (not reading or wired.at >= reading.at) then reading = wired end
     if reading and now >= reading.at and now - reading.at <= PROPULSION_POWER_STALE_SECONDS then
-        return { state = reading.level > 0 and "ON" or "OFF", level = reading.level }
+        -- Retain the time of a positive reading only while Core has live
+        -- evidence. A missing link supplies no new reading.
+        if reading.level>0 then self.lastPoweredAt=reading.at end
+        local age=finite(self.lastPoweredAt) and now>=self.lastPoweredAt and now-self.lastPoweredAt or nil
+        return { state = reading.level > 0 and "ON" or "OFF", level = reading.level,
+            lastPoweredAge=reading.level==0 and age or nil }
     end
     return { state = "UNKNOWN" }
 end
@@ -1678,6 +1684,15 @@ function IO:validateLiftStatus(sender, message, now,radioTiming)
         node.faults[1] = text(message.faults, 100)
     end
     node.steamCount = integer(message.steamCount,1,63) and message.steamCount or (message.steamCount==nil and 8 or 0)
+    -- Retain just the last verified activity per current provider. Drop
+    -- removed peripherals and observations from a previous chamber boot.
+    local previous=not acceptedBootChanged and node.activityHistory or {}
+    node.activityHistory={}
+    for name,p in pairs(providers) do
+        if p.activeSupported then
+            node.activityHistory[name]=p.activeValid and {at=now,active=p.active} or previous[name]
+        end
+    end
     node.providers = providers
     node.totalGasOutput = totalGasOutputValid and totalGasOutput or nil
     node.totalGasOutputValid = totalGasOutputValid
@@ -2365,7 +2380,19 @@ function IO:buildSnapshot(now, page)
             lastAppliedSeq = source.lastAppliedSeq, statusAgeSeconds = age, demand = nil,
         }
         -- Kept outside the constructor: false must survive (and/or would drop it).
-        if fresh then nodes[quadrant].assembled = source.assembled end
+        if fresh then
+            nodes[quadrant].assembled = source.assembled
+            -- Only missing activity needs history. Keep packet growth bounded
+            -- by the configured provider count and publish ages in Core time.
+            for name,reading in pairs(source.activityHistory or {}) do
+                local p=source.providers[name]
+                if p and not p.activeValid and now>=reading.at then
+                    local n=nodes[quadrant]
+                    n.activityHistory=n.activityHistory or {}
+                    n.activityHistory[name]={active=reading.active,age=now-reading.at}
+                end
+            end
+        end
     end
     local vessel, inputs = self.vessel or {}, self.inputs or {}
     local vesselAge = finite(vessel.at) and math.max(0, now - vessel.at) or nil

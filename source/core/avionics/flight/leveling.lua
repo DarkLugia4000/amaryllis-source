@@ -71,6 +71,7 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
     local aligned,reason=self:coarseTrimSamplesAligned(io,now)
     local desired=self.coarseSteamTrimIntegral
     local dragPitch=0
+    local braking=false
     self.steamBiasBefore=nil
     if aligned then
         local vessel=io.vessel
@@ -129,6 +130,11 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
             local step=STEAM_BIAS_SLEW*dt
             applied[axis]=applied[axis]+clamp(desired[axis]-applied[axis],-step,step)
             local projected=demand-STEAM_DAMPING_SECONDS*rate
+            -- A reversed projected demand opposes the remaining motion even
+            -- inside the deadband. Publish the fast term separately from bias.
+            if run and run.forceLevel and projected*rate<0 and projected*demand<=0 then
+                braking=true
+            end
             local fast=STEAM_FAST_GAIN*projected
             local limit=STEAM_FAST_LIMIT
             -- Boost only while predicted motion still calls for this correction.
@@ -147,7 +153,7 @@ function Leveling:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
         self.steamBiasDwell=nil
         self.levelRates=nil
     end
-    self.trimStatus={active=true,rollHeightError=-axes.roll,pitchHeightError=axes.pitchTarget-axes.pitch,
+    self.trimStatus={active=true,levelBraking=braking,rollHeightError=-axes.roll,pitchHeightError=axes.pitchTarget-axes.pitch,
         foreAftHeightDifferenceBlocks=2*axes.pitch,manualTargetForeAftHeightDifferenceBlocks=axes.manualBias,
         levelIndicated=levelSpread<=levelTolerance,levelSpreadBlocks=levelSpread,levelToleranceBlocks=levelTolerance,
         coarseSteamTrimRoll=self.coarseSteamTrim.roll,coarseSteamTrimPitch=self.coarseSteamTrim.pitch+dragPitch,
@@ -200,6 +206,68 @@ function Leveling.measureAxes(io,config)
     return {heights=heights,roll=roll,pitch=pitch,manualBias=bias,pitchTarget=target,
         rollInput=math.abs(roll)<config.trim_deadband_blocks and 0 or roll,
         pitchInput=math.abs(target-pitch)<pitchDeadband and target or pitch}
+end
+
+-- Check the fixed gas split against fresh inventory and prime rate feedback for immediate braking.
+function Leveling:balanceFilled(io,balance,now)
+    local axes=Leveling.measureAxes(io,self.config)
+    if not axes or not self:coarseTrimSamplesAligned(io,now) then
+        self.levelRates=nil
+        return false
+    end
+    measureRates(self,axes.roll,axes.pitch,now,3)
+    local low,high=math.huge,-math.huge
+    local filled=true
+    for _,q in ipairs(QUADS) do
+        local y=axes.heights[q]
+        low=math.min(low,y)
+        high=math.max(high,y)
+        local balloon=io.nodes[q].balloon or {}
+        local target=balance.limits and balance.limits[q] or balance.amount
+        if not balloon.gasMixValid or not finite(balloon.gasMixAmount) or
+            math.abs(balloon.gasMixAmount-target)>math.max(5,target*0.01) then
+            filled=false
+        end
+    end
+    self.trimStatus={active=true,levelSpreadBlocks=high-low,levelToleranceBlocks=1,
+        pitchHeightError=-axes.pitch,rollHeightError=-axes.roll,
+        reason="EQUALIZING CHAMBERS",balanceTarget=balance.amount}
+    return filled
+end
+
+-- Count two seconds of aligned, near-level readings with low relative chamber speeds.
+function Leveling:levelStable(io,run,now)
+    local status=self.trimStatus
+    status.stableSeconds=0
+    if status.levelSpreadBlocks>1 or not self:coarseTrimSamplesAligned(io,now) then
+        run.levelSample=nil
+        return false
+    end
+    local axes=Leveling.measureAxes(io,self.config)
+    if not axes then run.levelSample=nil;return false end
+    local mean,stamp=0,math.huge
+    for _,q in ipairs(QUADS) do
+        mean=mean+axes.heights[q]/4
+        stamp=math.min(stamp,io.nodes[q].lastSeen)
+    end
+    local prev=run.levelSample
+    if prev and stamp==prev.at then
+        status.stableSeconds=prev.at-prev.since
+        return false
+    end
+    local elapsed=prev and stamp-prev.at or 0
+    local steady=elapsed>0 and elapsed<=2
+    -- Remove common vertical motion and reject rocking on either axis.
+    for _,q in ipairs(QUADS) do
+        local offset=axes.heights[q]-mean
+        if steady and math.abs(offset-prev[q])>0.1*elapsed then steady=false end
+        axes.heights[q]=offset
+    end
+    run.levelSample=axes.heights
+    run.levelSample.at=stamp
+    run.levelSample.since=steady and prev.since or stamp
+    status.stableSeconds=stamp-run.levelSample.since
+    return status.stableSeconds>=2
 end
 
 -- Summary: Compute bounded roll and pitch corrections from chamber heights and the selected trim bias.
@@ -257,7 +325,7 @@ function Leveling:updateTrim(io,baseline,dt,slewDt,now,run)
         self.levelTiltSince=self.levelTiltSince or now
     else self.levelTiltSince=nil end
     local levelingWarning=self.levelTiltSince and finite(now) and now-self.levelTiltSince>=120 and
-        "TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING" or nil
+        "TILT UNCORRECTED 2 MIN: CHECK LOAD OR LEVEL VESSEL" or nil
     if run then
         local updated=self:updateSteamTrim(io,axes,levelSpread,levelTolerance,now,run)
         self.trimStatus.levelingWarning=levelingWarning

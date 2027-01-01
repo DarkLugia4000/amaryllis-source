@@ -2458,12 +2458,30 @@ local function transfer()
     return io:buildSnapshot(now).propulsionPower
 end
 local power=transfer()
-assert(power.state=="OFF" and power.level==0)
+assert(power.state=="OFF" and power.level==0 and power.lastPoweredAge==nil)
+-- Activity history is keyed by peripheral and scoped to the current node boot.
+local node=io.nodes.FL
+node.id=9
+local burner={name="burner",minTarget=0,maxTarget=500,activeSupported=true,activeValid=true,active=false}
+local packet={v=1,kind="lift_status",session=io.session,id=node.id,quadrant="FL",boot="test",
+    ready=false,armed=false,lastAppliedSeq=-1,statusSeq=1,providers={burner=burner}}
+assert(io:validateLiftStatus(node.id,packet,now))
+burner.activeValid=false;packet.statusSeq=2
+assert(io:validateLiftStatus(node.id,packet,now+0.5))
+local old=io:buildSnapshot(now+0.5).nodes.FL.activityHistory.burner
+assert(old.active==false and old.age==0.5)
+assert(not io:buildSnapshot(now+60).nodes.FL.activityHistory)
+io.lastHelloAt=now+1;packet.boot="another";packet.statusSeq=1
+assert(io:validateLiftStatus(node.id,packet,now+1))
+assert(not io:buildSnapshot(now+1).nodes.FL.activityHistory)
 now,level=11,7
 reader:samplePropulsionPower()
 power=transfer()
 assert(power.state=="ON" and power.level==7)
-now=14.1
+now,level=12,0
+reader:samplePropulsionPower()
+assert(transfer().lastPoweredAge==1)
+now=15.1
 assert(transfer().state=="UNKNOWN","frame arrival does not renew the comparator sample")
 now,level=15,16
 reader:samplePropulsionPower()
@@ -2972,7 +2990,7 @@ assert(small.leveling.trimStatus.rollBoost==1,"tilt inside the start keeps the b
 local _,f=leveled(110,2,10)
 assert(f.leveling.trimStatus.levelingWarning==nil)
 _,f=leveled(125,2,10)
-assert(f.leveling.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR RESET LEVELING",tostring(f.leveling.trimStatus.levelingWarning))
+assert(f.leveling.trimStatus.levelingWarning=="TILT UNCORRECTED 2 MIN: CHECK LOAD OR LEVEL VESSEL",tostring(f.leveling.trimStatus.levelingWarning))
 """)
 
     def test_force_level_boosts_both_axes_and_tapers_at_capture(self):
@@ -3002,6 +3020,53 @@ for _,axis in ipairs({"roll","pitch"}) do
 end
 """)
 
+    def test_extreme_balance(self):
+        self.run_case(r"""
+local io,f,now=leveled(1,0,10)
+local s=f.systems.run
+s.target=225
+s.currentTargets={}
+io.vessel={altitude=160,verticalSpeed=0}
+f.systemsControlTargets=function() return {normal=true} end
+f.systemsAcquisitionControl=function() return 1.02 end
+local amounts={FL=1805,FR=1405,BL=905,BR=705}
+local function step(t,spread)
+ for q,node in pairs(io.nodes) do
+  node.lastSeen=t
+  node.altitude.sensorWorldY=q:sub(1,1)=="F" and 160+spread or 160
+  node.balloon={gasMixValid=true,gasMixAmount=amounts[q]}
+ end
+ return assert(f:systemsHoldTargets(io,s,1,1,t,1))
+end
+for q,n in pairs(amounts) do s.currentTargets[q]={vent=n-5,probe=5} end
+assert(f:resetLeveling(io,now))
+local maps=step(now+1,92)
+for q in pairs(amounts) do
+ assert(maps[q].vent==1200 and maps[q].probe==5)
+ s.currentTargets[q]=maps[q]
+ amounts[q]=1205
+end
+assert(s.balance and not s.forceLevelY and s.target==225)
+f.config.minimum_world_y=0;f.config.altitude_ceiling=280
+f.vertical.systemsHoverFeedForward=function() return {targetSupportRatio=1} end
+assert(step(now+2,43).normal and not s.balance and s.forceLevelY==200)
+assert(f.leveling.coarseSteamTrim.pitch>0,"brake rapid nose-down motion immediately")
+assert(step(now+3,12).normal and s.forceLevel and not s.forceLevelY)
+assert(step(now+4,1).normal and s.forceLevel and f.leveling.trimStatus.stableSeconds==0)
+assert(step(now+5,1).normal and s.forceLevel and f.leveling.trimStatus.stableSeconds==1)
+assert(step(now+5,1).normal and s.forceLevel and f.leveling.trimStatus.stableSeconds==1)
+assert(step(now+6,1.1).normal and s.forceLevel and f.leveling.trimStatus.stableSeconds==0)
+assert(step(now+7,0.9).normal and s.forceLevel)
+assert(step(now+8,0.2).normal and s.forceLevel and f.leveling.trimStatus.stableSeconds==0)
+assert(step(now+9,0.2).normal and s.forceLevel)
+assert(step(now+10,0.2).normal and not s.forceLevel and s.target==225)
+assert(f:resetLeveling(io,now+11))
+amounts.FL=1805;amounts.BR=605
+assert(step(now+12,60).BL.vent==1200)
+s.cancelLevel=true
+assert(step(now+13,60).normal and not s.balance and not s.forceLevel)
+""")
+
     def test_coarse_level_override_and_cancel(self):
         self.run_case(r"""
 local io,f,now=leveled(1,0,10)
@@ -3022,12 +3087,15 @@ end
 assert(f:resetLeveling(io,now))
 assert(step(92.35,now+1)==1.02 and s.forceLevelY==200 and s.target==225)
 assert(step(20,now+2)==1 and not s.forceLevelY and s.forceLevel)
-assert(step(1,now+3)==1.04 and not s.forceLevel and s.target==225)
-assert(f:resetLeveling(io,now+4))
-assert(step(40,now+5)==1.02)
-assert(f:request(io,{type="level_cancel"},now+5))
-assert(step(39,now+6)==1.04 and not s.forceLevel and not s.forceLevelY and s.target==225)
-assert(not f:request(io,{type="level_cancel"},now+6))
+assert(step(1,now+3)==1 and s.forceLevel and f.leveling.trimStatus.stableSeconds==0)
+assert(step(1,now+3.5)==1 and s.forceLevel)
+assert(step(1,now+4)==1 and s.forceLevel)
+assert(step(1,now+5)==1.04 and not s.forceLevel and s.target==225)
+assert(f:resetLeveling(io,now+6))
+assert(step(40,now+7)==1.02)
+assert(f:request(io,{type="level_cancel"},now+7))
+assert(step(39,now+8)==1.04 and not s.forceLevel and not s.forceLevelY and s.target==225)
+assert(not f:request(io,{type="level_cancel"},now+8))
 """)
 
     def test_reset_leveling_targets_zero_even_with_saved_bias(self):
@@ -3056,11 +3124,15 @@ for _,q in ipairs({"FL","FR","BL","BR"}) do
  io.nodes[q].altitude.sensorWorldY=q:sub(1,1)=="F" and 161 or 160
  io.nodes[q].lastSeen=now+1
 end
-assert(f:systemsHoldTargets(io,s,1,1,now+1,1).ratio==1.03)
+assert(f:systemsHoldTargets(io,s,1,1,now+1,1).ratio==1 and s.forceLevel)
+for _,node in pairs(io.nodes) do node.lastSeen=now+2 end
+assert(f:systemsHoldTargets(io,s,1,1,now+2,1).ratio==1 and s.forceLevel)
+for _,node in pairs(io.nodes) do node.lastSeen=now+3 end
+assert(f:systemsHoldTargets(io,s,1,1,now+3,1).ratio==1.03)
 assert(calls==1 and not s.forceLevel and s.target==225 and f.learning.levelBiasSaved==saved)
 f.systems.run.phase="MAIN_LIFT"
 ok,why=f:resetLeveling(io,now)
-assert(not ok and why=="RESET LEVELING NEEDS START SYSTEMS READY")
+assert(not ok and why=="LEVEL VESSEL NEEDS START SYSTEMS READY")
 """)
 
 
@@ -4405,6 +4477,18 @@ assert(t.controllers['thrust-ls'].status.primaryRundownWriteIssue==nil)
 -- The command acknowledgement remains strict despite optional trace isolation.
 packet.seq=packet.seq+1;packet.ackSeq=800
 assert(not t:acceptStatus(io,10,packet,10),'future acknowledgement is still refused')
+-- Ignore retained errors while the accepted packet is fresh. Once stale,
+-- attribute only recent refusals from the installed controller.
+assert(not t:snapshot(10).roles['thrust-ls'].statusRejection)
+io.nowSeconds=function()return 30 end
+assert(not t:acceptStatus(io,11,packet,30))
+assert(not t:snapshot(30).roles['thrust-ls'].statusRejection)
+assert(not t:acceptStatus(io,10,packet,30))
+local out=t:snapshot(30).roles['thrust-ls']
+assert(out.statusRejection.sender==10 and out.statusRejection.age==0 and out.statusAgeSeconds==20)
+packet.ackSeq=nil
+assert(t:acceptStatus(io,10,packet,30))
+assert(not t:snapshot(30).roles['thrust-ls'].statusRejection)
 """)
 
 

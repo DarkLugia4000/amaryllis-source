@@ -1645,5 +1645,11 @@ SUMMARIES.update({
 
 SUMMARIES.update({
     '/packages/navigation/ui.lua#controllerIssues': 'Classify live heading and altitude controller issues for Navigator.',
-    '/packages/navigation/ui.lua#UI:currentIssues': 'Draw the shared live issue rows on Flight or Settings.',
+    '/packages/navigation/ui.lua#chamberIssue': 'Select the next chamber check from verified provider readings and last valid activity.',
+    '/packages/navigation/ui.lua#steeringCheck': 'Compare live lateral demand to measured drive levels before suggesting a steering check.',
+    '/packages/navigation/ui.lua#issueIndex': 'Index live evidence by fault and member identity for both Navigator entry points.',
+    '/packages/navigation/ui.lua#collect': 'Merge repeated status messages and match chamber codes to current telemetry.',
+    '/packages/navigation/ui.lua#diagnosticLines': 'Wrap computer identity, timing and original errors for the Details page.',
+    '/packages/navigation/ui.lua#UI:issueDetail': 'Paint current observations, conditional checks and paged diagnostics for one member.',
+    '/packages/navigation/ui.lua#UI:currentIssues': 'Draw the shared list, grouped chambers or selected live report on Flight and Settings.',
 })

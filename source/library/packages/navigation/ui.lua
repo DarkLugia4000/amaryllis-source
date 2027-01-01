@@ -80,10 +80,10 @@ local function issue(r,s)
     -- Keep other AP failure reasons visible, including while AP is inactive.
     local oldStop=systems.active==true and ap.active~=true and
         (ap.reason=='STOP SYSTEMS' or ap.reason=='SYSTEMS STOPPED')
-    -- AP retains the last cancellation indefinitely. Systems and the heading
-    -- controller already report the live pause and propulsion states.
+    -- AP retains its cancellation after disarm. The live emergency latch
+    -- above owns the kill warning, just as systems and heading own pause and power.
     local oldCancellation=ap.active~=true and
-        (ap.reason=='PAUSING SYSTEMS' or ap.reason=='PROPULSION DISABLED')
+        (ap.reason=='PAUSING SYSTEMS' or ap.reason=='PROPULSION DISABLED' or ap.reason=='KILL LIFT')
     if ap.reason and not oldStop and not oldCancellation then return ap.reason,'yellow' end
     if r.actionNotice or r.settingsNotice then return r.actionNotice or r.settingsNotice,'yellow' end
     if systems.phase=='ABORTED' then return systems.reason or 'SYSTEMS ABORTED','red' end
@@ -260,21 +260,26 @@ function UI:footer(f,s)
 end
 -- Summary: Place current errors or the empty-state status on the shared bottom line.
 function UI:status(f,s)
-    local text,tone=issue(self,s)
+    local text,tone,state=issue(self,s)
     if self.page=='FLIGHT' and not (s.emergencyLift or {}).latched then
         local chosen
         for _,entry in ipairs(controllerIssues(s)) do
             if not chosen or (chosen.tone~='red' and entry.tone=='red') then chosen=entry end
         end
-        if not chosen and self.launchWatch and self.launchWatch.stalled and live(s) and
+        if not chosen and text=='LEVELING IN PROGRESS' then
+            f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
+                action=localAction('level_details'),enabled=true}
+        elseif not chosen and self.launchWatch and self.launchWatch.stalled and live(s) and
             text=='LAUNCH PHASE: '..self.launchWatch.step then
             text='LAUNCH STALLED: CHECK'
             tone='yellow'
             f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
                 action=localAction('stall_details'),enabled=true}
-        elseif chosen then
-            tone=chosen.tone
-            text=chosen.axis..(tone=='red' and ' FAIL: CHECK CTL' or ' WARNING: CHECK CTL')
+        elseif chosen or (not state and text~='') then
+            if chosen then
+                tone=chosen.tone
+                text=chosen.axis..(tone=='red' and ' FAIL: CHECK CTL' or ' WARNING: CHECK CTL')
+            end
             f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
                 action=localAction('flight_issues',{open=true}),enabled=true}
         end
@@ -597,9 +602,9 @@ function UI:ship(f,s,now)
         f:text(184,163,'PITCH '..number(t.savedLevelPitch,2,true),'gray')
         self:button(f,5,175,159,15,'RESET BIAS TO ZERO',{type='manual_trim_reset'},s,available)
         if t.forceLevel then
-            self:button(f,178,175,157,15,'CANCEL LEVELING',{type='level_cancel'},s,true)
+            self:button(f,178,175,157,15,'VIEW LEVELING',localAction('level_details'),s,true)
         else
-            self:button(f,178,175,157,15,'RESET LEVELING',localAction('level_review'),s,true)
+            self:button(f,178,175,157,15,'LEVEL VESSEL',localAction('level_review'),s,true)
         end
         return
     else
@@ -1302,27 +1307,362 @@ function UI:settingsPager(f,count,size,y)
     f:center(35,y+4,270,tostring(math.floor(offset/size)+1)..' / '..tostring(math.max(1,math.ceil(count/size))),'gray')
     return offset
 end
--- Summary: Render the same live issue rows on Flight and in Settings.
--- Core's paired pocket remote shows its own bounded issue list built from
--- the same snapshot fields (source/core/avionics/remote_ap.lua#pocketIssues),
--- since Core cannot require this module. Keep the two in sync.
-function UI:currentIssues(f,s,onFlight)
-    local rows,seen={},{}
-    local function add(text,tone)
-        if text and text~='' and not seen[text] then
-            seen[text]=true;rows[#rows+1]={text=text,tone=tone}
+-- Summary: Format elapsed times reported in Core seconds, preserving missing observations.
+local function ageText(age)
+    if not finite(age) or age<0 then return 'NO RECORD' end
+    if age<60 then return number(age,1)..' S AGO' end
+    return math.floor(age/60)..' MIN '..math.floor(age%60)..' S AGO'
+end
+
+-- Summary: Read a specific chamber refusal and select a check from verified provider fields.
+local function chamberIssue(s,id,name,raw)
+    local node=s.nodes[id]
+    local provider=((node.status or node).providers or {})[name] or {}
+    local last=(node.activityHistory or {})[name]
+    local item={id=id,node=node.id,raw=raw,lastLabel='LAST VALID ACTIVITY',
+        last='NO RECORD',reading='ACTIVITY UNVERIFIED',
+        check='OPEN LIFT ON '..id..' AND CHECK WHETHER THE PROVIDER REPORTS ON OR OFF.'}
+    if last and type(last.active)=='boolean' and finite(last.age) and last.age>=0 then
+        item.last=(last.active and 'ON  ' or 'OFF  ')..ageText(last.age)
+    end
+    if node.online~=true then
+        item.reading='NO FRESH CHAMBER STATUS'
+        item.check='CHECK CHAMBER POWER AND THE WIRED MODEM.'
+        return item
+    end
+    local signal=provider.signalValid and provider.signalStrength
+    local target=provider.targetValid and provider.targetAmount
+    local minimum=provider.minimumNonzeroTarget
+    item.reading='LINK '..number(signal,0)..'/15   TARGET '..number(target,0)..'   MIN '..number(minimum,0)
+    if provider.presenceValid and not provider.present then
+        item.check='CHECK THE PROVIDER NAME AND WIRED MODEM ON '..id..'.'
+    elseif provider.activeValid and type(provider.active)=='boolean' then
+        item.reading='ACTIVITY NOW '..(provider.active and 'ON' or 'OFF')..'   LINK '..number(signal,0)..'/15'
+        item.lastLabel='CURRENT STATUS AGE'
+        item.last=ageText(node.statusAgeSeconds)
+        item.check='CORE NOW HAS AN ACTIVITY READING. CHECK THE LATEST LIFT REPORT FOR THE FAILED STEP.'
+    elseif not finite(signal) then
+        item.check='SIGNAL UNVERIFIED. CHECK THE LINK READING ON THE CHAMBER LIFT PAGE.'
+    elseif provider.controlRole=='fine' and signal==0 then
+        if finite(target) and finite(minimum) and target==minimum then
+            item.check='TARGET IS AT MINIMUM. OPEN LIFT ON '..id..' AND CHECK IF THE BURNER REPORTS ON OR OFF.'
+        elseif finite(target) and finite(minimum) and target>minimum then
+            item.check='TARGET EXCEEDS MINIMUM. COMPARE THE REQUESTED TARGET AND THE BURNER READBACK.'
+        else
+            item.check='CHECK THE BURNER TARGET AND ITS MINIMUM ON '..id..' BEFORE ADJUSTING THE LINK.'
+        end
+    elseif provider.controlRole=='bulk' and signal==0 then
+        item.check='CHECK THE VENT LINK AND RECEIVER ON '..id..'. VERIFY THE EXPECTED SIGNAL FOR THIS PHASE.'
+    elseif signal>0 then
+        item.check='SIGNAL PRESENT. CHECK THE ACTIVITY READBACK ON '..id..' BEFORE CHANGING THE LINK.'
+    end
+    return item
+end
+
+-- Summary: Compare only fresh, valid drive readbacks to their actual requests during heading saturation.
+local function steeringCheck(s,item)
+    local thrust=s.thrust or {}
+    local h=thrust.headingControl or {}
+    item.summary='HEADING CONTROL HAS REACHED ITS LIMIT.'
+    item.reading='TURN '..number(h.measuredYawRate,2,true)..'   REQ '..number(h.targetYawRate,2,true)..' DEG/S'
+    item.check='OPEN SHIP > PROP. COMPARE REQUESTED AND APPLIED OUTPUT ON THE LATERAL DRIVES.'
+    local verified,total=0,0
+    local maxGap,worstShortfall=0,0
+    for _,q in ipairs(quads) do
+        local role='thrust-'..roles[q]
+        local node=(thrust.roles or {})[role] or {}
+        for _,side in ipairs({'p','s'}) do
+            local drive='lateral-'..roles[q]..'-'..side
+            local req=(node.requested or {})[drive]
+            local response=(node.readbacks or {})[drive] or {}
+            if node.online and node.statusFresh and node.readbackFresh and response.valid and
+                finite(req) and finite(response.shiftLevel) then
+                verified=verified+1
+                local gap=req-response.shiftLevel/256
+                if math.abs(req)>=0.995 then total=total+1 end
+                if gap>worstShortfall and gap>=0.02 then
+                    worstShortfall=gap
+                    item.id=role
+                    item.node=node.nodeId
+                    item.summary=q..' '..(side=='p' and 'PORT' or 'STARBOARD')..'   REQ '..number(req*100,0)..'%  APPLIED '..number(response.shiftLevel/256*100,0)..'%'
+                    item.check='OPEN SHIP > PROP. CHECK IF THIS DRIVE KEEPS FALLING SHORT AS THE TURN CONTINUES.'
+                end
+                maxGap=math.max(maxGap,math.abs(gap))
+            end
         end
     end
-    for _,entry in ipairs(controllerIssues(s)) do add(entry.detail,entry.tone) end
-    local current,tone,systemState=issue(self,s)
-    if not systemState then add(current,tone) end
-    for _,fault in ipairs(s.faults or {}) do add(fault,'yellow') end
-    if #rows==0 then add(systemState and current or 'STATUS CLEAR',tone) end
-    local size=onFlight and 7 or 8
-    local offset=self:settingsPager(f,#rows,size,onFlight and 162 or 175)
-    for i=1,size do
+    if maxGap<0.02 and verified==8 and total>0 then
+        item.summary='ALL 8 DRIVES WITHIN 2 PCT OF REQUESTED OUTPUT.'
+        item.check='OUTPUT IS AT THE LIMIT. WATCH TURN RATE AS THE HEADING ERROR CLOSES.'
+    end
+end
+
+-- Summary: Build one live index for both pages. Keep raw text and identity separate from display labels.
+local function issueIndex(ui,s)
+    local rows,byKey,seen={},{},{}
+    local function add(key,title,tone,member)
+        local row=byKey[key]
+        -- A second failed peripheral on one computer needs its own report.
+        -- Never replace a different provider's raw error in the same slot.
+        if row and row.byId[member.id] and row.byId[member.id].raw~=member.raw then
+            key=key..':'..member.raw
+            row=byKey[key]
+        end
+        if not row then
+            row={key=key,title=title,tone=tone,members={},byId={}}
+            byKey[key]=row
+            rows[#rows+1]=row
+        end
+        if tone=='red' then row.tone=tone end
+        member.identity=member.axis or (member.id..':'..tostring(member.node)..':'..(member.provider or ''))
+        if not row.byId[member.id] then
+            row.members[#row.members+1]=member
+            row.byId[member.id]=member
+        end
+    end
+    local function collect(value,tone,axis)
+        if not value or value=='' then return end
+        local raw=tostring(value)
+        if seen[raw] then return end
+        seen[raw]=true
+        local q,msg=raw:match('^([FB][LR]):%s*(.+)$')
+        -- Core also emits lift refusals without the quadrant colon.
+        local boiler,name=raw:match('^([FB][LR])/(.-) LOW BOILER EFFICIENCY ')
+        if not boiler then boiler,name=raw:match('^([FB][LR])/(.-) BOILER EFFICIENCY UNAVAILABLE') end
+        if boiler then
+            local chamber=(s.nodes or {})[boiler] or {}
+            local p=((chamber.status or chamber).providers or {})[name] or {}
+            local verified=chamber.online and p.boilerEfficiencyValid and finite(p.boilerEfficiency)
+            local efficiency=verified and p.boilerEfficiency or nil
+            local item={id=boiler,node=chamber.id,provider=name,raw=raw,
+                reading='BOILER EFFICIENCY  '..number(efficiency and efficiency*100,1)..'%   REQ 100%',
+                check='CHECK THE VENT CONNECTION AND BOILER READING ON '..boiler..'.'}
+            if verified and efficiency<1 then
+                item.check='CHECK WATER AND HEAT AT THE BOILER FOR '..boiler..'. VERIFY THAT EFFICIENCY REACHES 100%.'
+            elseif verified then
+                item.check='EFFICIENCY NOW MEETS THE REQUIREMENT. CHECK THE CURRENT LIFT REPORT ON '..boiler..'.'
+            end
+            add(verified and 'boiler:low' or 'boiler:unknown',verified and 'BOILER EFFICIENCY CHECK' or
+                'BOILER READING UNVERIFIED',tone,item)
+            return
+        end
+        local silent=raw:match('^CHAMBER ([FB][LR]) SILENT ')
+        if silent and (s.nodes or {})[silent] and s.nodes[silent].online==false then
+            local node=s.nodes[silent]
+            add('silent','CHAMBER STATUS MISSING','red',{id=silent,node=node.id,raw=raw,
+                reading='NO FRESH STATUS',lastLabel='LAST ACCEPTED STATUS',last=ageText(node.statusAgeSeconds),
+                check='CHECK COMPUTER POWER AND THE WIRED MODEM. LOOK FOR A FRESH STATUS ON LIFT.'})
+            return
+        end
+        if not q then
+            q,msg=raw:match('^CHAMBER ([FB][LR]) (UNCONFIRMED; CHECK PROBE; CHECK BOILER)$')
+        end
+        local node=q and (s.nodes or {})[q]
+        if node then
+            local code,name=msg:match('^([A-Z_]+):(.+)$')
+            if code=='PROVIDER_ACTIVITY_UNKNOWN' or code=='PROVIDER_ACTIVITY_UNKNOWN_BEFORE_APPLY' then
+                local p=((node.status or node).providers or {})[name] or {}
+                local member=chamberIssue(s,q,name,raw)
+                member.provider=name
+                member.summary='CORE CANNOT VERIFY PROVIDER ACTIVITY.'
+                add(code..':'..(p.controlRole or name),'LIFT ACTIVITY UNKNOWN',tone,member)
+                return
+            end
+        end
+        local item={id=q or axis or 'CORE',node=node and node.id,raw=raw}
+        if item.id=='CORE' then item.node=(s.coreIdentity or {}).id end
+        local title=msg or raw
+        local key=q and 'chamber:'..msg or 'fault:'..raw
+        if raw=='DRIVETRAIN FAIL: PROPULSION POWER LINK OFF' and (s.propulsionPower or {}).state=='OFF' then
+            local power=s.propulsionPower
+            title='PROPULSION POWER OFF'
+            item.summary='CORE READS NO SIGNAL ON THE PROPULSION LINK.'
+            item.id='CORE'
+            item.reading='POWER LINK  '..number(power.level,0)..' / 15'
+            item.lastLabel='LAST POSITIVE SIGNAL'
+            item.last=ageText(power.lastPoweredAge)
+            if power.level==0 then
+                item.check='CHECK THE STRESSOMETER SHAFT. IF TURNING, CHECK THE COMPARATOR AND REDSTONE LINK.'
+            end
+        elseif raw=='HEADING CONTROL SATURATED' then
+            item.axis='HDG'
+            steeringCheck(s,item)
+        elseif raw=='TRIM AUTHORITY LIMITED' then
+            item.reading='CHAMBER SPREAD '..number((s.trimControl or {}).levelSpreadBlocks,1)..' B'
+            item.check='OPEN SHIP > TRIM. CHECK CHAMBER HEIGHTS AND LOAD DISTRIBUTION.'
+        elseif msg=='UNCONFIRMED; CHECK PROBE; CHECK BOILER' then
+            title='CHAMBER LIFT UNVERIFIED'
+            item.check='CHECK THE BALLOON PROBE FIRST. VERIFY BOILER EFFICIENCY ON SHIP > LIFT.'
+        elseif q then
+            item.reading=node and node.online and 'CHAMBER ONLINE' or 'CHECK CHAMBER STATUS'
+            item.check='OPEN LIFT ON '..q..' AND COMPARE THE REPORTED FAULT WITH THE PROVIDER READINGS.'
+            if node and node.online and node.ready then
+                item.lastLabel='CURRENT STATUS AGE'
+                item.last=ageText(node.statusAgeSeconds)
+            end
+        elseif raw:find('CHECK BOILER',1,true) then
+            item.check='CHECK BOILER EFFICIENCY ON SHIP > LIFT.'
+        end
+        add(key,title,tone,item)
+    end
+    local current,tone,systemState=issue(ui,s)
+    if not live(s) then return {{title=current,tone=tone}},{} end
+    for _,entry in ipairs(controllerIssues(s)) do collect(entry.detail,entry.tone,entry.axis) end
+    if not systemState then collect(current,tone) end
+    for _,fault in ipairs(s.faults or {}) do collect(fault,'yellow') end
+    for _,id in ipairs(quads) do
+        local node=(s.nodes or {})[id]
+        if node and node.online==true and not disassembled(s) then
+            for _,fault in ipairs(node.faults or {}) do collect(id..': '..tostring(fault),'yellow') end
+        end
+    end
+    -- Core clears the live rejection on the next accepted status. Historical
+    -- lastRejected counters alone cannot prove the controller is still failing.
+    local thrust=not disassembled(s) and s.thrust or {}
+    for _,endpoints in ipairs({thrust.roles or {},thrust.units or {}}) do
+        local names={}
+        for name,endpoint in pairs(endpoints) do
+            if (endpoint.statusRejection and not endpoint.statusFresh) or
+                (endpoint.statusFresh and endpoint.primaryRundownWriteIssue) then names[#names+1]=name end
+        end
+        table.sort(names)
+        for _,name in ipairs(names) do
+            local endpoint=endpoints[name]
+            local reject=endpoint.statusRejection
+            if endpoint.statusFresh then
+                add('trace:'..name,'RUNDOWN TRACE INVALID','yellow',{id=name,node=endpoint.nodeId,
+                    raw=endpoint.primaryRundownWriteIssue,summary='CORE ACCEPTED STATUS BUT REJECTED THE TRACE.',
+                    reading='DRIVE READBACK  '..(endpoint.readbackFresh and 'FRESH' or 'UNVERIFIED'),
+                    lastLabel='LAST ACCEPTED STATUS',last=ageText(endpoint.statusAgeSeconds),
+                    check='OPEN DETAILS AND CHECK THE DRIVE TRACE. COMPARE CORE AND DRIVE BUILDS.'})
+            elseif reject.sender==endpoint.nodeId and finite(reject.sender) and finite(reject.age) and reject.age>=0 then
+                local trace=reject.reason=='INVALID RUNDOWN WRITE TRACE'
+                local check='OPEN DETAILS FOR THE REFUSAL. CHECK THE STATUS PAGE ON '..name..'.'
+                if trace then
+                    check='COMPARE CORE AND DRIVE BUILDS. CHECK THE RUNDOWN TRACE ON THE DRIVE COMPUTER.'
+                elseif reject.reason=='STALE CORE SESSION' or reject.reason=='ENDPOINT BOOT DOES NOT MATCH ITS HELLO' then
+                    check='CHECK THE HELLO AND SESSION ON '..name..'. WATCH FOR A NEW ACCEPTED STATUS.'
+                elseif reject.reason=='OLD SEQUENCE' then
+                    check='COMPARE THE STATUS SEQUENCE ON '..name..' WITH CORE. CHECK FOR REPEATED PACKETS.'
+                end
+                add('reject:'..name,'STATUS REJECTED','red',{id=name,node=reject.sender,raw=reject.reason,
+                    summary='CORE RECEIVES PACKETS BUT REJECTS STATUS.',
+                    reading='LAST REJECTED STATUS  '..ageText(reject.age),
+                    lastLabel='LAST ACCEPTED STATUS',last=ageText(endpoint.statusAgeSeconds),
+                    check=check})
+            end
+        end
+    end
+    if #rows==0 then rows[1]={title=systemState and current~='' and current or 'STATUS CLEAR',tone=tone} end
+    return rows,byKey
+end
+
+-- Summary: Wrap the original fault into pixel-sized rows, retaining provider separators for debugging.
+local function diagnosticLines(item)
+    local lines={}
+    local function append(text)
+        local value=tostring(text):gsub('%c',' ')
+        for i=1,#value,53 do lines[#lines+1]=value:sub(i,i+52) end
+    end
+    append('RAW ERROR')
+    append(item.raw)
+    if item.node then append('COMPUTER #'..item.node..'  '..item.id) end
+    if item.lastLabel then append(item.lastLabel..'  '..item.last) end
+    if item.reading then append(item.reading) end
+    return lines
+end
+
+-- Summary: Paint the current evidence and a bounded two-line next check, with raw diagnostics one tap away.
+function UI:issueDetail(f,row,member)
+    local id=member.id..(member.node and ' #'..member.node or '')
+    f:text(8,51,id,'cyan',1,131)
+    f:text(334-math.min(#row.title,31)*6,51,row.title,row.tone,1,186)
+    if self.issueRaw then
+        local lines=diagnosticLines(member)
+        local page=math.min(self.issueRaw,math.ceil(#lines/6))
+        for i=1,6 do
+            local line=lines[(page-1)*6+i]
+            if line then f:text(8,66+(i-1)*12,line,line=='RAW ERROR' and 'cyan' or 'white',1,326) end
+        end
+        f:button(6,142,155,17,'< SUMMARY',localAction('issue_raw',{index=false}),true)
+        if #lines>6 then
+            f:button(176,142,160,17,'MORE '..page..' / '..math.ceil(#lines/6),localAction('issue_raw',
+                {index=page%math.ceil(#lines/6)+1}),true)
+        end
+        return
+    end
+    f:text(8,66,member.provider or member.summary or member.raw,'white',1,326)
+    f:text(8,80,member.reading or 'SEE DETAILS FOR THE ORIGINAL REPORT','white',1,326)
+    if member.lastLabel then
+        f:text(8,93,member.lastLabel,'white')
+        f:text(334-#member.last*6,93,member.last,'yellow')
+    end
+    f:line(6,105,335,105,'gray')
+    f:text(8,112,member.check and 'NEXT CHECK' or 'DIAGNOSTICS','cyan')
+    local hint=member.check or 'OPEN DETAILS FOR THE EXACT MESSAGE FROM CORE.'
+    if #hint>53 then
+        local first=hint:sub(1,54):match('^(.*) ') or hint:sub(1,53)
+        f:text(8,124,first,'white')
+        f:text(8,135,hint:sub(#first+1):gsub('^ ',''),'white',1,326)
+    else f:text(8,124,hint,'white',1,326) end
+    f:button(6,146,160,16,self.issueMember and '< CHAMBERS' or '< ISSUES',localAction('issue_up'),true)
+    f:button(176,146,160,16,'DETAILS',localAction('issue_raw',{index=1}),true)
+end
+
+-- Summary: Resolve selection by live fault identity on both pages. Discard readings when a fault disappears.
+function UI:currentIssues(f,s,onFlight)
+    local rows,index=issueIndex(self,s)
+    if self.issueKey then
+        local row=index[self.issueKey]
+        local member=row and row.byId[self.issueMember or row.members[1].id]
+        if not member or (self.issueIdentity and self.issueIdentity~=member.identity) then
+            f:center(5,83,332,live(s) and 'ISSUE NO LONGER LISTED' or 'WAITING FOR FRESH CORE STATUS','yellow')
+            f:button(86,131,170,18,'< ISSUES',localAction('issue_list'),true)
+        elseif self.issueMember or #row.members==1 then
+            self.issueIdentity=member.identity
+            self:issueDetail(f,row,member)
+        else
+            f:text(8,51,row.title,row.tone,1,240)
+            f:text(268,51,#row.members..' CHAMBERS','cyan')
+            local activity=member.provider~=nil and not row.key:match('^boiler:')
+            local missing=row.key=='silent'
+            f:text(8,69,activity and 'ACTIVITY CHECK FAILED ON MULTIPLE CHAMBERS.' or
+                missing and 'CORE LACKS FRESH CHAMBER REPORTS.' or 'THE SAME FAULT APPEARS ON MULTIPLE CHAMBERS.','white')
+            f:text(8,88,'CHECK FIRST','cyan')
+            f:text(8,101,missing and 'CHECK THE SHARED WIRED MODEM AND CABLE.' or
+                activity and 'COMPARE EACH LINK AND TARGET ON THE LIFT PAGE.' or 'COMPARE THE CHAMBER REPORTS BELOW.','white')
+            f:text(8,114,'SELECT A CHAMBER FOR LIVE READINGS AND DETAILS.','white')
+            for i,item in ipairs(row.members) do
+                f:button(6+(i-1)*84,137,78,21,item.id..(item.node and ' #'..item.node or '')..' >',
+                    localAction('issue_member',{id=item.id,identity=item.identity}),true)
+            end
+        end
+        return
+    end
+    local offset=self:settingsPager(f,#rows,3,onFlight and 162 or 175)
+    for i=1,3 do
         local row=rows[offset+i]
-        if row then f:text(5,51+(i-1)*15,row.text,row.tone,1,330) end
+        if row then
+            local y=47+(i-1)*38
+            local members=row.members
+            if members then
+                local first=members[1]
+                local source=#members>1 and #members..' CHAMBERS' or first.id..(first.node and ' #'..first.node or '')
+                f:rect(6,y,330,34,'gray',true)
+                f:rect(7,y+1,3,32,row.tone)
+                f:text(16,y+7,row.title,row.tone,1,296)
+                local sub=first.reading or first.provider or 'VIEW REPORT'
+                if #members>1 then
+                    local ids={}
+                    for _,m in ipairs(members) do ids[#ids+1]=m.id end
+                    sub=table.concat(ids,' ')
+                end
+                f:text(16,y+20,sub,'white',1,292-#source*6)
+                f:text(311-#source*6,y+20,source,'white')
+                f:text(323,y+13,'>','cyan')
+                f.regions[#f.regions+1]={x=6,y=y,w=330,h=34,action=localAction('issue_open',{key=row.key}),enabled=true}
+            else f:text(6,y+6,row.title,row.tone,1,330) end
+        end
     end
 end
 -- Summary: Render grouped Settings, paged values or owner credits with local navigation.
@@ -1334,7 +1674,9 @@ function UI:settings(f,s)
     if sub=='CREDITS' then self:credits(f,s);return end
     if sub~='GENERAL' then f:line(3,42,338,42) end
     if sub~='GENERAL' then
-        f:button(5,24,58,15,'< BACK',localAction('settings',{view=settingParents[sub] or 'GENERAL'}),true)
+        local back=sub=='ISSUES' and self.issueKey and localAction('issue_up') or
+            localAction('settings',{view=settingParents[sub] or 'GENERAL'})
+        f:button(5,24,58,15,'< BACK',back,true)
     end
     local groups=settingsGroups[sub]
     if sub=='NAV AUTOPILOT' then self:autopilotSettings(f,s)
@@ -1475,6 +1817,45 @@ function UI:menu(f,s)
         self:button(f,186,27+(i-1)*22,148,18,item.label,item.action,s,item.enabled,false,item.danger)
     end
 end
+-- Summary: Render the live leveling phase, measured gas and core's stability dwell.
+-- Hide closes only this overlay. Cancel sends a gated request to the active run.
+function UI:levelProgress(f,s)
+    local t=s.trimControl or {}
+    local phase,detail='READING CHAMBERS','WAITING FOR LIFT DATA'
+    if not live(s) then
+        phase='CORE STALE'
+        detail='WAITING FOR FRESH TELEMETRY'
+    elseif t.balanceTarget then
+        phase='EQUALIZING CHAMBERS'
+        detail='AVG TARGET  '..number(t.balanceTarget,0)..' M3 PER CHAMBER'
+    elseif finite(t.levelSpreadBlocks) then
+        if t.levelSpreadBlocks<=1 then
+            phase='VERIFYING STABILITY'
+            detail='STEADY  '..number(math.floor((t.stableSeconds or 0)*10)/10,1)..' / 2.0 S'
+        else
+            phase=t.levelBraking and 'BRAKING TILT' or 'ACTIVELY LEVELING'
+            detail=t.recoveryY and 'RECOVERING TO Y '..number(t.recoveryY,1) or
+                'ALTITUDE PID PAUSED   GOAL <= 1.0 B'
+        end
+    end
+    f:text(14,57,'LEVELING VESSEL','cyan')
+    local attitude='PITCH '..number(vessel(s,'pitch'),1,true)..'  ROLL '..number(vessel(s,'roll'),1,true)
+    f:text(327-#attitude*6,57,attitude,'white')
+    f:line(13,69,328,69,'gray')
+    f:center(5,77,332,phase,'white')
+    f:center(5,91,332,detail,'cyan')
+    for i,q in ipairs(quads) do
+        local x=14+(i-1)*80
+        f:center(x,106,74,q..' GAS','gray')
+        f:center(x,118,74,number(chamber(s,q).gasAmount,0),'white')
+    end
+    f:line(13,130,328,130,'gray')
+    f:center(5,137,332,'CHAMBER SPREAD '..number(live(s) and t.levelSpreadBlocks,1)..' B','white')
+    f:center(5,151,332,'PROPULSION PAUSED DURING PROCEDURE','yellow')
+    self:button(f,15,167,147,18,'HIDE',localAction('close_review'),s,true)
+    self:button(f,178,167,149,18,'CANCEL',{type='level_cancel'},s,t.forceLevel==true)
+end
+
 -- Summary: Overlay explicit confirmations and preserve token-bearing core reviews.
 -- Reads local and token-bearing reviews, captures every hit region and paints the matching confirmation.
 function UI:review(f,s,now)
@@ -1488,8 +1869,21 @@ function UI:review(f,s,now)
         self.reviewKind=nil
         review=nil
     end
+    local leveling=(s.trimControl or {}).forceLevel
+    if live(s) and not leveling and review=='level_progress' then
+        self.reviewKind=nil
+        review=nil
+    elseif leveling and (review=='level' or (self.awaitLevel and now-self.awaitLevel<10 and not review)) then
+        self.reviewKind='level_progress'
+        review=self.reviewKind
+        self.awaitLevel=nil
+    end
     if not self.killReview and not review and not stop and not maintenance and not tuning then return false end
     f.regions={};f:rect(5,48,332,148,'black');f:rect(5,48,332,148,'gray',true)
+    if review=='level_progress' and not self.killReview then
+        self:levelProgress(f,s)
+        return true
+    end
     local title,lines,confirm,cancel,danger
     if review=='stall' and self.launchWatch and not self.killReview and not stop and not maintenance and not tuning then
         local watch=self.launchWatch
@@ -1556,9 +1950,12 @@ function UI:review(f,s,now)
             {'It will not appear in saved destinations.','white'}}
         confirm={type='ap_route_new',routeOnly=true};cancel=localAction('close_review')
     else
-        title='RESET LEVELING';lines={{'Above 20 blocks, seek Y 200 while leveling.','yellow'},
-            {'Then pause altitude control for fine trim.','white'},
-            {'Resume at 1 block of spread or less.','yellow'}}
+        title='LEVEL VESSEL'
+        lines={{'Propulsion pauses until done or cancelled.','yellow'},
+            {'Above 40 blocks, equalize gas once.','white'},
+            {'Level and brake. Above 20 blocks, seek Y 200.','white'},
+            {'Stay stable within 1 block for 2 seconds.','white'},
+            {'Selected propulsion commands will resume.','yellow'}}
         confirm={type='level_reset'};cancel=localAction('close_review')
     end
     f:center(5,58,332,title,danger and 'red' or 'cyan')
@@ -1592,7 +1989,7 @@ function UI:draw(snapshot)
         f:center(5,164,332,'A.E.V. AMARYLLIS','purple',2)
     elseif self.page=='FLIGHT' and self.flightIssues then
         f:center(0,29,342,'CURRENT ISSUES','cyan')
-        f:button(5,24,58,15,'< BACK',localAction('flight_issues',{open=false}),true)
+        f:button(5,24,58,15,'< BACK',self.issueKey and localAction('issue_up') or localAction('flight_issues',{open=false}),true)
         f:line(3,42,338,42)
         self:currentIssues(f,s,true)
         self:status(f,s)
@@ -1650,10 +2047,28 @@ function UI:activate(a,s)
         if a.page=='NAV' and disassembled(s) then return nil end
         -- Leaving a page drops its open edit and any waypoint MOVE preview.
         self.editor=nil;self.systemsMenu=nil;self.reviewKind=nil;self.killReview=nil;self.actionNotice=nil;self.moving=nil
-        self.unavailableNotice=nil;self.routeDetails=nil;self.flightIssues=nil
+        self.unavailableNotice=nil;self.routeDetails=nil;self.flightIssues=nil;self.issueKey=nil
         return {type='page',page=a.page}
     elseif kind=='flight_controller' then self.flightController=a.view
-    elseif kind=='flight_issues' then self.flightIssues=a.open;self.settingsOffset=0
+    elseif kind=='flight_issues' then
+        self.flightIssues=a.open
+        self.settingsOffset=0
+        self.issueKey=nil
+    elseif kind=='issue_open' then
+        self.issueKey=a.key
+        self.issueIdentity=nil
+        self.issueMember=nil
+        self.issueRaw=nil
+    elseif kind=='issue_member' then
+        self.issueMember=a.id
+        self.issueIdentity=a.identity
+        self.issueRaw=nil
+    elseif kind=='issue_raw' then self.issueRaw=a.index
+    elseif kind=='issue_up' then
+        self.issueIdentity=nil
+        if self.issueMember then self.issueMember=nil else self.issueKey=nil end
+        self.issueRaw=nil
+    elseif kind=='issue_list' then self.issueKey=nil
     elseif kind=='systems' then self.systemsMenu=not self.systemsMenu
     elseif kind=='ap_view' then
         -- Opening the ROUTE page starts with no selection, scrolled to the current waypoint.
@@ -1673,7 +2088,7 @@ function UI:activate(a,s)
         local m=self.moving
         if m then m.to=math.max(1,math.min(m.count,m.to+a.delta)) end
     elseif kind=='move_end' then self.moving=nil
-    elseif kind=='settings' then self.settingsView=a.view;self.settingsOffset=0;self.creditsOffset=0
+    elseif kind=='settings' then self.issueKey=nil;self.settingsView=a.view;self.settingsOffset=0;self.creditsOffset=0
     elseif kind=='credits_scroll' then self:scrollCredits(a.delta)
     elseif kind=='settings_page' then
         local size=self.settingsPageSize or 6
@@ -1700,12 +2115,15 @@ function UI:activate(a,s)
     elseif kind=='preflight' then
         self.systemsMenu=nil
         if allowed(s,{type='start_systems'}) then self.reviewKind='preflight' end
+    elseif kind=='level_details' then
+        if (s.trimControl or {}).forceLevel then self.reviewKind='level_progress' end
     elseif kind=='level_review' then self.reviewKind='level';self.systemsMenu=nil
     elseif kind=='waypoint_review' then if allowed(s,{type='ap_route_new'}) then self.reviewKind='waypoint';self.systemsMenu=nil end
     elseif kind=='close_review' then self.reviewKind=nil;self.killReview=nil
     elseif not kind then
         if not allowed(s,a) then self.actionNotice='ACTION UNAVAILABLE';return nil end
         self.systemsMenu=nil;self.killReview=nil;self.reviewKind=nil
+        if a.type=='level_reset' then self.awaitLevel=os.clock() end
         if a.type=='ap_route_add' then self.addFromSaved=nil;self.listOffset=0 end
         -- Select the new waypoint once the core's updated route arrives.
         if a.type=='ap_route_new' then self.newWaypoint={index=#((s.autopilot or {}).playlist or {})+1,at=os.clock()} end

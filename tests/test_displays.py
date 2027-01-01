@@ -1191,6 +1191,21 @@ assert(W.supervisionText(15,10)=="WAITING FOR CORE SUPERVISION")
 assert(W.supervisionText(22.4,10)=="CORE SUPERVISION SILENT 12 S; SERVER LAG OR CORE STALL")
 ''')
 
+    def test_leveling_pauses_drives(self):
+        self.worker().execute("""
+local run={phase='READY',forceLevel=true}
+local flight={activeSystemsRun=function() return run end,restart={},controls={targets={speed=12}}}
+local stops,updates=0,0
+local io={thrust={stop=function(self,io,r) stops=stops+1;self.reason=r end,
+ update=function(self,io,now,c) updates=updates+1;assert(c.targets.speed==12) end}}
+W.step(io,flight,10,10)
+W.step(io,flight,11,11)
+assert(stops==1 and updates==0)
+run.forceLevel=nil
+W.step(io,flight,12,12)
+assert(updates==1)
+""")
+
     def test_step_stops_propulsion_with_that_text(self):
         lua = self.worker()
         lua.execute('''
@@ -1712,6 +1727,44 @@ assert(ui:draw(s) and hasText('NO PROPULSION POWER'))
 local link=ui:touch(260,50,s)
 assert(link.type=='page' and link.page=='SETTINGS' and ui.settingsView=='PROPULSION')
 assert(not ui.systemsMenu and not ui.blockedHint)
+""")
+
+    def test_level_vessel_progress_hide_reopen_and_cancel(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SHIP')
+ui.shipView='TRIM'
+s.trimControl={forceLevel=false}
+assert(ui:draw(s) and hasText('LEVEL VESSEL'))
+assert(ui:touch(205,183,s)==nil and ui.reviewKind=='level')
+assert(ui:draw(s))
+assert(ui:touch(211,171,s).type=='level_reset')
+assert(ui:draw(s) and not ui.reviewKind)
+local t={forceLevel=true,balanceTarget=35700,levelSpreadBlocks=92.4}
+s.trimControl=t
+s.vessel.pitch=27.4;s.vessel.roll=30.3
+assert(ui:draw(s) and hasText('LEVELING VESSEL') and hasText('EQUALIZING CHAMBERS'))
+assert(hasText('PITCH +27.4  ROLL +30.3') and hasText('PROPULSION PAUSED DURING PROCEDURE'))
+assert(hasText('CANCEL') and not hasText('CANCEL LEVELING'))
+assert(ui:touch(80,175,s)==nil and not ui.reviewKind)
+assert(ui:draw(s) and hasText('VIEW LEVELING'))
+ui:touch(200,181,s)
+t.balanceTarget=nil;t.levelBraking=true;t.recoveryY=200
+assert(ui:draw(s) and hasText('BRAKING TILT') and hasText('RECOVERING TO Y 200.0'))
+t.recoveryY=nil;t.levelSpreadBlocks=3;t.levelBraking=false
+assert(ui:draw(s) and hasText('ACTIVELY LEVELING'))
+t.levelSpreadBlocks=0.8;t.stableSeconds=1.3
+assert(ui:draw(s) and hasText('STEADY  1.3 / 2.0 S'))
+ui:touch(70,174,s)
+s.page='FLIGHT'
+assert(ui:draw(s) and hasText('LEVELING IN PROGRESS'))
+ui:touch(15,184,s)
+assert(ui:draw(s) and hasText('LEVELING VESSEL'))
+s.displayStale=true
+assert(ui:draw(s) and hasText('CORE STALE') and not ui:touch(250,176,s))
+s.displayStale=false
+assert(ui:draw(s) and ui:touch(250,176,s).type=='level_cancel')
+t.forceLevel=false
+assert(ui:draw(s) and not ui.reviewKind and not hasText('LEVELING VESSEL'))
 """)
 
     def test_preflight_confirm_cancel_and_power_recheck(self):
@@ -2346,6 +2399,156 @@ s.settings=s.settings or {};s.settings.thrust={enabled=false,enableAvailable=fal
  enableReason='thrust-ls: NO CONTROLLER STATUS'}
 assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
 s.page='FLIGHT';assert(ui:draw(s));assert(hasText('PROPULSION: thrust-ls: NO CONTROLLER STATUS'))
+""")
+
+    def test_grouped_chambers_live_evidence_and_raw_faults(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+ui.flightIssues=true
+assert(UI.Pixel.font['@'] and UI.Pixel.font['@']~=UI.Pixel.font['?'])
+s.nodes={}
+for i,id in ipairs({'FL','FR','BL','BR'}) do
+ local name='@remote:back:hot_air_burner_'..i
+ local raw='PROVIDER_ACTIVITY_UNKNOWN:'..name
+ s.nodes[id]={id=i+8,online=true,liftControlState='FAULT',faults={raw},
+  providers={[name]={controlRole='fine',activeValid=false,signalValid=true,signalStrength=0,
+   targetValid=true,targetAmount=5,minimumNonzeroTarget=5}},
+  activityHistory={[name]={active=false,age=7}}}
+ s.faults[#s.faults+1]=id..': '..raw
+end
+assert(ui:draw(s) and hasText('4 CHAMBERS') and hasText('LIFT ACTIVITY UNKNOWN'))
+assert(#ui.regions>0 and not hasText('2 / 2'))
+assert(not ui:touch(80,63,s))
+assert(ui:draw(s) and hasText('FL #9 >') and hasText('BR #12 >'))
+ui:touch(24,147,s)
+assert(ui:draw(s) and hasText('FL #9') and hasText('OFF  7.0 S AGO'))
+assert(hasText('LINK 0/15   TARGET 5   MIN 5') and hasText('TARGET IS AT MINIMUM. OPEN LIFT ON FL AND CHECK IF'))
+local p=s.nodes.FL.providers['@remote:back:hot_air_burner_1']
+p.signalValid=false
+assert(ui:draw(s) and hasText('SIGNAL UNVERIFIED. CHECK THE LINK READING ON THE') and not hasText('TARGET IS AT MINIMUM. OPEN LIFT ON FL AND CHECK IF'))
+ui:touch(246,152,s)
+assert(ui:draw(s) and hasText('FL: PROVIDER_ACTIVITY_UNKNOWN:@remote:back:hot_air_bu') and hasText('rner_1'))
+s.nodes.FL.faults={};s.nodes.FL.liftControlState='RDY';table.remove(s.faults,1)
+assert(ui:draw(s) and hasText('ISSUE NO LONGER LISTED'))
+ui:touch(120,140,s)
+assert(ui:draw(s) and hasText('3 CHAMBERS'))
+s.page='SETTINGS';ui.settingsView='ISSUES'
+assert(ui:draw(s) and hasText('3 CHAMBERS'))
+ui:touch(80,63,s)
+assert(ui:draw(s) and hasText('FR #10 >'))
+ui:touch(20,30,s)
+assert(ui:draw(s) and hasText('3 CHAMBERS') and ui.settingsView=='ISSUES')
+""")
+
+    def test_live_rejection_and_link_evidence(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+ui.flightIssues=true
+local d={nodeId=10,statusFresh=false,statusAgeSeconds=48,
+ statusRejection={sender=10,reason='INVALID RUNDOWN WRITE TRACE',age=.2}}
+s.thrust={roles={['thrust-ls']=d}}
+assert(ui:draw(s) and hasText('STATUS REJECTED'))
+ui:touch(25,60,s)
+assert(ui:draw(s) and hasText('LAST REJECTED STATUS  0.2 S AGO') and hasText('48.0 S AGO'))
+ui:touch(220,154,s)
+assert(ui:draw(s) and hasText('INVALID RUNDOWN WRITE TRACE'))
+d.statusFresh=true;d.lastRejected=d.statusRejection;d.statusRejection=nil
+assert(ui:draw(s) and hasText('ISSUE NO LONGER LISTED'))
+ui:touch(101,140,s)
+s.propulsionPower={state='OFF',level=0,lastPoweredAge=134}
+assert(ui:draw(s) and hasText('PROPULSION POWER OFF') and not hasText('STATUS REJECTED'))
+ui:touch(20,55,s)
+assert(ui:draw(s) and hasText('2 MIN 14 S AGO') and hasText('POWER LINK  0 / 15'))
+s.displayStale=true
+assert(ui:draw(s) and hasText('WAITING FOR FRESH CORE STATUS') and not hasText('POWER LINK  0 / 15'))
+""")
+
+    def test_heading_guidance_depends_on_actual_drive_evidence(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.thrust={headingControl={state='SATURATED',measuredYawRate=.2,targetYawRate=.9},roles={}}
+ui.flightIssues=true
+assert(ui:draw(s));ui:touch(10,62,s)
+assert(ui:draw(s) and hasText('TURN +0.20   REQ +0.90 DEG/S') and not hasText('ALL 8 DRIVES'))
+for _,role in ipairs({'lb','rb','ls','rs'}) do
+ local d={online=true,statusFresh=true,readbackFresh=true,requested={},readbacks={}}
+ s.thrust.roles['thrust-'..role]=d
+ for _,side in ipairs({'p','s'}) do
+  local id='lateral-'..role..'-'..side
+  d.requested[id]=side=='p' and 1 or 0
+  d.readbacks[id]={valid=true,shiftLevel=d.requested[id]*256}
+ end
+end
+assert(ui:draw(s) and hasText('ALL 8 DRIVES WITHIN 2 PCT OF REQUESTED OUTPUT.'))
+local drive=s.thrust.roles['thrust-ls']
+drive.nodeId=11;drive.readbacks['lateral-ls-p'].shiftLevel=128
+assert(ui:draw(s) and hasText('BL PORT   REQ 100%  APPLIED 50%') and hasText('thrust-ls #11'))
+drive.readbackFresh=false
+assert(ui:draw(s) and not hasText('APPLIED 50%') and not hasText('ALL 8 DRIVES'))
+""")
+
+    def test_issue_paging_unverified_faults_and_current_trace(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'SETTINGS')
+ui.settingsView='ISSUES'
+s.faults={'ONE','TWO','THREE','FOUR'}
+s.thrust={roles={['thrust-ls']={nodeId=10,statusFresh=true,statusAgeSeconds=.5,
+ primaryRundownWriteIssue='INVALID RUNDOWN WRITE TRACE'}}}
+assert(ui:draw(s) and hasText('1 / 2') and not hasText('FOUR'))
+ui:touch(322,180,s)
+assert(ui:draw(s) and hasText('2 / 2') and hasText('FOUR') and hasText('RUNDOWN TRACE INVALID'))
+ui:touch(90,65,s)
+assert(ui:draw(s) and hasText('DIAGNOSTICS') and not hasText('NEXT CHECK'))
+ui:touch(20,30,s)
+assert(ui:draw(s) and hasText('2 / 2'))
+ui:touch(70,95,s)
+assert(ui:draw(s) and hasText('CORE ACCEPTED STATUS BUT REJECTED THE TRACE.') and not hasText('STATUS REJECTED'))
+s.thrust.roles['thrust-ls'].primaryRundownWriteIssue=nil
+assert(ui:draw(s) and hasText('ISSUE NO LONGER LISTED'))
+ui:touch(100,140,s)
+s.faults={}
+assert(ui:draw(s) and hasText('1 / 1'))
+""")
+
+    def test_efficiency_history_and_paged_reports_follow_live_faults(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+ui.flightIssues=true
+s.nodes={FL={id=9,online=true,providers={vent={boilerEfficiencyValid=true,boilerEfficiency=.82}}},
+ FR={id=7,online=true,providers={vent={boilerEfficiencyValid=true,boilerEfficiency=.71}}}}
+s.faults={'FL/vent LOW BOILER EFFICIENCY 82.0%; CHECK BOILER (REQUIRED 100%)',
+ 'FR/vent LOW BOILER EFFICIENCY 71.0%; CHECK BOILER (REQUIRED 100%)'}
+assert(ui:draw(s) and hasText('2 CHAMBERS'))
+ui:touch(25,60,s);assert(ui:draw(s));ui:touch(15,145,s)
+assert(ui:draw(s) and hasText('BOILER EFFICIENCY  82.0%   REQ 100%') and hasText('CHECK WATER AND HEAT'))
+s.nodes.FL.providers.vent.boilerEfficiency=1
+assert(ui:draw(s) and hasText('EFFICIENCY NOW MEETS THE REQUIREMENT.') and not hasText('CHECK WATER AND HEAT'))
+s.nodes.FL.providers.vent.boilerEfficiencyValid=false
+assert(ui:draw(s) and hasText('ISSUE NO LONGER LISTED'))
+ui:touch(130,140,s)
+s.faults={string.rep('A',330)..'FINAL_CODE'}
+assert(ui:draw(s));ui:touch(22,65,s);assert(ui:draw(s));ui:touch(230,151,s)
+assert(ui:draw(s) and hasText('MORE 1 / 2'))
+ui:touch(220,148,s)
+assert(ui:draw(s) and hasText('FINAL_CODE'))
+""")
+
+    def test_kill_lift_notice_follows_latch_after_disarm(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.autopilot={active=false,reason='KILL LIFT'}
+s.emergencyLift={latched=true}
+assert(ui:draw(s) and hasText('KILL LIFT ARMED'))
+s.emergencyLift.latched=false
+s.systemsStartup={active=false,phase='STOPPED'}
+assert(ui:draw(s) and not hasText('KILL LIFT'))
+s.page='SETTINGS';ui.settingsView='ISSUES'
+assert(ui:draw(s) and hasText('STATUS CLEAR') and not hasText('KILL LIFT'))
+s.page='FLIGHT';s.systemsStartup={active=true,phase='READY'}
+assert(ui:draw(s) and hasText('SYSTEMS NORMAL') and not hasText('KILL LIFT'))
+s.autopilot.reason='KILL LIFT FAILED'
+assert(ui:draw(s) and hasText('KILL LIFT FAILED'))
+assert(s.autopilot.reason=='KILL LIFT FAILED')
 """)
 
     def test_controller_alert_opens_shared_live_issues(self):

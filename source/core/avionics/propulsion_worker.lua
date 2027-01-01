@@ -24,6 +24,14 @@ function Worker.step(io,flight,now,heartbeat)
  if flight.restart.saved or killLatched then
   t:stop(io,killLatched and "EMERGENCY LIFT KILL" or "SYSTEMS RESTARTING");return
  end
+ -- Stop all axes before any pilot, route or anchor demand can reach the drives.
+ -- Preserve selected modes and freeze guidance until lift control releases the run.
+ if run and run.forceLevel then
+  if t.active or t.reason~="LEVELING IN PROGRESS" then
+   t:stop(io,"LEVELING IN PROGRESS")
+  end
+  return
+ end
  local controls=flight.controls
  if not controls then return end
  -- Lever data loss alone does not stop propulsion: levers read as neutral
