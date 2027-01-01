@@ -40,9 +40,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "BF2CFFA9",
-      "bytes": 1865067,
-      "object": "1d4c9b817ae00b2a258ba82f92601f4bc39b3158bb045937c833b690d559cb23",
+      "adler32": "C24317BE",
+      "bytes": 1876840,
+      "object": "82a90699571a256e39752db45fef9122d3313a83807268dfe165bc751c5296fb",
       "path": "/avionics/main.lua"
     },
     {
@@ -52,9 +52,9 @@
       "path": "/installer/config.json"
     },
     {
-      "adler32": "434BF2B0",
+      "adler32": "B568F400",
       "bytes": 9832,
-      "object": "8d2eb1307c44d6181a280201f47e5b013439c78ced80b49c59fb69cbf598f242",
+      "object": "488e96d8eac6c7a0a955b1c1b605ccf15d78465635e3ab0a406953567b52967d",
       "path": "/installer/library.json"
     },
     {
@@ -208,9 +208,9 @@
       "path": "/packages/navigation/config.json"
     },
     {
-      "adler32": "409ABAE3",
-      "bytes": 314781,
-      "object": "c6532956142c2a13b8e48350c04e1b4026c948c8aaf56937da66a2facb7e5a26",
+      "adler32": "740EAA9A",
+      "bytes": 343361,
+      "object": "b2c8d529f14a79dfa74033ead94a217b394f830fb39eeb76d5e0a086c8d6f6c0",
       "path": "/packages/navigation/main.lua"
     },
     {
@@ -328,9 +328,9 @@
       "path": "/packages/thrust/rs/manifest.json"
     }
   ],
-  "libraryId": "13f3fa984c059a2c7310960b09a892406a9b83e5c51ba80b8b571ee6912d3e66",
+  "libraryId": "165fc2ea1e5f4d2a4a4ce4617a07b19621e2638e8293003bb4bc098c9db350b8",
   "minimumComputerSpaceBytes": 4500000,
-  "releaseId": "amaryllis-2e24cf47ccf9",
+  "releaseId": "amaryllis-d75166e12953",
   "roleOrder": [
     "navigator",
     "heading-left",
@@ -400,10 +400,10 @@
   },
   "schemaVersion": 1,
   "source": {
-    "commit": "bc5954bb144d9fd2e91e1883c2fb58671299211b",
+    "commit": "55bb405500e107ad9325a2f56cb355d8d58e9d76",
     "dirty": false,
     "kind": "project-source",
-    "sourceTreeSHA256": "1a4bb602a41e9d999f6ee3112b53d55177b905ab67e4c62982cbf66e9f859ba3"
+    "sourceTreeSHA256": "7576624d0d734f3bc779abbbd7cf214371fec7f0e09b5db2c66e57d7cda8a2f6"
   },
   "state": [
     {
@@ -413,9 +413,9 @@
       "path": "/avionics/config.json"
     },
     {
-      "adler32": "0B243C9B",
-      "bytes": 556210,
-      "object": "9f29bed58180d5f177e327f4f2b93a0971570b74d326142a3223c9b258317fe7",
+      "adler32": "3B818081",
+      "bytes": 558745,
+      "object": "03a84572bf781e82193769d7de8a6eb7e15d6fb3ae2281efeac9dd4bc723947c",
       "path": "/avionics/main.lua"
     },
     {
