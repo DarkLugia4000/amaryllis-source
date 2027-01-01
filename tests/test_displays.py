@@ -1700,6 +1700,79 @@ s.faults={'CHAMBER FL OFFLINE'}
 assert(ui:draw(s));assert(hasText('CHAMBER FL OFFLINE'))
 """)
 
+    def test_disabled_start_explains_power_and_links_to_propulsion(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.systemsStartup={active=false,available=true,phase='STOPPED'}
+s.propulsionPower={state='OFF'}
+ui.systemsMenu=true
+assert(ui:draw(s))
+assert(ui:touch(210,32,s)==nil and not ui.reviewKind)
+assert(ui:draw(s) and hasText('NO PROPULSION POWER'))
+local link=ui:touch(260,50,s)
+assert(link.type=='page' and link.page=='SETTINGS' and ui.settingsView=='PROPULSION')
+assert(not ui.systemsMenu and not ui.blockedHint)
+""")
+
+    def test_preflight_confirm_cancel_and_power_recheck(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.systemsStartup={active=false,available=true,phase='STOPPED'}
+s.propulsionPower={state='ON'}
+s.targets.altitude=235
+ui.systemsMenu=true
+assert(ui:draw(s))
+assert(ui:touch(210,32,s)==nil and ui.reviewKind=='preflight')
+assert(ui:draw(s) and hasText('PRELAUNCH VERIFICATION'))
+assert(hasText('PLANNED CLIMB         +25.0 B'))
+assert(ui:touch(70,170,s)==nil and not ui.reviewKind)
+ui.systemsMenu=true
+assert(ui:draw(s))
+ui:touch(210,32,s)
+assert(ui:draw(s))
+s.propulsionPower.state='OFF'
+assert(ui:touch(220,170,s)==nil,'verify power even between frames')
+assert(ui:draw(s))
+assert(ui:touch(220,170,s)==nil)
+assert(ui:draw(s) and hasText('NO PROPULSION POWER'))
+s.propulsionPower.state='ON'
+assert(ui:draw(s))
+local a=ui:touch(220,170,s)
+assert(a.type=='start_systems' and a.altitude==nil and not ui.reviewKind)
+""")
+
+    def test_stalled_launch_warning_tracks_progress_and_clears(self):
+        self.runtime().execute("""
+local ui,s=navFixture(342,216,'FLIGHT')
+s.systemsStartup={active=true,phase='MAIN_LIFT',displayPhase='STATIC INFLATION'}
+s.nodes={}
+for _,id in ipairs({'FL','FR','BL','BR'}) do
+ s.nodes[id]={online=true,balloon={hasBalloonValid=true,hasBalloon=true,gasMixValid=true,gasMixAmount=100}}
+end
+assert(ui:draw(s))
+ui.launchWatch.at=os.clock()-16
+s.nodes.FL.balloon.gasMixAmount=125
+assert(ui:draw(s) and not ui.launchWatch.stalled)
+ui.launchWatch.at=os.clock()-16
+assert(ui:draw(s) and ui.launchWatch.stalled)
+s.systemsStartup={active=true,phase='LAUNCH',displayPhase='CAPTURING PITCH ZERO',launchTarget=215}
+s.trimControl={pitchHeightError=2}
+assert(ui:draw(s))
+ui.launchWatch.at=os.clock()-16
+s.vessel.altitude=210.01
+assert(ui:draw(s) and hasText('LAUNCH STALLED: CHECK'))
+assert(ui:touch(12,185,s)==nil and ui.reviewKind=='stall')
+assert(ui:draw(s) and hasText('BACK'))
+s.vessel.altitude=210.5
+assert(ui:draw(s) and not ui.reviewKind and not ui.launchWatch.stalled)
+ui.launchWatch.at=os.clock()-16
+s.trimControl.pitchHeightError=1
+assert(ui:draw(s) and not ui.launchWatch.stalled)
+ui.launchWatch.at=os.clock()-16
+s.systemsStartup.phase='READY'
+assert(ui:draw(s) and not ui.launchWatch)
+""")
+
     def test_launch_shows_its_phase_until_core_reports_ready(self):
         self.runtime().execute("""
 local ui,s=navFixture(342,216,'FLIGHT')

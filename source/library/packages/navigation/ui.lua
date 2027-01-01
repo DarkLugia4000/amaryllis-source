@@ -113,9 +113,15 @@ local function allowed(s,a)
     local kill=s.emergencyLift or {}
     if (a.type=='emergency_kill_lift' or a.type=='disarm_lift_kill') and (kill.pending or kill.disarming or kill.phase=='KILLING' or kill.phase=='RECHECKING AFTER REBOOT') then return false end
     if stop[a.type] then return true end
-    if a.type=='start_systems' and ((s.systemsStartup or {}).available~=true or (s.systemsStartup or {}).active) then return false end
-    if a.type=='restart_systems' and (s.systemsRestart or {}).available~=true then return false end
-    if a.type=='level_reset' and (s.systemsStartup or {}).phase~='READY' then return false end
+    if a.type=='start_systems' then
+        local sys=s.systemsStartup or {}
+        if kill.latched then return false,'KILL LIFT ARMED' end
+        if (s.propulsionPower or {}).state=='OFF' then return false,'NO PROPULSION POWER' end
+        if sys.active then return false,'SYSTEMS ALREADY ACTIVE' end
+        if sys.available~=true then return false,sys.reason or 'START REQUIREMENTS NOT MET' end
+    end
+    if a.type=='restart_systems' and (s.systemsRestart or {}).available~=true then return false,(s.systemsRestart or {}).reason end
+    if a.type=='level_reset' and (s.systemsStartup or {}).phase~='READY' then return false,'WAIT FOR SYSTEMS READY' end
     if a.type=='manual_trim_adjust' or a.type=='manual_trim_reset' then
         if (s.trimControl or {}).manualTrimAvailable~=true then return false end
     end
@@ -144,15 +150,19 @@ function UI.new(monitor,config)
 end
 -- Summary: Paint a bounded action using both local availability and core safety gates.
 function UI:button(f,x,y,w,h,label,action,s,enabled,selected,danger)
-    local active=enabled~=false and (action.localAction or allowed(s,action))
+    local permitted,reason=allowed(s,action)
+    local active=enabled~=false and (action.localAction or permitted)
     f:button(x,y,w,h,label,action,active,selected,danger)
+    if not active and not action.localAction then f.regions[#f.regions].reason=reason end
 end
 -- Summary: Paint a labelled checkbox row (Pixel checkbox), enabled when core allows its action.
 -- Every on/off setting uses this: the label on the left, the box at the row's right
 -- edge with an X while checked, and one touch area over the row.
 function UI:checkbox(f,x,y,w,label,checked,action,s,enabled)
-    local active=enabled~=false and (action.localAction or allowed(s,action))
+    local permitted,reason=allowed(s,action)
+    local active=enabled~=false and (action.localAction or permitted)
     f:checkbox(x,y,w,label,checked,action,active)
+    if not active and not action.localAction then f.regions[#f.regions].reason=reason end
 end
 -- Summary: Build a local navigation action that never leaves the renderer.
 local function localAction(kind,fields)
@@ -256,7 +266,13 @@ function UI:status(f,s)
         for _,entry in ipairs(controllerIssues(s)) do
             if not chosen or (chosen.tone~='red' and entry.tone=='red') then chosen=entry end
         end
-        if chosen then
+        if not chosen and self.launchWatch and self.launchWatch.stalled and live(s) and
+            text=='LAUNCH PHASE: '..self.launchWatch.step then
+            text='LAUNCH STALLED: CHECK'
+            tone='yellow'
+            f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
+                action=localAction('stall_details'),enabled=true}
+        elseif chosen then
             tone=chosen.tone
             text=chosen.axis..(tone=='red' and ' FAIL: CHECK CTL' or ' WARNING: CHECK CTL')
             f.regions[#f.regions+1]={x=3,y=179,w=335,h=16,
@@ -323,6 +339,62 @@ local function savedChamber(s,id)
     c.target=c.target or c.gasAmount
     c.lift=nil
     return c
+end
+-- Summary: Track the best observed launch measurements on Navigator's clock.
+-- Each phase gets 15 seconds to advance. Only cumulative improvement beyond
+-- sensor noise renews the timer. Stale data and completed launches clear it.
+function UI:trackLaunch(s,now)
+    local sys=s.systemsStartup or {}
+    local step=live(s) and launchStep(sys)
+    if not step then
+        self.launchWatch=nil
+        if self.reviewKind=='stall' then self.reviewKind=nil end
+        return
+    end
+    local altitude=vessel(s,'altitude')
+    local target=sys.launchTarget or (s.altitudeControl or {}).target or (s.targets or {}).altitude
+    local watch=self.launchWatch
+    if not watch or watch.step~=step or watch.phase~=sys.phase or watch.target~=target or now<watch.at then
+        watch={step=step,phase=sys.phase,target=target,at=now,best={}}
+        self.launchWatch=watch
+    end
+    -- Track independent minima so rocking back and forth cannot buy more time.
+    local function progress(key,error,threshold)
+        if not finite(error) then return end
+        if not watch.best[key] or error<=watch.best[key]-threshold then
+            watch.best[key]=error
+            watch.at=now
+        end
+    end
+    local gas,online,readings=0,0,0
+    for _,id in ipairs(quads) do
+        local c=chamber(s,id)
+        if c.online then online=online+1 end
+        if finite(c.gasAmount) then
+            gas=gas+c.gasAmount
+            readings=readings+1
+        end
+    end
+    watch.online=online
+    watch.gas=readings==4 and gas or nil
+    progress('offline',4-online,1)
+    if sys.phase=='MAIN_LIFT' or sys.phase=='LAUNCH' then
+        if finite(altitude) and finite(target) then
+            progress('distance',math.abs(target-altitude),0.1)
+        end
+        if step=='CAPTURING PITCH ZERO' then
+            local pitch=(s.trimControl or {}).pitchHeightError
+            if finite(pitch) then progress('pitch',math.abs(pitch),0.05) end
+            progress('remaining',sys.launchRemainingSeconds,0.1)
+        elseif step=='STATIC INFLATION' and watch.gas then
+            progress('inflation',-gas,10)
+        end
+    elseif sys.phase=='VENT_IGNITION' and watch.gas then
+        progress('inflation',-gas,10)
+    end
+    watch.seconds=math.floor(now-watch.at)
+    watch.stalled=watch.seconds>=15
+    if not watch.stalled and self.reviewKind=='stall' then self.reviewKind=nil end
 end
 -- Summary: Read a fresh signed main-shaft RPM from a validated endpoint sample.
 -- Reads endpoint freshness and per-field validity before returning the signed speedRaw observation.
@@ -1380,7 +1452,7 @@ end
 function UI:systemItems(s)
     local sys=s.systemsStartup or {};local restart=s.systemsRestart or {};local kill=s.emergencyLift or {}
     local powerOff=live(s) and (s.propulsionPower or {}).state=='OFF'
-    local first={label='START SYSTEMS',action={type='start_systems'},
+    local first={label='START SYSTEMS',action=localAction('preflight'),
         enabled=sys.available==true and not sys.active and not kill.latched and not powerOff}
     if sys.phase=='PAUSED' then
         first={label='RESUME SYSTEMS',action={type='resume_systems'},
@@ -1407,11 +1479,60 @@ end
 -- Reads local and token-bearing reviews, captures every hit region and paints the matching confirmation.
 function UI:review(f,s,now)
     local review=self.reviewKind;local stop=s.systemsStopReview;local maintenance=(s.maintenance or {}).review;local tuning=(s.tuning or {}).review
+    if stop or maintenance or tuning then
+        self.reviewKind=nil
+        review=nil
+    end
     if self.killReview and now-self.killReview>UI.KILL_REVIEW_SECONDS then self.killReview=nil end
+    if review=='preflight' and (s.systemsStartup or {}).active then
+        self.reviewKind=nil
+        review=nil
+    end
     if not self.killReview and not review and not stop and not maintenance and not tuning then return false end
     f.regions={};f:rect(5,48,332,148,'black');f:rect(5,48,332,148,'gray',true)
     local title,lines,confirm,cancel,danger
-    if self.killReview then
+    if review=='stall' and self.launchWatch and not self.killReview and not stop and not maintenance and not tuning then
+        local watch=self.launchWatch
+        local sys=s.systemsStartup or {}
+        local pitch=(s.trimControl or {}).pitchHeightError
+        f:center(5,58,332,'LAUNCH STALLED  '..watch.seconds..' S','yellow')
+        f:center(5,75,332,watch.step,'white')
+        f:center(5,91,332,'ALT '..number(vessel(s,'altitude'),1)..' / '..number(watch.target,1)..' B','white')
+        f:center(5,106,332,'V/S '..number(vessel(s,'verticalSpeed'),2,true)..' B/S    PITCH ERROR '..number(pitch,2,true)..' B','white')
+        f:center(5,121,332,'CHAMBERS '..watch.online..'/4 ONLINE    GAS '..number(watch.gas,0),'white')
+        local hint=sys.reason or 'CHECK LIFT AND HULL CLEARANCE'
+        local altitude=vessel(s,'altitude')
+        if watch.online<4 then
+            hint='CHECK OFFLINE LIFT CHAMBERS'
+        elseif finite(altitude) and finite(watch.target) and altitude<watch.target-1 then
+            hint='BELOW TARGET: CHECK HULL CLEARANCE'
+        elseif finite(pitch) and math.abs(pitch)>1 then
+            hint='CHECK FORE/AFT TRIM AND CLEARANCE'
+        end
+        f:center(5,139,332,tostring(hint):gsub('_',' '):sub(1,54),'yellow')
+        self:button(f,96,163,150,18,'BACK',localAction('close_review'),s,true)
+        return true
+    end
+    if review=='preflight' and not self.killReview and not stop and not maintenance and not tuning then
+        local current=vessel(s,'altitude')
+        local selected=(s.targets or {}).altitude
+        local climb=finite(current) and finite(selected) and selected-current or nil
+        local count=0
+        for _,id in ipairs(quads) do
+            if chamber(s,id).online then count=count+1 end
+        end
+        local power=live(s) and (s.propulsionPower or {}).state
+        title='PRELAUNCH VERIFICATION'
+        lines={
+            {'CURRENT ALTITUDE      '..number(current,1)..' B','white'},
+            {'SELECTED ALTITUDE     '..number(selected,1)..' B','yellow'},
+            {'PLANNED CLIMB         '..number(climb,1,true)..' B','white'},
+            {'PROPULSION POWER      '..(power=='ON' and 'READY' or power or '--'),power=='ON' and 'green' or 'yellow'},
+            {'LIFT CHAMBERS         '..count..'/4 ONLINE',count==4 and 'green' or 'yellow'}
+        }
+        confirm={type='start_systems'}
+        cancel=localAction('close_review')
+    elseif self.killReview then
         title='CONFIRM EMERGENCY LIFT KILL';danger=true
         lines={{'All bulk steam vents switch OFF.','white'},{'Trim probes stay on; balloon data stays live.','white'},
             {'Main buoyancy is removed: the vessel will descend.','yellow'},{'Locks Systems until disarmed.','yellow'},
@@ -1443,7 +1564,7 @@ function UI:review(f,s,now)
     f:center(5,58,332,title,danger and 'red' or 'cyan')
     for i,line in ipairs(lines) do f:center(8,78+(i-1)*15,326,line[1],line[2]) end
     self:button(f,15,163,147,18,'CANCEL',cancel,s,true)
-    self:button(f,178,163,149,18,self.killReview and 'KILL LIFT' or 'CONFIRM',confirm,s,true,false,danger)
+    self:button(f,178,163,149,18,self.killReview and 'KILL LIFT' or confirm.type=='start_systems' and 'START' or 'CONFIRM',confirm,s,true,false,danger)
     return true
 end
 -- Summary: Compose one graphics frame and send changed pixels to the monitor.
@@ -1460,6 +1581,7 @@ function UI:draw(snapshot)
         if editing~='setting_update' and editing~='display_setting' then self.editor=nil end
     end
     local now=os.clock()
+    self:trackLaunch(s,now)
     local f=P.new();self:header(f,s)
     if self.page=='NAV' and (s.autopilot or {}).active then self.editor=nil end
     if self.editor then self:keyboard(f,s)
@@ -1483,6 +1605,19 @@ function UI:draw(snapshot)
     elseif self.routeDetails and self.page=='NAV' then self:waypointDetails(f,s) end
     self:handoverStrip(f,s)
     self:review(f,s,now)
+    -- Keep the global header and page tabs visible. A settings shortcut owns
+    -- its hit area only while displayed, including over an open systems menu.
+    if self.blockedHint and now-self.blockedHint.at<UI.UNAVAILABLE_NOTICE_SECONDS then
+        f:rect(3,45,336,18,'black')
+        local view=self.blockedHint.view
+        local width=view and 242 or 336
+        f:text(6,50,tostring(self.blockedHint.text):gsub('_',' '),'yellow',1,width-4)
+        if view then
+            f:button(247,46,90,16,view..' >',localAction('hint_link',{view=view}),true)
+        end
+    else
+        self.blockedHint=nil
+    end
     self.propellerAt=now
     local ok,result,why=pcall(f.flush,f,self)
     if not ok then self.previous=nil;return false,'GRAPHICS ERROR: '..tostring(result) end
@@ -1557,6 +1692,14 @@ function UI:activate(a,s)
         self.editor.entry=copy(a.entry)
     elseif kind=='key' then return self:editorKey(a.key)
     elseif kind=='kill_review' then if allowed(s,{type='emergency_kill_lift'}) then self.killReview=os.clock();self.systemsMenu=nil end
+    elseif kind=='hint_link' then
+        self:activate(localAction('settings',{view=a.view}),s)
+        return self:activate(localAction('page',{page='SETTINGS'}),s)
+    elseif kind=='stall_details' then
+        if self.launchWatch and self.launchWatch.stalled then self.reviewKind='stall' end
+    elseif kind=='preflight' then
+        self.systemsMenu=nil
+        if allowed(s,{type='start_systems'}) then self.reviewKind='preflight' end
     elseif kind=='level_review' then self.reviewKind='level';self.systemsMenu=nil
     elseif kind=='waypoint_review' then if allowed(s,{type='ap_route_new'}) then self.reviewKind='waypoint';self.systemsMenu=nil end
     elseif kind=='close_review' then self.reviewKind=nil;self.killReview=nil
@@ -1571,6 +1714,57 @@ function UI:activate(a,s)
         return copy(a)
     end
 end
+-- Summary: Explain a disabled hit without submitting its action. Prefer a
+-- specific core refusal over a local mode, selection or pagination constraint.
+local function disabledReason(r,s)
+    local a=r.action or {}
+    local key=a.localAction or a.type or ''
+    local sys=s.systemsStartup or {}
+    local ap=s.autopilot or {}
+    if key=='preflight' then
+        local _,why=allowed(s,{type='start_systems'})
+        return why or 'START REQUIREMENTS CHANGED'
+    end
+    if r.reason then return r.reason end
+    if not live(s) then return 'CORE STALE' end
+    if key:find('maintenance_',1,true) then return 'MAINTENANCE ALREADY IN PROGRESS' end
+    if key:find('trim_',1,true) then return (s.trimControl or {}).manualTrimReason or 'TRIM LOCKED OR AT LIMIT' end
+    if key:find('destination_',1,true) and not (ap.library or {}).writable then
+        return (ap.library or {}).reason or 'DESTINATION DISK NOT WRITABLE'
+    end
+    if key=='cockpit_mode' then
+        if ap.active then return 'DISENGAGE AP FIRST' end
+        if (s.anchorControl or {}).active then return 'RELEASE ANCHOR FIRST' end
+        return (s.cockpitControl or {}).reason or 'COCKPIT CONTROL LOCKED'
+    end
+    local reasons={
+        systems_stop='SYSTEMS ALREADY STOPPED',
+        restart_systems=(s.systemsRestart or {}).reason or 'RESTART UNAVAILABLE',
+        resume_systems=sys.reason or 'WAITING FOR PAUSE VERIFICATION',
+        pause_systems=sys.reason or 'PAUSE ALREADY IN PROGRESS',
+        propulsion_enable=(s.thrust or {}).enableReason or 'PROPULSION NOT READY',
+        anchor_engage=(s.anchorControl or {}).reason or 'ANCHOR NOT READY',
+        tuning_review=(s.tuning or {}).reason or 'TUNING LOCKED',
+        debug_mode='WAITING FOR RECORDER',
+        credits_scroll='END OF CREDITS',
+        ap_continue='NO WAITING LEG WITH A NEXT WAYPOINT',
+        ap_direct='SELECT AN ELIGIBLE WAYPOINT',
+        move_start='MOVE REQUIRES TWO WAYPOINTS',
+        edit='FINISH WAYPOINT SELECTION OR MOVE FIRST',
+        setting_edit='SETTING VALUE UNAVAILABLE',
+        setting_update='SETTING VALUE UNAVAILABLE',
+        kill_review='LIFT KILL ALREADY IN PROGRESS',
+        disarm_lift_kill='WAIT FOR LIFT KILL VERIFICATION',
+        level_reset='WAIT FOR SYSTEMS READY',
+        page='VESSEL DISASSEMBLED'
+    }
+    if reasons[key] then return reasons[key] end
+    if a.delta or key=='ap_data_page' then return 'END OF LIST' end
+    if key:find('ap_',1,true) or key:find('destination_',1,true) or key:find('edit_selected',1,true) then
+        return 'SELECT A DESTINATION OR WAYPOINT FIRST'
+    end
+    return 'CONTROL LOCKED IN CURRENT MODE'
+end
 -- Summary: Map zero-based CC Graphics touches through the current drawing geometry.
 -- Reject touches after resize until a fresh frame has supplied matching hit regions.
 function UI:touch(x,y,s)
@@ -1583,12 +1777,22 @@ function UI:touch(x,y,s)
         local r=self.regions[i]
         if px>=r.x and px<r.x+r.w and py>=r.y and py<r.y+r.h then
             if not r.enabled then
-                self.actionNotice='ACTION UNAVAILABLE'
+                if not r.unavailable then
+                    local why=disabledReason(r,s or {})
+                    local view
+                    if why=='NO PROPULSION POWER' or (r.action or {}).type=='propulsion_enable' then
+                        view='PROPULSION'
+                    elseif why=='FLEET NOT READY' or why=='DISASSEMBLED' then
+                        view='ISSUES'
+                    end
+                    self.blockedHint={text=why,at=os.clock(),view=view}
+                end
                 -- ENGAGE AP / START ROUTE / GO TO show their reason on the button (UI:engageButton);
                 -- a forced-stop AT WP shows it in place of the ROUTE page title (UI:routeView).
                 if r.unavailable then self.unavailableNotice={label=r.unavailable.label,text=r.unavailable.text,at=os.clock()} end
                 return nil
             end
+            self.blockedHint=nil
             -- A region's notice (a forced-stop AT WP's reason) shows as the touch is taken.
             if r.notice then self.unavailableNotice={label=r.notice.label,text=r.notice.text,at=os.clock()} end
             local action=self:activate(r.action,s or {})
