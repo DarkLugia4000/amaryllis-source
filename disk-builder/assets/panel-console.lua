@@ -640,9 +640,9 @@ function Panel.hostSource(source)
         end
         if nCurrentProcess == nil then
             if nProcess > 1 then]=])
+    -- Summary: Lend the foreground repair tool the full pixel terminal until focus changes.
     replace("-- Begin\n",[=[-- Amaryllis host API, process objects survive numeric index changes.
 function multishell.amaryllisRoot(n)panelRoot=tProcesses[n]end
--- Summary: Lend the foreground repair tool the full pixel terminal until focus changes.
 function multishell.amaryllisRepairScreen(view)
     local process=tProcesses[nCurrentProcess]
     if process and process==tProcesses[multishell.getCurrent()] and panelTools[process]=="fleet-repair"
