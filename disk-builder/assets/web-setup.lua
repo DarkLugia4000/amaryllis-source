@@ -733,16 +733,35 @@ end
 -- written last, so an interruption boots back into this update. A failure
 -- before any file changed puts the saved startup back, so the state reader
 -- returns to its current programs; a later failure retries at the next restart.
-local function updateStateReader(id,releaseBase)
+local function updateStateReader(id,releaseBase,marker)
     assert(validBase(releaseBase),"Invalid release address")
     screen("AMARYLLIS WEB UPDATE | STATE #"..id);line(3,"Downloading the release...")
     local writing=false
     local ok,issue=pcall(function()
         local Setup,release=loadRelease(releaseBase,NODE_MEDIA)
         line(4,"Installing Amaryllis "..releaseLabel(release).."...")
+        if marker and marker.repairToken and release.releaseId~=marker.releaseId then
+            error("State repair release changed",0)
+        end
         Setup.updateInstalled(NODE_MEDIA,release,"state",id,{beforeWrite=function() writing=true end})
         return release.releaseId
     end)
+    -- Report the result from the updater boot after the install transaction.
+    -- A missing modem must leave the reader's normal recovery path intact.
+    if marker and type(marker.repairToken)=="string" and #marker.repairToken<=96 then
+        pcall(function()
+            for _,side in ipairs(peripheral.getNames()) do
+                if peripheral.getType(side)=="modem" then
+                    local modem=peripheral.wrap(side)
+                    if modem and not modem.isWireless() then
+                        modem.transmit(CORE_CHANNEL,STATE_CHANNEL,{protocol=STATE_PROTOCOL,kind="state_update_result",
+                            sender=id,target=marker.coreID,releaseId=marker.releaseId,repairToken=marker.repairToken,
+                            ok=ok and issue==marker.releaseId,error=not ok and tostring(issue):sub(1,120) or nil})
+                    end
+                end
+            end
+        end)
+    end
     if not ok then
         if not writing then
             if fs.exists(STATE_STARTUP) then fs.delete("/startup.lua");fs.move(STATE_STARTUP,"/startup.lua") end
@@ -825,7 +844,7 @@ local function main()
     if type(journal)=="table" and journal.role=="state" and fs.exists(STATE_MARKER) then
         local marker=readJSONFile(STATE_MARKER)
         assert(marker and validBase(marker.base),"Invalid state reader update record")
-        return updateStateReader(id,marker.base)
+        return updateStateReader(id,marker.base,marker)
     end
     if type(journal)=="table" and journal.role=="core" then
         local source=readFile(fs.combine(CORE_MEDIA,"source.json"));source=source and textutils.unserializeJSON(source)

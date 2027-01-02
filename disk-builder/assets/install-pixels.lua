@@ -136,12 +136,16 @@ return function(Progress,shared)
         local c=Canvas.new(Progress.WIDTH,Progress.HEIGHT)
         local right=Progress.WIDTH-4
         -- Header: title, core ID and the installed count with elapsed time.
-        c:text(4,3,self.firstBoot and "First boot installation" or "Package installer","cyan")
+        c:text(4,3,self.repair and "Fleet repair" or self.firstBoot and "First boot installation" or "Package installer","cyan")
         if self.coreID then c:rightText(right,3,"Core "..self.coreID,"lightGray") end
         c:rect(0,13,Progress.WIDTH,1,"gray")
-        local installedText=model.installed.."/"..model.total
-        local countWidth=c:text(4,18,installedText,"white",2)
-        c:text(4+countWidth+4,25,"Installed","lightGray")
+        if self.repair and model.total==0 then
+            c:text(4,18,"Repair fleet","white",2)
+        else
+            local installedText=model.installed.."/"..model.total
+            local countWidth=c:text(4,18,installedText,"white",2)
+            c:text(4+countWidth+4,25,self.repair and "Repaired" or "Installed","lightGray")
+        end
         c:rightText(right,18,"Elapsed","lightGray")
         c:rightText(right,27,model.elapsed,"white")
         -- One segment per computer in table order, filled by its state.

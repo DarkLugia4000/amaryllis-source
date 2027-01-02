@@ -2163,8 +2163,15 @@ end
         files["/amaryllis-web/state-startup.lua"] = files["/startup.lua"]
         files["/startup.lua"] = 'assert(loadfile("/amaryllis-web/web-setup.lua",nil,_ENV))()\n'
         network.pop(reader.id)
-        updated = Computer(network, reader.id, files, boot=True)
+        sent = []
+        marker = json.loads(files["/amaryllis-web/update.json"])
+        marker["repairToken"] = "repair-1"
+        files["/amaryllis-web/update.json"] = json.dumps(marker)
+        updated = Computer(network, reader.id, files, boot=True, wired=sent)
         self.assertIn("State reader updated", updated.text())
+        self.assertEqual(sent, [(45130, 45131, {"protocol": "amaryllis.state.v1", "kind": "state_update_result",
+                         "sender": reader.id, "target": 0, "releaseId": RELEASE2["releaseId"],
+                         "repairToken": "repair-1", "ok": True})])
         for _ in range(3):
             updated.state = updated.resume("timer", 1)
         self.assertTrue(updated.lua.globals().REBOOTED, "the state reader restarts without a key")
@@ -2277,6 +2284,12 @@ return ack,restart,refused""", bundle.decode("utf-8"))
                  "base": BASE2, "releaseId": RELEASE2["releaseId"]}
         value.update(changes)
         return value
+
+    def test_repair_token_survives_the_reader_restart(self):
+        ack, restart, files = self.run_stage(self.packet(repairToken="repair-1"))
+        self.assertTrue(restart)
+        self.assertEqual(ack["repairToken"], "repair-1")
+        self.assertEqual(json.loads(files["/amaryllis-web/update.json"])["repairToken"], "repair-1")
 
     def test_request_from_core_stages_the_update(self):
         ack, restart, files = self.run_stage(self.packet())
@@ -2750,6 +2763,58 @@ class InstallScreenTests(unittest.TestCase):
 
     def run_lua(self, body):
         return self.lua.execute(body)
+
+    def test_repair_uses_install_rows_and_waits_for_the_wired_commit(self):
+        self.lua.globals().RECOVERY = (HOME / "assets/update-recovery.lua").read_text(encoding="utf-8")
+        self.run_lua(r"""
+            local screen=makeScreen(true)
+            local p=Progress.new(screen,CLOCK,{repair=true,graphics=true,coreID=0})
+            p:setFleet(FLEET,FILES)
+            local status={headline="Waiting for wireless computers",reader="WAIT",keys="Q cancel pending"}
+            os.__amaryllisInstallerProgress={original=true}
+            report(p,2,"heading-left","installed")
+            report(p,3,"heading-main","transferring",{bytesSent=12,bytesTotal=24})
+            p:draw(p.status,true)
+            assert(screen.pixels[171] and os.__amaryllisInstallerProgress.original)
+            local frame=p:frame(p.status,51,19)
+            assert(frame.model.installed==1 and frame.cells[1].state=="DONE" and frame.cells[2].state=="50%")
+            p.repairFinal=true
+            assert(p:frame(status,51,19).cells[3].state=="NO ACK")
+            for _,r in ipairs(ROLES) do report(p,r[1],r[2],"installed") end
+            status.reader="UPDATING"
+            assert(not p:model(status).complete)
+            status.reader="REPAIRED"
+            assert(p:model(status).complete)
+            p:close()
+            assert(screen.modes[#screen.modes]==0)
+
+            fs.open=function() return {readAll=function() return '{}' end,close=function() end} end
+            textutils={unserializeJSON=function() return FLEET end}
+            colors={}
+            local recovery=assert(load(RECOVERY))("library")
+            local sent,stages,step=0,0,0
+            peripheral={getNames=function() return {"back"} end,getType=function() return "modem" end,
+                wrap=function() return {isWireless=function() return false end,open=function() end,
+                transmit=function(_,_,packet) sent=sent+1;assert(packet.repairToken=="new") end} end}
+            os.clock=CLOCK
+            os.startTimer=function() return 1 end
+            os.cancelTimer=function() end
+            local marker={readerID=1,repairToken="new",releaseId="test"}
+            local function run(result)
+                step=0
+                os.pullEvent=function()
+                    step=step+1
+                    if step>3 or step==3 and result==nil then NOW=NOW+121;return "timer",1 end
+                    return "modem_message","back",45130,45131,{protocol="amaryllis.state.v1",sender=1,target=0,
+                        releaseId="test",kind=step==1 and "state_update_ack" or "state_update_result",
+                        repairToken=step==2 and "old" or "new",ok=step<3 or result}
+                end
+                local _,outcome=recovery.pushStateUpdate(0,marker,function() stages=stages+1 end)
+                return outcome
+            end
+            assert(run(true)=="DONE" and run(false)=="FAILED" and run(nil)=="NO ACK")
+            assert(sent==3 and stages==3)
+        """)
 
     def test_text_screen_shows_counts_transfer_and_send_percent(self):
         text = self.run_lua(r"""

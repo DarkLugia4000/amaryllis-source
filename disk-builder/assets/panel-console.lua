@@ -617,9 +617,13 @@ function Panel.hostSource(source)
         local first,last=source:find(old,1,true);assert(first and not source:find(old,last+1,true),"Unsupported CraftOS console host: "..old:match("[^\n]+"):sub(1,80))
         source=source:sub(1,first-1)..new..source:sub(last+1)
     end
-    replace("local tProcesses = {}","local tProcesses = {}\nlocal panelRoot\nlocal panelTools={}")
+    replace("local tProcesses = {}","local tProcesses = {}\nlocal panelRoot\nlocal panelTools={}\nlocal repairView")
     replace("local function setMenuVisible(bVis)\n","local function setMenuVisible(bVis)\n    bVis=false\n")
     replace("local function redrawMenu()\n",[=[local function redrawMenu()
+    if repairView and repairView.process~=tProcesses[nCurrentProcess] then
+        repairView:close()
+        repairView=nil
+    end
     if nCurrentProcess and panelTools[tProcesses[nCurrentProcess]] then
         parentTerm.setCursorPos(1,1);parentTerm.setBackgroundColor(colors.gray);parentTerm.setTextColor(colors.white)
         parentTerm.write((" < Back    "..panelTools[tProcesses[nCurrentProcess]]..string.rep(" ",w)):sub(1,w))
@@ -638,6 +642,16 @@ function Panel.hostSource(source)
             if nProcess > 1 then]=])
     replace("-- Begin\n",[=[-- Amaryllis host API, process objects survive numeric index changes.
 function multishell.amaryllisRoot(n)panelRoot=tProcesses[n]end
+-- Summary: Lend the foreground repair tool the full pixel terminal until focus changes.
+function multishell.amaryllisRepairScreen(view)
+    local process=tProcesses[nCurrentProcess]
+    if process and process==tProcesses[multishell.getCurrent()] and panelTools[process]=="fleet-repair"
+        and parentTerm.setGraphicsMode and parentTerm.drawPixels then
+        repairView=view
+        view.process=process
+        return parentTerm
+    end
+end
 function multishell.amaryllisFocusRoot()
     for i,p in ipairs(tProcesses)do if p==panelRoot then return multishell.setFocus(i)end end
     return false

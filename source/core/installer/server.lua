@@ -257,6 +257,18 @@ end
 
 -- Summary: Render the cached transfer progress for the current installer operation.
 local function displayProgress(deps,status,fleet)
+    -- Only a forced transfer belonging to the open repair can update its
+    -- rows. Rendering stays in Tools, independent of the package service.
+    local repair=deps.repairJob
+    if repair and repair==deps.os.__amaryllisFleetRepair and repair.progress and
+        repair.targetID==status.targetID and repair.targetRole==status.targetRole then
+        local snapshot={}
+        for k,v in pairs(status) do
+            if type(v)~="table" then snapshot[k]=v end
+        end
+        local ok=pcall(repair.progress.update,repair.progress,snapshot)
+        if not ok then repair.progress=nil end
+    end
     if not deps.progress then return end
     local ok=pcall(function()
         if fleet then deps.progress:setFleet(fleet,ROLE_FILES) end
@@ -802,6 +814,10 @@ function M.run(injected)
                                 type(repair)=="table" and type(repair.pending)=="table" and
                                 repair.pending[sender]==role and repair.base==media.webBase and
                                 repair.catalog==media.raw and deps.os.clock()<repair.deadline and repair.authorized()
+                            if forceRepair then
+                                deps.repairJob=repair
+                                repair.targetID,repair.targetRole=sender,role
+                            end
                             local targetConfig = makeTargetConfig(config, identity, coreSession)
                             local mediaGeneration=media and media.generation
                             -- Summary: Recheck the active session and assigned role before the next transfer step.
@@ -889,6 +905,7 @@ function M.run(injected)
                                     end
                                 end
                             end
+                            deps.repairJob=nil
                         end
                     end
                 elseif message.kind == "installed" then

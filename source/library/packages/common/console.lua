@@ -1579,7 +1579,8 @@ function Console.start(arguments)
     if mode == "diagnostics" then runDiagnostics(); return end
     if mode == "fleet-repair" then
         if not Console.isCore() then return end
-        local ok,issue=pcall(function() require("installer.fleet_repair").run() end)
+        local ok,issue=pcall(function() return require("installer.fleet_repair").run() end)
+        if ok and issue==true then return end
         if not ok then printError(tostring(issue)) end
         print("Press any key to return to Tools.")
         os.pullEvent("key")

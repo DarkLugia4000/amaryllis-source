@@ -67,6 +67,7 @@ function StateUpdate.valid(packet,cfg)
     return type(packet)=="table" and packet.protocol==PROTOCOL and packet.kind=="state_update" and
         type(cfg)=="table" and packet.sender==cfg.app_core_id and packet.target==cfg.computerId and
         type(packet.base)=="string" and packet.base:match(BASE_PATTERN)~=nil and
+        (packet.repairToken==nil or (type(packet.repairToken)=="string" and #packet.repairToken>=1 and #packet.repairToken<=96)) and
         type(packet.releaseId)=="string" and #packet.releaseId>=1 and #packet.releaseId<=128
 end
 
@@ -97,7 +98,7 @@ function StateUpdate.stage(packet,deps)
     if #setup~=entry.bytes or adler(setup)~=entry.adler32 then return nil,"web-setup.lua checksum mismatch" end
     local ok
     ok,why=writeFile(fs,MEDIA.."/web-setup.lua",setup);if not ok then return nil,why end
-    ok,why=writeFile(fs,MARKER,textutils.serializeJSON({base=packet.base,releaseId=packet.releaseId,coreID=packet.sender}))
+    ok,why=writeFile(fs,MARKER,textutils.serializeJSON({base=packet.base,releaseId=packet.releaseId,coreID=packet.sender,repairToken=packet.repairToken}))
     if not ok then return nil,why end
     if not fs.exists(SAVED_STARTUP) and fs.exists("/startup.lua") then fs.move("/startup.lua",SAVED_STARTUP) end
     ok,why=writeFile(fs,"/startup.lua",BOOT);if not ok then return nil,why end
@@ -126,7 +127,7 @@ function StateUpdate.handle(packet,cfg,deps)
     if not StateUpdate.valid(packet,cfg) then return nil,false end
     local ok,issue=StateUpdate.stage(packet,deps)
     return {protocol=PROTOCOL,kind="state_update_ack",sender=cfg.computerId,target=cfg.app_core_id,
-        releaseId=packet.releaseId,ok=ok==true,error=not ok and tostring(issue) or nil},ok==true
+        releaseId=packet.releaseId,repairToken=packet.repairToken,ok=ok==true,error=not ok and tostring(issue) or nil},ok==true
 end
 
 return StateUpdate

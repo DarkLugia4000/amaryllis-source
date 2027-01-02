@@ -97,7 +97,7 @@ Progress.clock=clock
 
 -- Summary: Create the progress view for one screen.
 -- Inputs: screen (terminal object), now (clock function in seconds) and
--- options {firstBoot=boolean, graphics=boolean, coreID=number}. graphics is
+-- options {firstBoot=boolean, repair=boolean, graphics=boolean, coreID=number}. graphics is
 -- only a request: pixels are used when the pixel file is installed, the screen
 -- offers setGraphicsMode and drawPixels, and it holds the 306 x 171 canvas.
 -- Starts with no rows; setFleet supplies them.
@@ -113,6 +113,7 @@ function Progress.new(screen,now,options)
         startedAt=started,
         idleSince=started,
         firstBoot=options.firstBoot==true,
+        repair=options.repair==true,
         coreID=options.coreID,
         status={},
     },Progress)
@@ -213,6 +214,9 @@ end
 -- NO_REPLY_SECONDS and the computer's last contact (or the screen start when it
 -- has none) is at least that old.
 function Progress:shownState(row,now)
+    if self.repair and self.repairFinal and row.state~="DONE" and row.state~="FAULT" then
+        return "NO REPLY"
+    end
     if row.state~="WAIT" or not self.idleSince then return row.state end
     local limit=Progress.NO_REPLY_SECONDS
     if now-self.idleSince<limit then return row.state end
@@ -236,7 +240,8 @@ end
 -- Summary: Report whether every package row is DONE and the service is idle without a fault.
 function Progress:complete(status)
     status=status or self.status or {}
-    if #self.order==0 then return false end
+    if self.repair and (not self.repairFinal or status.reader~="REPAIRED") then return false end
+    if #self.order==0 and not self.repair then return false end
     for _,role in ipairs(self.order) do
         if self.rows[role].state~="DONE" then return false end
     end
@@ -270,7 +275,7 @@ function Progress:model(status)
     for _,role in ipairs(self.order) do
         local row=self.rows[role]
         local shown=self:shownState(row,now)
-        model.rows[#model.rows+1]={row=row,state=shown}
+        model.rows[#model.rows+1]={row=row,state=shown,repair=self.repair}
         if shown=="DONE" then
             installed=installed+1
         elseif shown=="FAULT" then
@@ -293,7 +298,13 @@ function Progress:model(status)
     local detail=model.detail
     local current=self.rows[status.targetRole]
     local busy=busyStates[status.state] and current and current.id==status.targetID
-    if model.complete then
+    if self.repair and status.headline then
+        detail[1]={text=clean(status.headline),tone=status.tone or "cyan"}
+        detail[2]={text=clean(status.note),tone="white"}
+        detail[3]={text=clean(status.hint),tone="lightGray"}
+        detail[4]={text=clean(status.reason),tone="yellow"}
+        model.fraction=status.fraction
+    elseif model.complete then
         -- Every package is in: name the result and, on first boot, the restart.
         detail[1]={text="All "..installed.." packages installed",tone="lime"}
         if self.firstBoot and self.zeroWaiting then
@@ -356,6 +367,13 @@ function Progress:model(status)
     else
         model.stateLine={text="State reader: register from disk",tone="yellow"}
     end
+    if self.repair then
+        -- The meter counts wireless commits. The wired reader has its own
+        -- result and may still be rebooting when all 14 segments are green.
+        model.footer={text=status.keys or "Q cancel pending",tone="white"}
+        model.stateLine={text="State "..tostring(self.stateReaderID or "?")..": "..(status.reader or "WAIT"),
+            tone=status.reader=="REPAIRED" and "lime" or status.reader=="FAILED" and "red" or "yellow"}
+    end
     if self.prompt=="skip" then
         model.unfinished=self:unfinished()
     end
@@ -389,6 +407,10 @@ local function stateTone(state)
 end
 -- Summary: Return the row's state label, with its percent while sending.
 local function stateLabel(entry)
+    if entry.repair then
+        if entry.state=="FAULT" then return "FAILED" end
+        if entry.state=="NO REPLY" then return "NO ACK" end
+    end
     if entry.state=="SEND" and entry.row.percent then return entry.row.percent.."%" end
     return entry.state
 end
@@ -409,10 +431,14 @@ function Progress:frame(status,width,height)
         tones[y]=tone
         if right and right~="" then rights[y]={text=clean(right),tone=rightTone or "white"} end
     end
-    local title=self.firstBoot and "AMARYLLIS / FIRST BOOT INSTALLATION" or "AMARYLLIS / PACKAGE INSTALLER"
+    local title=self.repair and "AMARYLLIS / FLEET REPAIR" or self.firstBoot and "AMARYLLIS / FIRST BOOT INSTALLATION" or "AMARYLLIS / PACKAGE INSTALLER"
     line(1,title,"cyan",self.coreID and ("core "..self.coreID) or nil,"lightGray")
-    line(2,string.format("Installed %d/%d   Sending %d   Waiting %d   Faults %d",
-        model.installed,model.total,model.sending,model.waiting,model.faults),"white")
+    if self.repair and model.total==0 then
+        line(2,"Wireless computers and wired state reader","white")
+    else
+        line(2,string.format(self.repair and "Repaired %d/%d  Sending %d  Waiting %d  Failed %d" or "Installed %d/%d   Sending %d   Waiting %d   Faults %d",
+            model.installed,model.total,model.sending,model.waiting,model.faults),"white")
+    end
     line(3,"Elapsed "..model.elapsed..(self.firstBoot and not model.complete and "   Flight software starts when done" or ""),"lightGray")
     -- Rows 1-3 header, 4 detail lines, 1 table heading, 2 footer lines: 10 fixed.
     -- Up to two blank separators fit on taller screens.
@@ -566,7 +592,7 @@ function Progress:draw(status,force)
     if not force and status.state=="starting" then return end
     if not force and now-self.lastDraw<0.5 then return end
     self.lastDraw=now
-    if not self.lastPanelCacheAt or now-self.lastPanelCacheAt>=0.5 then
+    if not self.repair and (not self.lastPanelCacheAt or now-self.lastPanelCacheAt>=0.5) then
         local cached={status={},rows={},order={}}
         for key,value in pairs(status) do
             if type(value)~="table" and type(value)~="function" then cached.status[key]=value end
