@@ -1024,39 +1024,56 @@ end
 -- Summary: Ask the state reader over core's wired modem to update itself from the new release.
 -- Returns one or two screen lines. The request goes out up to 3 times with a
 -- 5 second wait for the acknowledgement each time.
-function Recovery.pushStateUpdate(id,marker)
+function Recovery.pushStateUpdate(id,marker,onStaged)
     local deployment=readJSON("/installer/web/deployment.json")
     local reader=deployment and type(deployment.computers)=="table" and deployment.computers.state
-    if type(reader)~="table" or type(reader.id)~="number" then return {"No state reader is assigned."} end
-    local modem
+    if type(reader)~="table" or type(reader.id)~="number" then return {"No state reader is assigned."},"UNASSIGNED" end
+    local modem,wiredSide
     for _,name in ipairs(peripheral.getNames()) do
         if peripheral.getType(name)=="modem" and peripheral.wrap then
             local ok,candidate=pcall(peripheral.wrap,name)
             if ok and type(candidate)=="table" and type(candidate.isWireless)=="function" and not candidate.isWireless() then
-                modem=candidate
+                modem,wiredSide=candidate,name
                 break
             end
         end
     end
-    if not modem then return {"State reader #"..reader.id.." not reached:","core has no wired modem."} end
+    if not modem then return {"State reader #"..reader.id.." not reached:","core has no wired modem."},"OFFLINE" end
     pcall(modem.open,CORE_CHANNEL)
+    local token=marker.repairToken
+    local prefix="State reader #"..reader.id
+    if token and marker.readerID~=reader.id then return {"State assignment changed."},"FAILED" end
+    local staged=false
+    -- A staged request reboots into setup. Never send another reinstall
+    -- during that boot; only its matching commit receipt counts as repaired.
     for _=1,3 do
         modem.transmit(STATE_CHANNEL,CORE_CHANNEL,{protocol=STATE_PROTOCOL,kind="state_update",sender=id,
-            target=reader.id,base=marker.base,releaseId=marker.releaseId})
+            target=reader.id,base=marker.base,releaseId=marker.releaseId,repairToken=token})
         local deadline=os.clock()+5
         while os.clock()<deadline do
             local timer=os.startTimer(.5)
-            local event,_,channel,_,packet=os.pullEvent()
-            if event~="timer" then pcall(os.cancelTimer,timer) end
+            local event,side,channel,reply,packet=os.pullEvent()
+            if event~="timer" or side~=timer then pcall(os.cancelTimer,timer) end
             if event=="modem_message" and channel==CORE_CHANNEL and type(packet)=="table" and
-                packet.protocol==STATE_PROTOCOL and packet.kind=="state_update_ack" and packet.sender==reader.id and
+                (not token or side==wiredSide and reply==STATE_CHANNEL) and
+                packet.protocol==STATE_PROTOCOL and packet.sender==reader.id and
                 packet.target==id and packet.releaseId==marker.releaseId then
-                if packet.ok==true then return {"State reader #"..reader.id.." is updating itself."} end
-                return {"State reader #"..reader.id.." could not update:",tostring(packet.error)}
+                if packet.kind=="state_update_result" and token and packet.repairToken==token then
+                    if packet.ok==true then return {prefix.." installed the release."},"DONE" end
+                    return {prefix.." could not update:",tostring(packet.error)},"FAILED"
+                elseif not staged and packet.kind=="state_update_ack" and
+                    (not token or packet.repairToken==token or packet.repairToken==nil) then
+                    if packet.ok~=true then return {prefix.." could not update:",tostring(packet.error)},"FAILED" end
+                    if not token or packet.repairToken==nil then return {prefix.." is updating itself."},"STAGED" end
+                    staged=true
+                    deadline=os.clock()+120
+                    if onStaged then onStaged() end
+                end
             end
         end
+        if staged then return {prefix.." install unconfirmed.","Check the state reader screen."},"NO ACK" end
     end
-    return {"State reader #"..reader.id.." did not answer.","Run the loader there and choose 4."}
+    return {prefix.." did not answer.","Run the loader there and choose 4."},"NO ACK"
 end
 
 -- Summary: Total bytes of the files under path, at any depth.
